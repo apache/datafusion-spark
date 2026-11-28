@@ -100,6 +100,16 @@ impl SparkDatePart {
             aliases: vec![String::from("datepart")],
         }
     }
+
+    pub(crate) fn validate_literal_field(&self, args: &[Expr]) -> Result<()> {
+        let [part, source] = take_function_args(self.name(), args)?;
+        if let Some(field) = literal_value(part)
+            && let Err(error @ FieldError::Invalid(_)) = check_field(Some(&field))
+        {
+            return plan_err!("{}", error.message(&source_expression(source)));
+        }
+        Ok(())
+    }
 }
 
 impl ScalarUDFImpl for SparkDatePart {
@@ -122,14 +132,15 @@ impl ScalarUDFImpl for SparkDatePart {
     // Nullable, like the integer parts of `date_part`, which this simplifies to,
     // because they can be NULL for a non-null input
     fn return_field_from_args(&self, args: ReturnFieldArgs) -> Result<FieldRef> {
-        // Reject an invalid literal field while the source expression's name is
-        // still available. Physical argument fields no longer retain that name
-        // for literals, and simplifying the source may fold a cast or function.
-        if let Some(Some(field)) = args.scalar_arguments.first()
+        let [field, source] =
+            take_function_args(self.name(), args.scalar_arguments.iter().copied())?;
+        let [_, source_field] = take_function_args(self.name(), args.arg_fields)?;
+        // A cast's field name describes its input, not the cast result. Defer
+        // non-literals until simplify or execution has the expression or value.
+        if let (Some(field), Some(source)) = (field, source)
             && let Err(error @ FieldError::Invalid(_)) = check_field(Some(field))
         {
-            let source =
-                source_argument(args.scalar_arguments[1], args.arg_fields[1].name());
+            let source = source_argument(Some(source), source_field.name());
             return plan_err!("{}", error.message(&source));
         }
         Ok(Arc::new(Field::new(self.name(), DataType::Int32, true)))
@@ -140,7 +151,9 @@ impl ScalarUDFImpl for SparkDatePart {
     }
 
     fn invoke_with_args(&self, mut args: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        let field = match &args.args[0] {
+        let [field_arg, source_arg] = take_function_args(self.name(), &args.args)?;
+        let [_, source_field] = take_function_args(self.name(), &args.arg_fields)?;
+        let field = match field_arg {
             ColumnarValue::Scalar(field) => Some(field),
             ColumnarValue::Array(_) => None,
         };
@@ -148,11 +161,11 @@ impl ScalarUDFImpl for SparkDatePart {
             // Direct physical callers have evaluated arguments rather than the
             // original logical expression. Report the scalar value or actual
             // argument field, without inventing an expression from array rows.
-            let value = match &args.args[1] {
+            let value = match source_arg {
                 ColumnarValue::Scalar(value) => Some(value),
                 ColumnarValue::Array(_) => None,
             };
-            let source = source_argument(value, args.arg_fields[1].name());
+            let source = source_argument(value, source_field.name());
             exec_datafusion_err!("{}", error.message(&source))
         })?;
         match checked {
@@ -182,8 +195,7 @@ impl ScalarUDFImpl for SparkDatePart {
                 )));
             }
             Err(FieldError::Invalid(name)) => {
-                let source =
-                    source_argument(date_expr.as_literal(), &date_expr.to_string());
+                let source = source_expression(&date_expr);
                 let message = FieldError::Invalid(name).message(&source);
                 return plan_err!("{message}");
             }
@@ -237,20 +249,48 @@ const NOT_CONSTANT: &str = "First argument of `DATE_PART` must be a constant str
 fn source_argument(value: Option<&ScalarValue>, expression: &str) -> String {
     match value {
         Some(value) if value.is_null() => "NULL".to_string(),
-        Some(value @ ScalarValue::Date32(_)) => format!("DATE '{value}'"),
+        Some(value @ (ScalarValue::Date32(_) | ScalarValue::Date64(_))) => {
+            format!("DATE '{value}'")
+        }
         Some(
-            value @ (ScalarValue::TimestampSecond(_, None)
-            | ScalarValue::TimestampMillisecond(_, None)
-            | ScalarValue::TimestampMicrosecond(_, None)
-            | ScalarValue::TimestampNanosecond(_, None)),
+            value @ (ScalarValue::TimestampSecond(..)
+            | ScalarValue::TimestampMillisecond(..)
+            | ScalarValue::TimestampMicrosecond(..)
+            | ScalarValue::TimestampNanosecond(..)),
         ) => match value.cast_to(&DataType::Utf8) {
             Ok(ScalarValue::Utf8(Some(value))) => {
                 format!("TIMESTAMP '{}'", value.replace('T', " "))
             }
-            _ => format!("{value:?}"),
+            _ => value.to_string(),
         },
-        Some(value) => format!("{value:?}"),
+        Some(value) => match value.try_as_str() {
+            Some(Some(value)) => format!("'{}'", value.replace('\'', "''")),
+            _ => value.to_string(),
+        },
         None => expression.to_string(),
+    }
+}
+
+fn literal_value(expr: &Expr) -> Option<ScalarValue> {
+    match expr {
+        Expr::Literal(value, _) => Some(value.clone()),
+        Expr::Cast(cast) => literal_value(&cast.expr)?
+            .cast_to(cast.field.data_type())
+            .ok(),
+        Expr::TryCast(cast) => literal_value(&cast.expr)?
+            .cast_to(cast.field.data_type())
+            .ok(),
+        _ => None,
+    }
+}
+
+fn source_expression(expr: &Expr) -> String {
+    if let Some(value) = literal_value(expr) {
+        source_argument(Some(&value), "")
+    } else if let Expr::Column(column) = expr {
+        column.name.clone()
+    } else {
+        expr.human_display().to_string()
     }
 }
 
@@ -293,6 +333,7 @@ mod tests {
 
     use arrow::array::{Array, ArrayRef, Date32Array, Int32Array};
     use datafusion_common::config::ConfigOptions;
+    use datafusion_expr::{col, expr::Cast, lit};
 
     /// 2000-01-01, a Saturday
     const DATE: i32 = 10_957;
@@ -447,16 +488,11 @@ mod tests {
 
     #[test]
     fn invalid_field_uses_the_source_column_name() {
-        let field = field("QUARTERS");
-        let arg_fields = vec![
-            Arc::new(Field::new("field", DataType::Utf8, false)),
-            Arc::new(Field::new("event_date", DataType::Date32, true)),
-        ];
         let error = SparkDatePart::new()
-            .return_field_from_args(ReturnFieldArgs {
-                arg_fields: &arg_fields,
-                scalar_arguments: &[Some(&field), None],
-            })
+            .simplify(
+                vec![lit("QUARTERS"), col("event_date")],
+                &SimplifyContext::default(),
+            )
             .unwrap_err();
         assert_eq!(
             error.to_string(),
@@ -464,11 +500,94 @@ mod tests {
         );
 
         let source: ArrayRef = Arc::new(Date32Array::from(vec![Some(DATE), None]));
-        let error = invoke(field, ColumnarValue::Array(source)).unwrap_err();
+        let error = invoke(field("QUARTERS"), ColumnarValue::Array(source)).unwrap_err();
         assert_eq!(
             error.to_string(),
             "Execution error: [INVALID_EXTRACT_FIELD] Cannot extract `QUARTERS` from \"source\". SQLSTATE: 42601"
         );
+    }
+
+    #[test]
+    fn simplify_formats_cast_literals() {
+        for (value, data_type, expected) in [
+            ("2000-01-01", DataType::Date32, "DATE '2000-01-01'"),
+            (
+                "2000-01-01 12:30:45",
+                DataType::Timestamp(arrow::datatypes::TimeUnit::Microsecond, None),
+                "TIMESTAMP '2000-01-01 12:30:45'",
+            ),
+        ] {
+            let source = Expr::Cast(Cast::new(Box::new(lit(value)), data_type));
+            let error = SparkDatePart::new()
+                .simplify(vec![lit("QUARTERS"), source], &SimplifyContext::default())
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `QUARTERS` from \"{expected}\". SQLSTATE: 42601"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn return_field_defers_an_unfolded_source_and_checks_arity() {
+        let field = field("QUARTERS");
+        let arg_fields = vec![
+            Arc::new(Field::new("field", DataType::Utf8, false)),
+            Arc::new(Field::new("Utf8(\"2000-01-01\")", DataType::Date32, false)),
+        ];
+        let result = SparkDatePart::new()
+            .return_field_from_args(ReturnFieldArgs {
+                arg_fields: &arg_fields,
+                scalar_arguments: &[Some(&field), None],
+            })
+            .unwrap();
+        assert_eq!(result.data_type(), &DataType::Int32);
+        assert!(result.is_nullable());
+
+        for (fields, scalars) in [
+            (arg_fields.as_slice(), &[Some(&field)][..]),
+            (&arg_fields[..1], &[Some(&field), None][..]),
+        ] {
+            let error = SparkDatePart::new()
+                .return_field_from_args(ReturnFieldArgs {
+                    arg_fields: fields,
+                    scalar_arguments: scalars,
+                })
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Execution error: date_part function requires 2 arguments, got 1"
+            );
+        }
+    }
+
+    #[test]
+    fn invoke_formats_other_scalar_sources_without_debug_output() {
+        for (source, expected) in [
+            (
+                ScalarValue::Date64(Some(i64::from(DATE) * 86_400_000)),
+                "DATE '2000-01-01'",
+            ),
+            (
+                ScalarValue::TimestampMicrosecond(
+                    Some(TIMESTAMP_SECONDS * 1_000_000),
+                    Some("UTC".into()),
+                ),
+                "TIMESTAMP '2000-01-01 12:30:45Z'",
+            ),
+            (ScalarValue::Utf8(Some("a'b".into())), "'a''b'"),
+        ] {
+            let error =
+                invoke(field("QUARTERS"), ColumnarValue::Scalar(source)).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "Execution error: [INVALID_EXTRACT_FIELD] Cannot extract `QUARTERS` from \"{expected}\". SQLSTATE: 42601"
+                )
+            );
+        }
     }
 
     #[test]

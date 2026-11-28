@@ -2,10 +2,11 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
-use datafusion_common::Result;
+use crate::function::datetime::date_part::SparkDatePart;
+use datafusion_common::{DFSchema, Result};
 use datafusion_expr::Expr;
 use datafusion_expr::expr::ScalarFunction;
-use datafusion_expr::planner::{ExprPlanner, PlannerResult};
+use datafusion_expr::planner::{ExprPlanner, PlannerResult, RawScalarExpr};
 #[cfg(feature = "sql")]
 use datafusion_expr::{
     ExprSchemable, planner::RawBinaryExpr, sqlparser::ast::BinaryOperator,
@@ -26,11 +27,23 @@ use datafusion_expr::{
 pub struct SparkFunctionPlanner;
 
 impl ExprPlanner for SparkFunctionPlanner {
+    fn plan_scalar(
+        &self,
+        expr: RawScalarExpr,
+        _schema: &DFSchema,
+    ) -> Result<PlannerResult<RawScalarExpr>> {
+        if let Some(date_part) = expr.func.inner().downcast_ref::<SparkDatePart>() {
+            // Validate while casts and column aliases are still available.
+            date_part.validate_literal_field(&expr.args)?;
+        }
+        Ok(PlannerResult::Original(expr))
+    }
+
     #[cfg(feature = "sql")]
     fn plan_binary_op(
         &self,
         expr: RawBinaryExpr,
-        schema: &datafusion_common::DFSchema,
+        schema: &DFSchema,
     ) -> Result<PlannerResult<RawBinaryExpr>> {
         if expr.op != BinaryOperator::Divide {
             return Ok(PlannerResult::Original(expr));
@@ -73,6 +86,7 @@ impl ExprPlanner for SparkFunctionPlanner {
     }
 
     fn plan_extract(&self, args: Vec<Expr>) -> Result<PlannerResult<Vec<Expr>>> {
+        SparkDatePart::new().validate_literal_field(&args)?;
         Ok(PlannerResult::Planned(Expr::ScalarFunction(
             ScalarFunction::new_udf(crate::function::datetime::date_part(), args),
         )))
