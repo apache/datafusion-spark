@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use arrow::array::{ArrayRef, AsArray, Float64Array, RecordBatch, StringArray};
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use datafusion::physical_expr::expressions::Column;
+use datafusion::physical_expr::expressions::{CastExpr, Column};
 use datafusion_physical_expr_common::physical_expr::PhysicalExpr;
 use datafusion_spark::function::predicate::at_least_n_non_nulls::SparkAtLeastNNonNullsExpr;
 use rand::{Rng, SeedableRng, rngs::StdRng};
@@ -64,29 +64,50 @@ fn benchmark(c: &mut Criterion) {
             if rows == 65 && n != width / 2 {
                 continue;
             }
-            let children: Vec<Arc<dyn PhysicalExpr>> = (0..width)
-                .map(|i| Arc::new(Column::new(&format!("c{i}"), i)) as _)
-                .collect();
-            let expr = SparkAtLeastNNonNullsExpr::new(n as i32, children);
-            let expected = counts.iter().map(|&count| count >= n).collect::<Vec<_>>();
-            let result = expr
-                .evaluate(&batch)
-                .unwrap()
-                .into_array(batch.num_rows())
-                .unwrap();
-            assert_eq!(result.null_count(), 0);
-            assert_eq!(
-                result.as_boolean().values().iter().collect::<Vec<_>>(),
-                expected
-            );
-            group.bench_with_input(
-                BenchmarkId::new(
-                    format!("{rows}/{kind}_{width}_null{nulls}_nan{nans}"),
-                    n,
-                ),
-                &batch,
-                |b, batch| b.iter(|| black_box(expr.evaluate(black_box(batch)).unwrap())),
-            );
+            // Children that are not columns or literals are not evaluated on rows that
+            // already reached n, which filters the batch once per child. That only
+            // happens when NULLs leave some rows short of n, and never when n is the
+            // number of children.
+            for computed in [false, true] {
+                if computed && (nulls != 50 || n == width) {
+                    continue;
+                }
+                let children: Vec<Arc<dyn PhysicalExpr>> = (0..width)
+                    .map(|i| {
+                        let column: Arc<dyn PhysicalExpr> =
+                            Arc::new(Column::new(&format!("c{i}"), i));
+                        if computed {
+                            let data_type = batch.column(i).data_type().clone();
+                            Arc::new(CastExpr::new(column, data_type, None))
+                        } else {
+                            column
+                        }
+                    })
+                    .collect();
+                let expr = SparkAtLeastNNonNullsExpr::new(n as i32, children);
+                let expected = counts.iter().map(|&count| count >= n).collect::<Vec<_>>();
+                let result = expr
+                    .evaluate(&batch)
+                    .unwrap()
+                    .into_array(batch.num_rows())
+                    .unwrap();
+                assert_eq!(result.null_count(), 0);
+                assert_eq!(
+                    result.as_boolean().values().iter().collect::<Vec<_>>(),
+                    expected
+                );
+                let source = if computed { "_computed" } else { "" };
+                group.bench_with_input(
+                    BenchmarkId::new(
+                        format!("{rows}/{kind}{source}_{width}_null{nulls}_nan{nans}"),
+                        n,
+                    ),
+                    &batch,
+                    |b, batch| {
+                        b.iter(|| black_box(expr.evaluate(black_box(batch)).unwrap()))
+                    },
+                );
+            }
         }
     }
     group.finish();
