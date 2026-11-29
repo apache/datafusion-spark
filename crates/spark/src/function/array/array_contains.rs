@@ -4,17 +4,18 @@
 
 use crate::function::float_normalize::normalize_floats;
 use crate::function::type_coercion::{
-    is_orderable, spark_sql_type, struct_field_types_match, wider_type,
+    ArrayNullMode, coerce_array_and_element, wider_type,
 };
 use arrow::array::{
     Array, AsArray, BooleanArray, BooleanBufferBuilder, GenericListArray, OffsetSizeTrait,
 };
 use arrow::buffer::{BooleanBuffer, NullBuffer};
-use arrow::datatypes::{DataType, Field};
+use arrow::datatypes::DataType;
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::utils::take_function_args;
-use datafusion_common::{Result, exec_err, plan_err};
+use datafusion_common::{Result, exec_err};
 use datafusion_expr::{
-    ColumnarValue, ScalarFunctionArgs, ScalarUDFImpl, Signature, Volatility,
+    ColumnarValue, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
 };
 use datafusion_functions_nested::array_has::array_has_udf;
 use std::sync::Arc;
@@ -34,6 +35,7 @@ use std::sync::Arc;
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkArrayContains {
     signature: Signature,
+    ansi_mode: bool,
 }
 
 impl Default for SparkArrayContains {
@@ -44,8 +46,13 @@ impl Default for SparkArrayContains {
 
 impl SparkArrayContains {
     pub fn new() -> Self {
+        Self::new_with_ansi_mode(false)
+    }
+
+    fn new_with_ansi_mode(enable_ansi_mode: bool) -> Self {
         Self {
             signature: Signature::user_defined(Volatility::Immutable),
+            ansi_mode: enable_ansi_mode,
         }
     }
 }
@@ -63,9 +70,23 @@ impl ScalarUDFImpl for SparkArrayContains {
         Ok(DataType::Boolean)
     }
 
+    fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
+        Some(ScalarUDF::from(Self::new_with_ansi_mode(
+            config.execution.enable_ansi_mode,
+        )))
+    }
+
     fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
         let [array, element] = take_function_args(self.name(), arg_types)?;
-        coerce_array_and_element(self.name(), array, element)
+        // Spark's `ArrayContains.inputTypes` calls `findWiderTypeWithoutStringPromotionForTwo`.
+        coerce_array_and_element(
+            self.name(),
+            array,
+            element,
+            wider_type,
+            self.ansi_mode,
+            ArrayNullMode::RejectAnyNull,
+        )
     }
 
     fn invoke_with_args(&self, mut args: ScalarFunctionArgs) -> Result<ColumnarValue> {
@@ -79,65 +100,6 @@ impl ScalarUDFImpl for SparkArrayContains {
         let patched = apply_spark_null_semantics(result_array.as_boolean(), &haystack)?;
         Ok(ColumnarValue::Array(Arc::new(patched)))
     }
-}
-
-/// Casts the array element and the search element to their wider type, and rejects the
-/// argument types that Spark's `ArrayContains.checkInputDataTypes` rejects.
-fn coerce_array_and_element(
-    name: &str,
-    array: &DataType,
-    element: &DataType,
-) -> Result<Vec<DataType>> {
-    if array.is_null() || element.is_null() {
-        return null_type_err(name);
-    }
-    let (item, large) = match array {
-        DataType::List(field) | DataType::FixedSizeList(field, _) => (field, false),
-        DataType::LargeList(field) => (field, true),
-        other => {
-            return plan_err!(
-                "[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] The first parameter of `{name}` \
-                 requires the \"ARRAY\" type, however it has the type \"{}\". SQLSTATE: 42K09",
-                spark_sql_type(other)
-            );
-        }
-    };
-    // Spark's `ArrayContains.inputTypes` calls `TypeCoercion.findWiderTypeWithoutStringPromotionForTwo`.
-    let common = wider_type(item.data_type(), element, false)
-        .filter(|_| struct_field_types_match(item.data_type(), element));
-    let Some(common) = common else {
-        return plan_err!(
-            "[DATATYPE_MISMATCH.ARRAY_FUNCTION_DIFF_TYPES] Input to `{name}` should have \
-             been \"ARRAY\" followed by a value with same element type, but it's \
-             [\"{}\", \"{}\"]. SQLSTATE: 42K09",
-            spark_sql_type(array),
-            spark_sql_type(element)
-        );
-    };
-    if common.is_null() {
-        return null_type_err(name);
-    }
-    if !is_orderable(&common) {
-        return plan_err!(
-            "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] The `{name}` does not support \
-             ordering on type \"{}\". SQLSTATE: 42K09",
-            spark_sql_type(&common)
-        );
-    }
-    let item = Arc::new(Field::new(item.name(), common.clone(), true));
-    let array = if large {
-        DataType::LargeList(item)
-    } else {
-        DataType::List(item)
-    };
-    Ok(vec![array, common])
-}
-
-fn null_type_err<T>(name: &str) -> Result<T> {
-    plan_err!(
-        "[DATATYPE_MISMATCH.NULL_TYPE] Null typed values cannot be used as arguments of \
-         `{name}`. SQLSTATE: 42K09"
-    )
 }
 
 /// For each row where `array_has` returned `false`, set the output to null
@@ -413,6 +375,55 @@ mod tests {
             .coerce_types(&[null_array_type, DataType::Int32])
             .unwrap();
         assert_eq!(coerced, vec![expected_array_type, DataType::Int32]);
+    }
+
+    #[test]
+    fn test_coerce_types_struct_field_widening_legacy_vs_ansi() {
+        let struct_type = |dt: DataType| {
+            DataType::Struct(Fields::from(vec![Field::new("a", dt, true)]))
+        };
+        let array_type = DataType::List(Arc::new(Field::new(
+            "item",
+            struct_type(DataType::Int32),
+            true,
+        )));
+
+        let legacy_udf = SparkArrayContains::new();
+        let err = legacy_udf
+            .coerce_types(&[array_type.clone(), struct_type(DataType::Int64)])
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("[DATATYPE_MISMATCH.ARRAY_FUNCTION_DIFF_TYPES]"),
+            "{err}"
+        );
+
+        let mut config = ConfigOptions::default();
+        config.execution.enable_ansi_mode = true;
+        let ansi_udf = legacy_udf.with_updated_config(&config).unwrap();
+
+        let expected_struct = struct_type(DataType::Int64);
+        let expected_array =
+            DataType::List(Arc::new(Field::new("item", expected_struct.clone(), true)));
+        assert_eq!(
+            ansi_udf
+                .coerce_types(&[array_type.clone(), struct_type(DataType::Int64)])
+                .unwrap(),
+            vec![expected_array, expected_struct]
+        );
+
+        let expected_dec_struct = struct_type(DataType::Decimal128(11, 1));
+        let expected_dec_array = DataType::List(Arc::new(Field::new(
+            "item",
+            expected_dec_struct.clone(),
+            true,
+        )));
+        assert_eq!(
+            ansi_udf
+                .coerce_types(&[array_type, struct_type(DataType::Decimal128(2, 1))])
+                .unwrap(),
+            vec![expected_dec_array, expected_dec_struct]
+        );
     }
 
     #[test]

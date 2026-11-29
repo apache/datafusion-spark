@@ -4,7 +4,7 @@
 
 use crate::function::float_normalize::normalize_array;
 use crate::function::type_coercion::{
-    is_orderable, spark_sql_type, struct_field_types_match, tightest_common_type,
+    ArrayNullMode, coerce_array_and_element, tightest_common_type,
 };
 use arrow::array::{
     Array, ArrayRef, ArrowPrimitiveType, AsArray, BooleanArray, BooleanBufferBuilder,
@@ -13,9 +13,9 @@ use arrow::array::{
 use arrow::buffer::{BooleanBuffer, NullBuffer, OffsetBuffer};
 use arrow::compute::kernels::cmp::eq;
 use arrow::compute::{SortOptions, filter};
-use arrow::datatypes::{DataType, Field, Float32Type, Float64Type};
+use arrow::datatypes::{DataType, Float32Type, Float64Type};
 use datafusion_common::utils::take_function_args;
-use datafusion_common::{Result, ScalarValue, exec_err, plan_err};
+use datafusion_common::{Result, ScalarValue, exec_err};
 use datafusion_expr::{
     ColumnarValue, Documentation, ScalarFunctionArgs, ScalarUDFImpl, Signature,
     Volatility,
@@ -87,7 +87,17 @@ impl ScalarUDFImpl for SparkArrayRemove {
 
     fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
         let [array, element] = take_function_args(self.name(), arg_types)?;
-        coerce_array_and_element(self.name(), array, element)
+        // Spark's `ArrayRemove` calls the non-ANSI `TypeCoercion.findTightestCommonType`,
+        // accepts a NULL-typed common element, and reports any non-array first argument as
+        // `ARRAY_FUNCTION_DIFF_TYPES`.
+        coerce_array_and_element(
+            self.name(),
+            array,
+            element,
+            tightest_common_type,
+            false,
+            ArrayNullMode::AllowNull,
+        )
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
@@ -267,58 +277,11 @@ where
     }
 }
 
-/// Casts the array element and the element to their tightest common type, and rejects the
-/// argument types that Spark's `ArrayRemove.checkInputDataTypes` rejects.
-///
-/// Unlike `array_position`, Spark accepts a NULL-typed common element type here (for
-/// example `array_remove(array(), NULL)`, which returns NULL), and reports an argument that
-/// is not an array, including an untyped NULL, as `ARRAY_FUNCTION_DIFF_TYPES`.
-fn coerce_array_and_element(
-    name: &str,
-    array: &DataType,
-    element: &DataType,
-) -> Result<Vec<DataType>> {
-    let diff_types_err = || {
-        plan_err!(
-            "[DATATYPE_MISMATCH.ARRAY_FUNCTION_DIFF_TYPES] Input to `{name}` should have \
-             been \"ARRAY\" followed by a value with same element type, but it's \
-             [\"{}\", \"{}\"]. SQLSTATE: 42K09",
-            spark_sql_type(array),
-            spark_sql_type(element)
-        )
-    };
-    let (item, large) = match array {
-        DataType::List(field) | DataType::FixedSizeList(field, _) => (field, false),
-        DataType::LargeList(field) => (field, true),
-        _ => return diff_types_err(),
-    };
-    // Spark's `ArrayRemove` calls the non-ANSI `TypeCoercion.findTightestCommonType`.
-    let common = tightest_common_type(item.data_type(), element, false)
-        .filter(|_| struct_field_types_match(item.data_type(), element));
-    let Some(common) = common else {
-        return diff_types_err();
-    };
-    if !is_orderable(&common) {
-        return plan_err!(
-            "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] The `{name}` does not support \
-             ordering on type \"{}\". SQLSTATE: 42K09",
-            spark_sql_type(&common)
-        );
-    }
-    let item = Arc::new(Field::new(item.name(), common.clone(), true));
-    let array = if large {
-        DataType::LargeList(item)
-    } else {
-        DataType::List(item)
-    };
-    Ok(vec![array, common])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use arrow::array::{Float32Array, Float64Array, Int32Array, ListArray, StructArray};
-    use arrow::datatypes::{Fields, Int32Type};
+    use arrow::datatypes::{Field, Fields, Int32Type};
 
     fn negative_nan() -> f64 {
         f64::from_bits(f64::NAN.to_bits() | (1 << 63))

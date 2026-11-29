@@ -414,3 +414,20 @@ SELECT array_contains(array(named_struct('m', map(1, 2))), named_struct('m', map
 query error \[DATATYPE_MISMATCH\.INVALID_ORDERING_TYPE\]
 SELECT array_contains(array(array(map(1, 2))), array(map(1, 2)));
 
+# With ANSI mode on, Spark widens struct fields rather than raising ARRAY_FUNCTION_DIFF_TYPES
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query B
+SELECT array_contains(array(named_struct('a', CAST(1 AS INT))), named_struct('a', 1L));
+----
+true
+
+query B
+SELECT array_contains(array(named_struct('a', CAST(1 AS INT))), named_struct('a', CAST(1.0 AS DECIMAL(2,1))));
+----
+true
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+

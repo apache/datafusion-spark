@@ -4,16 +4,16 @@
 
 use crate::function::float_normalize::normalize_array;
 use crate::function::type_coercion::{
-    is_orderable, spark_sql_type, struct_field_types_match, tightest_common_type,
+    ArrayNullMode, coerce_array_and_element, tightest_common_type,
 };
 use arrow::array::{
     Array, ArrayRef, AsArray, Int64Array, OffsetSizeTrait, make_comparator,
 };
 use arrow::buffer::{NullBuffer, ScalarBuffer};
 use arrow::compute::SortOptions;
-use arrow::datatypes::{DataType, Field};
+use arrow::datatypes::DataType;
 use datafusion_common::utils::take_function_args;
-use datafusion_common::{Result, ScalarValue, exec_err, plan_err};
+use datafusion_common::{Result, ScalarValue, exec_err};
 use datafusion_expr::{
     ColumnarValue, Documentation, ScalarFunctionArgs, ScalarUDFImpl, Signature,
     Volatility,
@@ -87,7 +87,15 @@ impl ScalarUDFImpl for SparkArrayPosition {
 
     fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
         let [array, element] = take_function_args(self.name(), arg_types)?;
-        coerce_array_and_element(self.name(), array, element)
+        // Spark's `ArrayPosition` calls the non-ANSI `TypeCoercion.findTightestCommonType`.
+        coerce_array_and_element(
+            self.name(),
+            array,
+            element,
+            tightest_common_type,
+            false,
+            ArrayNullMode::RejectNullArray,
+        )
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
@@ -151,70 +159,12 @@ fn position<O: OffsetSizeTrait>(
     Ok(Arc::new(Int64Array::new(ScalarBuffer::from(result), nulls)))
 }
 
-/// Casts the array element and the element to their tightest common type, and rejects the
-/// argument types that Spark's `ArrayPosition.checkInputDataTypes` rejects.
-fn coerce_array_and_element(
-    name: &str,
-    array: &DataType,
-    element: &DataType,
-) -> Result<Vec<DataType>> {
-    if array.is_null() {
-        return null_type_err(name);
-    }
-    let (item, large) = match array {
-        DataType::List(field) | DataType::FixedSizeList(field, _) => (field, false),
-        DataType::LargeList(field) => (field, true),
-        other => {
-            return plan_err!(
-                "[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] The first parameter of `{name}` \
-                 requires the \"ARRAY\" type, however it has the type \"{}\". SQLSTATE: 42K09",
-                spark_sql_type(other)
-            );
-        }
-    };
-    // Spark's `ArrayPosition` calls the non-ANSI `TypeCoercion.findTightestCommonType`.
-    let common = tightest_common_type(item.data_type(), element, false)
-        .filter(|_| struct_field_types_match(item.data_type(), element));
-    let Some(common) = common else {
-        return plan_err!(
-            "[DATATYPE_MISMATCH.ARRAY_FUNCTION_DIFF_TYPES] Input to `{name}` should have \
-             been \"ARRAY\" followed by a value with same element type, but it's \
-             [\"{}\", \"{}\"]. SQLSTATE: 42K09",
-            spark_sql_type(array),
-            spark_sql_type(element)
-        );
-    };
-    if common.is_null() {
-        return null_type_err(name);
-    }
-    if !is_orderable(&common) {
-        return plan_err!(
-            "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] The `{name}` does not support \
-             ordering on type \"{}\". SQLSTATE: 42K09",
-            spark_sql_type(&common)
-        );
-    }
-    let item = Arc::new(Field::new(item.name(), common.clone(), true));
-    let array = if large {
-        DataType::LargeList(item)
-    } else {
-        DataType::List(item)
-    };
-    Ok(vec![array, common])
-}
-
-fn null_type_err<T>(name: &str) -> Result<T> {
-    plan_err!(
-        "[DATATYPE_MISMATCH.NULL_TYPE] Null typed values cannot be used as arguments of \
-         `{name}`. SQLSTATE: 42K09"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use arrow::array::{FixedSizeListArray, Float64Array, Int32Array, ListArray};
     use arrow::buffer::OffsetBuffer;
+    use arrow::datatypes::Field;
     use arrow::datatypes::Int32Type;
 
     #[test]

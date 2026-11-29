@@ -13,6 +13,7 @@
 use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field, Fields, IntervalUnit};
+use datafusion_common::{DataFusionError, Result, plan_datafusion_err, plan_err};
 
 /// Spark's `findTightestCommonType`. `ansi_mode` picks between `AnsiTypeCoercion` and
 /// `TypeCoercion`, which differ only in that ANSI widens an integer and a FLOAT to DOUBLE.
@@ -373,6 +374,100 @@ fn numeric_precedence(data_type: &DataType) -> Option<u8> {
         DataType::Float64 => Some(5),
         _ => None,
     }
+}
+
+/// How [`coerce_array_and_element`] handles untyped `NULL` and non-array first arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArrayNullMode {
+    /// Reject untyped `NULL` in either argument with `[DATATYPE_MISMATCH.NULL_TYPE]`,
+    /// and non-array first arguments with `[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE]`
+    /// (`array_contains`).
+    RejectAnyNull,
+    /// Reject an untyped `NULL` array or `NULL` common element type with
+    /// `[DATATYPE_MISMATCH.NULL_TYPE]`, and non-array first arguments with
+    /// `[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE]` (`array_position`).
+    RejectNullArray,
+    /// Report any non-array first argument (including `NULL`) with
+    /// `[DATATYPE_MISMATCH.ARRAY_FUNCTION_DIFF_TYPES]`, and accept a `NULL` common
+    /// element type (`array_remove`).
+    AllowNull,
+}
+
+/// Builds Spark's `[DATATYPE_MISMATCH.ARRAY_FUNCTION_DIFF_TYPES]` error for array functions
+/// whose element type does not match the search/inserted value.
+pub(crate) fn array_diff_types_err(
+    name: &str,
+    array: &DataType,
+    element: &DataType,
+) -> DataFusionError {
+    plan_datafusion_err!(
+        "[DATATYPE_MISMATCH.ARRAY_FUNCTION_DIFF_TYPES] Input to `{name}` should have \
+         been \"ARRAY\" followed by a value with same element type, but it's \
+         [\"{}\", \"{}\"]. SQLSTATE: 42K09",
+        spark_sql_type(array),
+        spark_sql_type(element)
+    )
+}
+
+/// Casts an array's elements and a second argument to a common type computed by
+/// `common_type`, enforcing ordering and Spark's non-ANSI struct field match rules.
+pub(crate) fn coerce_array_and_element(
+    name: &str,
+    array: &DataType,
+    element: &DataType,
+    common_type: fn(&DataType, &DataType, bool) -> Option<DataType>,
+    ansi_mode: bool,
+    null_mode: ArrayNullMode,
+) -> Result<Vec<DataType>> {
+    let null_type_err = || {
+        plan_err!(
+            "[DATATYPE_MISMATCH.NULL_TYPE] Null typed values cannot be used as arguments of \
+             `{name}`. SQLSTATE: 42K09"
+        )
+    };
+    match null_mode {
+        ArrayNullMode::RejectAnyNull if array.is_null() || element.is_null() => {
+            return null_type_err();
+        }
+        ArrayNullMode::RejectNullArray if array.is_null() => return null_type_err(),
+        _ => {}
+    }
+    let (item, large) = match array {
+        DataType::List(field) | DataType::FixedSizeList(field, _) => (field, false),
+        DataType::LargeList(field) => (field, true),
+        other => {
+            if matches!(null_mode, ArrayNullMode::AllowNull) {
+                return Err(array_diff_types_err(name, array, element));
+            }
+            return plan_err!(
+                "[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] The first parameter of `{name}` \
+                 requires the \"ARRAY\" type, however it has the type \"{}\". SQLSTATE: 42K09",
+                spark_sql_type(other)
+            );
+        }
+    };
+    let common = common_type(item.data_type(), element, ansi_mode)
+        .filter(|_| ansi_mode || struct_field_types_match(item.data_type(), element));
+    let Some(common) = common else {
+        return Err(array_diff_types_err(name, array, element));
+    };
+    if !matches!(null_mode, ArrayNullMode::AllowNull) && common.is_null() {
+        return null_type_err();
+    }
+    if !is_orderable(&common) {
+        return plan_err!(
+            "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] The `{name}` does not support \
+             ordering on type \"{}\". SQLSTATE: 42K09",
+            spark_sql_type(&common)
+        );
+    }
+    let item = Arc::new(Field::new(item.name(), common.clone(), true));
+    let array = if large {
+        DataType::LargeList(item)
+    } else {
+        DataType::List(item)
+    };
+    Ok(vec![array, common])
 }
 
 #[cfg(test)]
