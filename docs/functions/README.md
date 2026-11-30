@@ -141,6 +141,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [stack](scalar/other.md#stack)
 - [substr](scalar/string.md#substr)
 - [substring](scalar/string.md#substring)
+- [substring_index](scalar/string.md#substring_index)
 - [time_trunc](scalar/time_and_date.md#time_trunc)
 - [timestamp_micros](scalar/time_and_date.md#timestamp_micros)
 - [to_binary](scalar/binary_string.md#to_binary)
