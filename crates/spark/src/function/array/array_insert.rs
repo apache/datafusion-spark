@@ -11,10 +11,7 @@ use arrow::array::{
 use arrow::buffer::{NullBuffer, OffsetBuffer};
 use arrow::datatypes::{DataType, Field, FieldRef, Int32Type};
 use datafusion_common::utils::take_function_args;
-use datafusion_common::{
-    DataFusionError, Result, ScalarValue, exec_err, internal_err, plan_datafusion_err,
-    plan_err,
-};
+use datafusion_common::{Result, ScalarValue, exec_err, internal_err, plan_err};
 use datafusion_expr::{
     ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDFImpl,
     Signature, Volatility,
@@ -22,7 +19,7 @@ use datafusion_expr::{
 use datafusion_macros::user_doc;
 
 use crate::function::type_coercion::{
-    spark_sql_type, struct_field_types_match, tightest_common_type,
+    array_diff_types_err, spark_sql_type, struct_field_types_match, tightest_common_type,
 };
 
 /// `ByteArrayUtils.MAX_ROUNDED_ARRAY_LENGTH` (`Integer.MAX_VALUE - 15`) in Spark.
@@ -113,16 +110,6 @@ fn list_element_field(data_type: &DataType) -> Option<&FieldRef> {
     }
 }
 
-/// Spark's error when the first argument is not an array, or the item does
-/// not share a type with the array's elements.
-fn diff_types_err(array: &DataType, item: &DataType) -> DataFusionError {
-    plan_datafusion_err!(
-        "[DATATYPE_MISMATCH.ARRAY_FUNCTION_DIFF_TYPES] Input to `array_insert` should have been \"ARRAY\" followed by a value with same element type, but it's [\"{}\", \"{}\"]. SQLSTATE: 42K09",
-        spark_sql_type(array),
-        spark_sql_type(item)
-    )
-}
-
 impl ScalarUDFImpl for SparkArrayInsert {
     fn name(&self) -> &str {
         "array_insert"
@@ -168,7 +155,7 @@ impl ScalarUDFImpl for SparkArrayInsert {
         let (elem, wrap): (&FieldRef, fn(FieldRef) -> DataType) = match array {
             DataType::List(f) | DataType::FixedSizeList(f, _) => (f, DataType::List),
             DataType::LargeList(f) => (f, DataType::LargeList),
-            _ => return Err(diff_types_err(array, item)),
+            _ => return Err(array_diff_types_err(self.name(), array, item)),
         };
 
         // Spark takes an INT index. DataFusion types bare integer literals as
@@ -190,7 +177,7 @@ impl ScalarUDFImpl for SparkArrayInsert {
         let common = tightest_common_type(elem_type, item, false)
             .filter(|_| struct_field_types_match(elem_type, item));
         let Some(common) = common else {
-            return Err(diff_types_err(array, item));
+            return Err(array_diff_types_err(self.name(), array, item));
         };
 
         let new_elem =
