@@ -59,6 +59,11 @@ SPARK_DEFAULTS = {
     "spark.sql.timeType.enabled": "true",
 }
 
+# Spark functions registered with `registerInternalExpression`, which only the
+# DataFrame API can call. The runner registers Spark's own builder for each as a
+# temporary function, so SQL resolves it to the same expression.
+INTERNAL_FUNCTIONS = ("product",)
+
 # DataFusion settings that have a Spark equivalent.
 SETTINGS = {
     "datafusion.execution.enable_ansi_mode": "spark.sql.ansi.enabled",
@@ -1267,10 +1272,22 @@ class SparkRunner:
             builder = builder.config(key, value)
         self.spark = builder.getOrCreate()
         self.spark.sparkContext.setLogLevel("FATAL")
+        self._register_internal_functions()
         self.version = self.spark.version
         self.time_zone = SPARK_DEFAULTS["spark.sql.session.timeZone"]
         # Set when a query runs the JVM out of memory, which leaves it unusable.
         self.broken = False
+
+    def _register_internal_functions(self) -> None:
+        """Let SQL call the INTERNAL_FUNCTIONS, which survive `reset` as it only drops views."""
+        jvm = self.spark._jvm
+        registries = getattr(jvm, "org.apache.spark.sql.catalyst.analysis.FunctionRegistry$")
+        internal = getattr(registries, "MODULE$").internal()
+        session = self.spark._jsparkSession.sessionState().functionRegistry()
+        for name in INTERNAL_FUNCTIONS:
+            identifier = jvm.org.apache.spark.sql.catalyst.FunctionIdentifier.apply(name)
+            builder = internal.lookupFunctionBuilder(identifier).get()
+            session.createOrReplaceTempFunction(name, builder, "internal")
 
     def restart(self) -> None:
         """Replace the session with a new JVM, for example after an OutOfMemoryError."""

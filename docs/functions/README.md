@@ -31,7 +31,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 
 ## Aggregate Functions
 
-- [General Functions](aggregate/general.md) (4)
+- [General Functions](aggregate/general.md) (5)
 
 ## All Functions
 
@@ -121,6 +121,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [pow](scalar/math.md#pow)
 - [power](scalar/math.md#power)
 - [printf](scalar/string.md#printf)
+- [product](aggregate/general.md#product)
 - [quote](scalar/string.md#quote)
 - [rint](scalar/math.md#rint)
 - [round](scalar/math.md#round)
