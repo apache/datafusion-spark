@@ -19,9 +19,6 @@ use std::mem::size_of_val;
 
 /// Spark-compatible `product` aggregate expression.
 ///
-/// Spark registers `product` as an internal function, so it is only reachable through the DataFrame API, such as
-/// PySpark's `pyspark.sql.functions.product`, and engines that run Spark plans.
-///
 /// <https://spark.apache.org/docs/latest/api/python/reference/pyspark.sql/api/pyspark.sql.functions.product.html>
 #[user_doc(
     doc_section(label = "General Functions"),
