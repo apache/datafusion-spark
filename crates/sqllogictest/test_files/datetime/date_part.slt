@@ -46,6 +46,9 @@ SELECT date_part('QTR'::string, '2000-01-01'::date);
 1
 
 # Match the full error, including the SQL-style source and quoting.
+# DataFusion does not distinguish this cast from DATE '2000-01-01'.
+# Its source is normalized to DATE '2000-01-01'; Spark 4.2.0 prints
+# CAST(2000-01-01 AS DATE), as verified with PySpark.
 query error
 SELECT date_part('QUARTERS'::string, '2000-01-01'::date);
 ----
@@ -267,13 +270,31 @@ SELECT date_part('QUARTERS', d) FROM (VALUES (DATE '2000-01-01'), (NULL)) AS t(d
 DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `QUARTERS` from "d". SQLSTATE: 42601
 
 
+# Intentional cast-format difference: Spark 4.2.0 prints CAST(NULL AS DATE).
 query error
 SELECT date_part('QUARTERS', CAST(NULL AS DATE));
 ----
 DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `QUARTERS` from "NULL". SQLSTATE: 42601
 
 
-# Cast literals and EXTRACT use the same validation as date_part and its alias.
+# Source formatting checked against Spark 4.2.0, in both ANSI modes.
+query error
+SELECT date_part('QUARTERS', '2000-01-01');
+----
+DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `QUARTERS` from "2000-01-01". SQLSTATE: 42601
+
+
+# Spark renders this as date_add(d, 1); compound expressions retain DataFusion's
+# readable notation here rather than reconstructing Spark's analyzed expression.
+query error
+SELECT date_part('QUARTERS', d + 1) FROM (VALUES (DATE '2000-01-01')) AS t(d);
+----
+DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `QUARTERS` from "t.d + 1". SQLSTATE: 42601
+
+
+# Explicit casts use the same normalized value as typed literals in DataFusion.
+# Spark 4.2.0 retains CAST(2000-01-01 AS DATE) and
+# CAST(2000-01-01 12:30:45 AS TIMESTAMP), respectively (verified with PySpark).
 query error
 SELECT date_part('QUARTERS', CAST('2000-01-01' AS DATE));
 ----

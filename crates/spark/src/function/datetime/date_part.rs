@@ -264,7 +264,7 @@ fn source_argument(value: Option<&ScalarValue>, expression: &str) -> String {
             _ => value.to_string(),
         },
         Some(value) => match value.try_as_str() {
-            Some(Some(value)) => format!("'{}'", value.replace('\'', "''")),
+            Some(Some(value)) => value.to_string(),
             _ => value.to_string(),
         },
         None => expression.to_string(),
@@ -285,6 +285,8 @@ fn literal_value(expr: &Expr) -> Option<ScalarValue> {
 }
 
 fn source_expression(expr: &Expr) -> String {
+    // DataFusion represents typed SQL literals and explicit casts alike. Keep
+    // their normalized literal value here; Spark retains user-specified CASTs.
     if let Some(value) = literal_value(expr) {
         source_argument(Some(&value), "")
     } else if let Expr::Column(column) = expr {
@@ -577,7 +579,7 @@ mod tests {
                 ),
                 "TIMESTAMP '2000-01-01 12:30:45Z'",
             ),
-            (ScalarValue::Utf8(Some("a'b".into())), "'a''b'"),
+            (ScalarValue::Utf8(Some("a'b".into())), "a'b"),
         ] {
             let error =
                 invoke(field("QUARTERS"), ColumnarValue::Scalar(source)).unwrap_err();
