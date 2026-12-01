@@ -413,7 +413,7 @@ _Alias of [format_string](#format_string)._
 
 ## `quote`
 
-Returns `str` wrapped in single quotes, with each single quote inside it escaped with a backslash. No other characters are escaped. DataFusion has no built-in equivalent. Values of other types are cast to a string first. NULL returns NULL.
+Returns `str` wrapped in single quotes, with each single quote inside it escaped with a backslash. No other characters are escaped. DataFusion has no built-in equivalent. Values of other types are cast to a string first. A timestamp is written as `yyyy-MM-dd HH:mm:ss[.fraction]` in the session time zone (`datafusion.execution.time_zone`, UTC when unset), with trailing zeros of the fraction dropped; a timestamp without a time zone is written as it is. Millisecond and nanosecond timestamps are cast to microseconds first, and nanosecond inputs drop digits below a microsecond. NULL returns NULL.
 
 ```sql
 quote(str)
@@ -421,7 +421,7 @@ quote(str)
 
 ### Arguments
 
-- **str**: Expression to quote. Non-string values are cast to a string. NULL returns NULL.
+- **str**: Expression to quote. Non-string values are cast to a string; timestamps use Spark's space-separated format in the session time zone. NULL returns NULL.
 
 ### Example
 
@@ -430,6 +430,8 @@ quote(str)
 'Spark'
 > SELECT quote('it''s');
 'it\'s'
+> SELECT quote(CAST('2024-01-15T12:30:45.120' AS TIMESTAMP));
+'2024-01-15 12:30:45.12'
 > SELECT quote(NULL);
 NULL
 ```
