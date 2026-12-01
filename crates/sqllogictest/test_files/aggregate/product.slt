@@ -149,6 +149,47 @@ a 6
 b NULL
 c -4
 
+query R
+SELECT product(DISTINCT x) FROM VALUES (CAST(2 AS INT)), (CAST(2 AS INT)), (CAST(3 AS INT)) AS tab(x);
+----
+6
+
+query R
+SELECT product(x) FILTER (WHERE x > 10) FROM VALUES (CAST(2 AS INT)), (CAST(3 AS INT)) AS tab(x);
+----
+NULL
+
+query R
+SELECT product(x) FROM VALUES (CAST('-0.0' AS DOUBLE)), (CAST(2 AS DOUBLE)) AS tab(x);
+----
+-0
+
+# Several partitions and small batches run the groups accumulator's merge_batch
+
+statement ok
+set datafusion.execution.target_partitions = 4;
+
+statement ok
+set datafusion.execution.batch_size = 2;
+
+query R
+SELECT product(CAST(x AS DOUBLE)) FROM range(1, 11) AS tab(x);
+----
+3628800
+
+query IR
+SELECT x % 3, product(CAST(x AS DOUBLE)) FROM range(1, 11) AS tab(x) GROUP BY x % 3 ORDER BY x % 3;
+----
+0 162
+1 280
+2 80
+
+statement ok
+reset datafusion.execution.batch_size;
+
+statement ok
+reset datafusion.execution.target_partitions;
+
 # Windows
 
 query IR
