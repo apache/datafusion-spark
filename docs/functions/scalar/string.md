@@ -28,6 +28,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [is_valid_utf8](#is_valid_utf8)
 - [len](#len)
 - [length](#length)
+- [levenshtein](#levenshtein)
 - [like](#like)
 - [luhn_check](#luhn_check)
 - [make_valid_utf8](#make_valid_utf8)
@@ -336,6 +337,29 @@ len(expr)
 - character\_length
 - char\_length
 - len
+
+## `levenshtein`
+
+Returns the Levenshtein distance between two strings as an INT: the number of single-character insertions, deletions and substitutions needed to change one into the other. A character is a Unicode code point, so a combining sequence counts as several characters. Unlike DataFusion's built-in `levenshtein`, it accepts an optional `threshold` and returns INT for every string type. With `threshold`, returns -1 when the distance is greater than `threshold`; a negative threshold always returns -1. Returns NULL if any argument is NULL.
+
+```sql
+levenshtein(str1, str2[, threshold])
+```
+
+### Arguments
+
+- **str1**: String expression.
+- **str2**: String expression.
+- **threshold**: Optional INT. The largest distance to compute; a greater distance returns -1.
+
+### Example
+
+```sql
+> SELECT levenshtein('kitten', 'sitting');
+3
+> SELECT levenshtein('kitten', 'sitting', 2);
+-1
+```
 
 ## `like`
 

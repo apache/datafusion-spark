@@ -18,6 +18,7 @@ pub mod format_string;
 pub mod ilike;
 pub mod is_valid_utf8;
 pub mod length;
+pub mod levenshtein;
 pub mod like;
 pub mod luhn_check;
 pub mod make_valid_utf8;
@@ -39,6 +40,7 @@ make_udf_function!(concat_ws::SparkConcatWs, concat_ws);
 make_udf_function!(contains::SparkContains, contains);
 make_udf_function!(ilike::SparkILike, ilike);
 make_udf_function!(length::SparkLengthFunc, length);
+make_udf_function!(levenshtein::SparkLevenshtein, levenshtein);
 make_udf_function!(elt::SparkElt, elt);
 make_udf_function!(encode::SparkEncode, encode);
 make_udf_function!(find_in_set::SparkFindInSet, find_in_set);
@@ -139,6 +141,11 @@ pub mod expr_fn {
         "Decodes the input string `str` from a base64 string into binary data.",
         str
     ));
+    export_functions!((
+        levenshtein,
+        "Returns the Levenshtein distance between the two given strings, or -1 if it is greater than the optional threshold.",
+        args,
+    ));
     export_functions!((soundex, "Returns Soundex code of the string.", str));
     export_functions!((
         is_valid_utf8,
@@ -180,6 +187,7 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
         find_in_set(),
         ilike(),
         length(),
+        levenshtein(),
         like(),
         luhn_check(),
         format_string(),
