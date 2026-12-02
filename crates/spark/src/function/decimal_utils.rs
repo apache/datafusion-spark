@@ -2,9 +2,8 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
-/// Formats a decimal the way Java's `BigDecimal.toString` does, which is what
-/// Spark prints for a DECIMAL in `to_json` and `format_string`'s `%s`.
-/// `unscaled` is the signed unscaled value as text.
+/// Formats a decimal as Spark's `Decimal.toString` does, which delegates to Java's
+/// `BigDecimal.toString`. `unscaled` is the signed unscaled value as text.
 ///
 /// With `adjusted = -scale + (digits - 1)`: plain notation when `scale >= 0`
 /// and `adjusted >= -6` (`1.50`, `0.000001`), scientific notation otherwise
