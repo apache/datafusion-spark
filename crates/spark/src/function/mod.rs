@@ -13,6 +13,7 @@ pub mod csv;
 pub mod datetime;
 pub mod error_utils;
 pub(crate) mod float_normalize;
+pub(crate) mod float_utils;
 pub mod functions_nested_utils;
 pub mod generator;
 pub mod hash;
