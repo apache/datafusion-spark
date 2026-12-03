@@ -5,7 +5,8 @@
 use crate::function::float_normalize::normalize_array;
 use crate::function::nullability::{SparkNullability, spark_nullability};
 use crate::function::type_coercion::{
-    is_orderable, spark_sql_type, struct_field_types_match, tightest_common_type,
+    is_orderable, same_type, spark_sql_type, struct_field_types_match,
+    tightest_common_type,
 };
 use arrow::array::{
     Array, ArrayRef, AsArray, Int64Array, OffsetSizeTrait, make_comparator,
@@ -41,9 +42,10 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
         the array element and the element are cast to their tightest common type: numbers \
         widen, an integer widens to a decimal only if the decimal can hold all its values, and \
         a date widens to a timestamp. Other combinations are an error, for example a string \
-        and a number, two different decimals, or structs whose field names or field types \
-        differ, as in Spark with ANSI mode off (with ANSI mode on, Spark widens struct field \
-        types). A NULL-typed array, and map or INTERVAL elements at any depth, are also an error.",
+        and a number, two different decimals, or structs whose field names (matched in order \
+        and ignoring case) or field types differ, as in Spark with ANSI mode off (with ANSI mode \
+        on, Spark widens struct field types). A NULL-typed array, and map or INTERVAL elements \
+        at any depth, are also an error.",
     syntax_example = "array_position(array, element)",
     sql_example = r#"```sql
 > SELECT array_position(array(3, 2, 1), 1);
@@ -179,9 +181,22 @@ fn coerce_array_and_element(
         }
     };
     // Spark's `ArrayPosition` calls the non-ANSI `TypeCoercion.findTightestCommonType`.
-    let common = tightest_common_type(item.data_type(), element, false)
-        .filter(|_| struct_field_types_match(item.data_type(), element));
-    let Some(common) = common else {
+    let item_type = item.data_type();
+    let comparison_types = tightest_common_type(item_type, element, false)
+        .filter(|_| struct_field_types_match(item_type, element))
+        .map(|common| (common.clone(), common))
+        .or_else(|| {
+            if !same_type(item_type, element, field_names_match) {
+                return None;
+            }
+            // DataFusion cannot cast between differently named structs. Keep each input's
+            // names and still unwrap dictionaries. Arrow compares struct children by position.
+            Some((
+                tightest_common_type(item_type, item_type, false)?,
+                tightest_common_type(element, element, false)?,
+            ))
+        });
+    let Some((item_type, element_type)) = comparison_types else {
         return plan_err!(
             "[DATATYPE_MISMATCH.ARRAY_FUNCTION_DIFF_TYPES] Input to `{name}` should have \
              been \"ARRAY\" followed by a value with same element type, but it's \
@@ -190,23 +205,34 @@ fn coerce_array_and_element(
             spark_sql_type(element)
         );
     };
-    if common.is_null() {
+    if item_type.is_null() {
         return null_type_err(name);
     }
-    if !is_orderable(&common) {
+    if !is_orderable(&item_type) {
         return plan_err!(
             "[DATATYPE_MISMATCH.INVALID_ORDERING_TYPE] The `{name}` does not support \
              ordering on type \"{}\". SQLSTATE: 42K09",
-            spark_sql_type(&common)
+            spark_sql_type(&item_type)
         );
     }
-    let item = Arc::new(Field::new(item.name(), common.clone(), true));
+    let item = Arc::new(Field::new(item.name(), item_type, true));
     let array = if large {
         DataType::LargeList(item)
     } else {
         DataType::List(item)
     };
-    Ok(vec![array, common])
+    Ok(vec![array, element_type])
+}
+
+fn field_names_match(left: &str, right: &str) -> bool {
+    // Spark's case-insensitive resolver folds one character at a time.
+    fn fold(c: char) -> char {
+        let mut uppercase = c.to_uppercase();
+        let first = uppercase.next().unwrap();
+        let upper = if uppercase.next().is_some() { c } else { first };
+        upper.to_lowercase().next().unwrap()
+    }
+    left.chars().map(fold).eq(right.chars().map(fold))
 }
 
 fn null_type_err<T>(name: &str) -> Result<T> {

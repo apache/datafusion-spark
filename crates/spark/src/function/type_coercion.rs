@@ -235,27 +235,32 @@ pub(crate) fn struct_field_types_match(left: &DataType, right: &DataType) -> boo
                 .all(|(a, b)| struct_field_types_match(a.data_type(), b.data_type())),
             _ => true,
         },
-        (Struct(_), Struct(_)) => same_type(left, right),
+        (Struct(_), Struct(_)) => same_type(left, right, str::eq),
         _ => true,
     }
 }
 
-/// Whether two types are equal when the nullability of nested fields is ignored, like
-/// Spark's `DataTypeUtils.sameType`.
-fn same_type(left: &DataType, right: &DataType) -> bool {
+/// Whether two types are equal with the given field-name resolver and nested field
+/// nullability ignored, like Spark's `DataTypeUtils.sameType`.
+pub(crate) fn same_type(
+    left: &DataType,
+    right: &DataType,
+    fields_match: fn(&str, &str) -> bool,
+) -> bool {
     use DataType::*;
     match (left, right) {
-        (Dictionary(_, l), r) | (r, Dictionary(_, l)) => same_type(l, r),
+        (Dictionary(_, l), r) | (r, Dictionary(_, l)) => same_type(l, r, fields_match),
         (List(l), List(r)) | (LargeList(l), LargeList(r)) | (Map(l, _), Map(r, _)) => {
-            same_type(l.data_type(), r.data_type())
+            same_type(l.data_type(), r.data_type(), fields_match)
         }
         (FixedSizeList(l, ln), FixedSizeList(r, rn)) => {
-            ln == rn && same_type(l.data_type(), r.data_type())
+            ln == rn && same_type(l.data_type(), r.data_type(), fields_match)
         }
         (Struct(l), Struct(r)) => {
             l.len() == r.len()
                 && l.iter().zip(r.iter()).all(|(a, b)| {
-                    a.name() == b.name() && same_type(a.data_type(), b.data_type())
+                    fields_match(a.name(), b.name())
+                        && same_type(a.data_type(), b.data_type(), fields_match)
                 })
         }
         _ => left == right,

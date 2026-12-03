@@ -322,11 +322,28 @@ SELECT array_position(array(TIMESTAMP '2020-01-01 00:00:00'), DATE '2020-01-01')
 ----
 1
 
-# Struct fields are matched by name, in order. Spark ignores the case of the names and returns 1
-# here, but DataFusion cannot cast between struct fields whose names differ only in case.
-# xfail spark: Spark matches struct field names without case, DataFusion cannot cast between them (https://github.com/apache/datafusion-spark/issues/362)
-query error \[DATATYPE_MISMATCH\.ARRAY_FUNCTION_DIFF_TYPES\]
+# Struct field names are matched case-insensitively and in order.
+query I
 SELECT array_position(array(named_struct('a', 1)), named_struct('A', 1));
+----
+1
+
+query I
+SELECT array_position(array(named_struct('outer', named_struct('ı', 1))), named_struct('OUTER', named_struct('I', 1)));
+----
+1
+
+query I rowsort
+SELECT array_position(items, needle) FROM (VALUES
+  (array(named_struct('a', CAST(1 AS INT)), named_struct('a', CAST(2 AS INT))), named_struct('A', CAST(2 AS INT))),
+  (array(named_struct('a', CAST(1 AS INT)), named_struct('a', CAST(2 AS INT))), named_struct('A', CAST(3 AS INT)))
+) AS t(items, needle);
+----
+0
+2
+
+query error \[DATATYPE_MISMATCH\.ARRAY_FUNCTION_DIFF_TYPES\]
+SELECT array_position(array(named_struct('a', 1)), named_struct('b', 1));
 
 # Struct field types are not widened, as in Spark with ANSI mode off. With ANSI mode on, Spark
 # widens them and returns 0 here.
