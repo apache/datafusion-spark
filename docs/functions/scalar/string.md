@@ -37,6 +37,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [space](#space)
 - [substr](#substr)
 - [substring](#substring)
+- [translate](#translate)
 
 ## `ascii`
 
@@ -520,3 +521,26 @@ substr(str, pos[, length])
 ### Aliases
 
 - substr
+
+## `translate`
+
+Replaces each character of `input` that appears in `from` with the character at the same position in `to`. Uses the UTF8_BINARY collation: characters are Unicode code points and are matched exactly. Characters of `from` past the end of `to` are deleted, as is a character mapped to U+0000, because Spark uses U+0000 to mark a deletion. When a character appears more than once in `from`, its first position decides the mapping. Numbers, booleans, dates, timestamps and binary values are cast to strings; arrays, maps and structs are rejected. Returns NULL if any argument is NULL.
+
+```sql
+translate(input, from, to)
+```
+
+### Arguments
+
+- **input**: String expression to translate.
+- **from**: Characters to replace.
+- **to**: Replacement for the character at the same position in `from`.
+
+### Example
+
+```sql
+> SELECT translate('AaBbCc', 'abc', '123');
+A1B2C3
+> SELECT translate('translate', 'rnlt', '12');
+1a2sae
+```
