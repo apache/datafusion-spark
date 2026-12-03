@@ -128,7 +128,7 @@ fn remainder_decimal_result_type(p1: u8, s1: i8, p2: u8, s2: i8) -> DataType {
     DataType::Decimal128(precision as u8, scale)
 }
 
-/// The signature of `mod` and `pmod`.
+/// Shared by `mod` and `pmod`.
 fn remainder_signature() -> Signature {
     Signature::one_of(
         vec![
@@ -165,9 +165,9 @@ fn remainder_return_type(name: &str, arg_types: &[DataType]) -> Result<DataType>
     }
 }
 
-/// Casts a pair of decimals with different precision or scale, which the
-/// signature passes through as declared, to their common decimal so that the
-/// remainder kernels see a single type.
+/// Casts two decimals with different precision or scale to their common
+/// decimal. The signature passes decimal pairs through as declared, and the
+/// remainder kernels need a single type.
 fn common_operands(name: &str, args: &[ArrayRef]) -> Result<(ArrayRef, ArrayRef)> {
     if args[0].data_type() == args[1].data_type() {
         return Ok((Arc::clone(&args[0]), Arc::clone(&args[1])));
