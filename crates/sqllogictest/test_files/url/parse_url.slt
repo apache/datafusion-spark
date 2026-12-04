@@ -369,12 +369,18 @@ SELECT parse_url('inva lid://spark.apache.org/path?query=1', 'QUERY');
 DataFusion error: Execution error: The url is invalid: inva lid://spark.apache.org/path?query=1. Use `try_parse_url` to tolerate invalid URL and return NULL instead. SQLSTATE: 22P02
 
 
-query error DataFusion error: Execution error: The url is invalid: http://\[::1/path\. Use `try_parse_url` to tolerate invalid URL and return NULL instead\. SQLSTATE: 22P02
+query error
 SELECT parse_url('http://[::1/path', 'HOST');
+----
+DataFusion error: Execution error: The url is invalid: http://[::1/path. Use `try_parse_url` to tolerate invalid URL and return NULL instead. SQLSTATE: 22P02
+
 
 # xfail spark: Spark does not range-check the port, so it returns the host for a port above 65535 (https://github.com/apache/datafusion-spark/issues/365)
-query error DataFusion error: Execution error: The url is invalid: http://spark\.apache\.org:99999/path\. Use `try_parse_url` to tolerate invalid URL and return NULL instead\. SQLSTATE: 22P02
+query error
 SELECT parse_url('http://spark.apache.org:99999/path', 'HOST');
+----
+DataFusion error: Execution error: The url is invalid: http://spark.apache.org:99999/path. Use `try_parse_url` to tolerate invalid URL and return NULL instead. SQLSTATE: 22P02
+
 
 # try_parse_url still returns NULL when ANSI mode is on
 query T
