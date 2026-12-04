@@ -245,6 +245,28 @@ SELECT translate(s, f, t) FROM (VALUES (CAST('zzz' AS string), CAST('z' AS strin
 ac
 heLLo
 
+# Non-ASCII characters on both sides of a deletion, so DataFusion uses its `char` map rather than its
+# byte table, for scalar `from` and `to` and for columns.
+query T
+SELECT translate(CAST('𩸽a花x' AS string), CAST('𩸽a花' AS string), concat(CAST('🐕' AS string), char(CAST(0 AS int)), CAST('界' AS string)));
+----
+🐕界x
+
+query T
+SELECT translate(s, CAST('花a' AS string), concat(CAST('世' AS string), char(CAST(0 AS int)))) FROM (VALUES (CAST('花a花b' AS string)), (CAST('aaa' AS string)), (CAST('x' AS string))) AS t(s);
+----
+世世b
+(empty)
+x
+
+query T
+SELECT translate(s, f, t) FROM (VALUES (CAST('𩸽a花x' AS string), CAST('𩸽a花' AS string), concat(CAST('🐕' AS string), char(CAST(0 AS int)), CAST('界' AS string))), (CAST('花花a世' AS string), CAST('a花' AS string), concat(char(CAST(0 AS int)), CAST('界' AS string))), (CAST('жжx' AS string), CAST('ж' AS string), char(CAST(0 AS int))), (CAST('世界' AS string), CAST('界世界' AS string), concat(CAST('🌸' AS string), char(CAST(0 AS int)), CAST('🐈' AS string)))) AS t(s, f, t);
+----
+🐕界x
+界界世
+x
+🌸
+
 # Every `to` is NULL.
 query T
 SELECT translate(s, CAST('a' AS string), t) FROM (VALUES (CAST('abc' AS string), CAST(NULL AS string)), (CAST('a' AS string), CAST(NULL AS string))) AS t(s, t);
