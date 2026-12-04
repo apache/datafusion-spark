@@ -29,6 +29,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [len](#len)
 - [length](#length)
 - [like](#like)
+- [lpad](#lpad)
 - [luhn_check](#luhn_check)
 - [make_valid_utf8](#make_valid_utf8)
 - [printf](#printf)
@@ -359,6 +360,37 @@ true
 false
 > SELECT like(NULL, '_park');
 NULL
+```
+
+## `lpad`
+
+Returns `str` left-padded with `pad` to a length of `len`. If `str` is longer than `len`, it is truncated to its first `len` characters. A `len` of 0 or less returns an empty string, and an empty `pad` never pads. Length is counted in characters (UTF-8 code points) for strings, so a 4-byte character counts as one, and in bytes for binary input. Binary input uses the binary form when there is no `pad` or `pad` is also binary, with a default pad of the zero byte; a negative `len` is an error for binary input. Mixed string and binary arguments use the string form. The default `pad` is a single space. NULL returns NULL.
+
+```sql
+lpad(str, len[, pad])
+```
+
+### Arguments
+
+- **str**: String or binary expression to pad. Other atomic values are cast to a string first. NULL returns NULL.
+- **len**: Integer target length, in characters for strings and in bytes for binary input. A value of 0 or less returns an empty string input; for binary input a negative value is an error. NULL returns NULL.
+- **pad**: Optional string or binary expression to pad with, repeated and cut short as needed. Defaults to a single space for strings and to the zero byte for binary input. An empty pad never pads. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT lpad('hi', 5, '??');
+???hi
+> SELECT lpad('hi', 5);
+   hi
+> SELECT lpad('hi', 1, '??');
+h
+> SELECT lpad('hi', 5, 'xy');
+xyxhi
+> SELECT lpad('hi', -5, 'xy');
+-- empty string
+> SELECT hex(lpad(unhex('aabb'), 5));
+000000AABB
 ```
 
 ## `luhn_check`

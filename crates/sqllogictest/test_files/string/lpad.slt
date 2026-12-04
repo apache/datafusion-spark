@@ -8,17 +8,213 @@
 # For more information, please see:
 #   https://github.com/apache/datafusion/issues/15914
 
-## Original Query: SELECT lpad('hi', 1, '??');
-## PySpark 3.5.5 Result: {'lpad(hi, 1, ??)': 'h', 'typeof(lpad(hi, 1, ??))': 'string', 'typeof(hi)': 'string', 'typeof(1)': 'int', 'typeof(??)': 'string'}
-#query
-#SELECT lpad('hi'::string, 1::int, '??'::string);
+# Spark-compatible `lpad(str, len[, pad])`, apache/datafusion-spark#197.
+#
+# Expected values come from the issue body (Apache Spark examples and the
+# UTF8StringSuite cases it quotes) and from the three stub queries below,
+# whose values were taken from PySpark 3.5.5. They were NOT re-verified
+# against a running Spark here; if a value disagrees with Spark, the test
+# expectation (not the implementation) should be checked first.
 
-## Original Query: SELECT lpad('hi', 5);
-## PySpark 3.5.5 Result: {'lpad(hi, 5,  )': '   hi', 'typeof(lpad(hi, 5,  ))': 'string', 'typeof(hi)': 'string', 'typeof(5)': 'int'}
-#query
-#SELECT lpad('hi'::string, 5::int);
+# The three original stub queries, enabled.
+query T
+SELECT lpad('hi', 1, '??');
+----
+h
 
-## Original Query: SELECT lpad('hi', 5, '??');
-## PySpark 3.5.5 Result: {'lpad(hi, 5, ??)': '???hi', 'typeof(lpad(hi, 5, ??))': 'string', 'typeof(hi)': 'string', 'typeof(5)': 'int', 'typeof(??)': 'string'}
-#query
-#SELECT lpad('hi'::string, 5::int, '??'::string);
+query T
+SELECT lpad('hi', 5);
+----
+   hi
+
+query T
+SELECT lpad('hi', 5, '??');
+----
+???hi
+
+# Multi-character pad repeats and the last copy is cut short.
+query T
+SELECT lpad('hi', 5, 'xy');
+----
+xyxhi
+
+# A negative length returns an empty string.
+query T
+SELECT lpad('hi', -5, 'xy');
+----
+(empty)
+
+# An empty pad never pads: the string is only truncated.
+query T
+SELECT lpad('hi', 5, '');
+----
+hi
+
+# Truncation to the first `len` characters.
+query T
+SELECT lpad('hello', 2);
+----
+he
+
+query T
+SELECT lpad('hello', 0);
+----
+(empty)
+
+query T
+SELECT lpad('', 7, '?????');
+----
+???????
+
+# Unicode: length counts characters (UTF-8 code points), not bytes.
+query T
+SELECT lpad('数据砖头', 3, '????');
+----
+数据砖
+
+query T
+SELECT lpad('数据砖头', 6, '孙行者');
+----
+孙行数据砖头
+
+query T
+SELECT lpad('数据砖头', 12, '孙行者');
+----
+孙行者孙行者孙行数据砖头
+
+query T
+SELECT lpad('数据砖头', -10, '');
+----
+(empty)
+
+# NULL in any argument returns NULL.
+query T
+SELECT lpad(NULL, 5, '??');
+----
+NULL
+
+query T
+SELECT lpad('hi', NULL, '??');
+----
+NULL
+
+query T
+SELECT lpad('hi', 5, NULL);
+----
+NULL
+
+# `len` is cast to INT: a float and a string length are accepted.
+query T
+SELECT lpad('hi', 5.0, '??');
+----
+???hi
+
+query T
+SELECT lpad('hi', '5', '??');
+----
+???hi
+
+# A numeric `str` is cast to a string first, then padded with spaces.
+query T
+SELECT lpad(42, 5);
+----
+   42
+
+# Mixed string and binary arguments use the string form.
+query T
+SELECT lpad('abc', 5, x'57');
+----
+WWabc
+
+query T
+SELECT lpad(x'57', 5, 'abc');
+----
+abcaW
+
+# The result type follows the first argument's string layout.
+query TT
+SELECT lpad('hi', 5, '??'), arrow_typeof(lpad('hi', 5, '??'));
+----
+???hi Utf8View
+
+query TT
+SELECT lpad(arrow_cast('hi', 'LargeUtf8'), 5, '??'), arrow_typeof(lpad(arrow_cast('hi', 'LargeUtf8'), 5, '??'));
+----
+???hi LargeUtf8
+
+query TT
+SELECT lpad(arrow_cast('hi', 'Utf8'), 5, '??'), arrow_typeof(lpad(arrow_cast('hi', 'Utf8'), 5, '??'));
+----
+???hi Utf8
+
+# Binary form: `str` is binary and there is no `pad` or `pad` is also
+# binary. Length counts bytes and the default pad is the zero byte.
+query T
+SELECT hex(lpad(unhex('aabb'), 5));
+----
+000000AABB
+
+query T
+SELECT hex(lpad(unhex('aabb'), 5, unhex('1122')));
+----
+112211AABB
+
+query T
+SELECT hex(lpad(unhex('aabbcc'), 2));
+----
+AABB
+
+query T
+SELECT hex(lpad(unhex('aa'), 6, unhex('1f2e')));
+----
+1F2E1F2E1FAA
+
+# An empty binary pad returns the first `min(len, bytes.length)` bytes.
+query T
+SELECT hex(lpad(unhex('aabbcc'), 6, unhex('')));
+----
+AABBCC
+
+# A binary length of 0 returns empty bytes.
+query T
+SELECT hex(lpad(unhex('aabb'), 0));
+----
+(empty)
+
+# A binary result prints as lowercase hex and keeps the binary type.
+query ?T
+SELECT lpad(unhex('aabb'), 5), arrow_typeof(lpad(unhex('aabb'), 5));
+----
+000000aabb Binary
+
+# A negative binary length is an error: Spark throws a raw
+# `java.lang.NegativeArraySizeException`, which has no error condition.
+statement error lpad: negative length -5 for binary input
+SELECT hex(lpad(unhex('aabb'), -5));
+
+# NULL in any binary argument returns NULL.
+query ?
+SELECT lpad(unhex(NULL), 5);
+----
+NULL
+
+query ?
+SELECT lpad(unhex('aabb'), 5, unhex(NULL));
+----
+NULL
+
+# Array input: lpad over a column.
+statement ok
+CREATE TABLE t_lpad AS VALUES
+  ('hi', 5, '??'),
+  ('hello', 2, NULL),
+  (NULL, 5, '??'),
+  ('数据砖头', 6, '孙行者');
+
+query T
+SELECT lpad(column1, column2, column3) FROM t_lpad;
+----
+???hi
+NULL
+NULL
+孙行数据砖头
