@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+query B
+SELECT isnan(CAST('NaN' AS DOUBLE));
+----
+true
+
+query B
+SELECT isnan(CAST(1.5 AS DOUBLE));
+----
+false
+
+query B
+SELECT isnan(CAST('Infinity' AS DOUBLE));
+----
+false
+
+query B
+SELECT isnan(CAST('NaN' AS FLOAT));
+----
+true
+
+# an integer argument is cast to DOUBLE
+query B
+SELECT isnan(CAST(40 AS INT));
+----
+false
+
+# unlike DataFusion's isnan, a NULL input gives false, not NULL
+query B
+SELECT isnan(NULL);
+----
+false
+
+query B
+SELECT isnan(CAST(NULL AS DOUBLE));
+----
+false
+
+query B
+SELECT isnan(CAST(NULL AS FLOAT));
+----
+false
+
+query B
+SELECT isnan(c) FROM (VALUES (CAST('NaN' AS DOUBLE)), (CAST(1.0 AS DOUBLE)), (CAST(NULL AS DOUBLE))) AS t(c);
+----
+true
+false
+false
+
+query T
+SELECT arrow_typeof(isnan(CAST(1.0 AS DOUBLE)));
+----
+Boolean
