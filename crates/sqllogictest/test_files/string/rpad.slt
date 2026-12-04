@@ -10,15 +10,256 @@
 
 ## Original Query: SELECT rpad('hi', 1, '??');
 ## PySpark 3.5.5 Result: {'rpad(hi, 1, ??)': 'h', 'typeof(rpad(hi, 1, ??))': 'string', 'typeof(hi)': 'string', 'typeof(1)': 'int', 'typeof(??)': 'string'}
-#query
-#SELECT rpad('hi'::string, 1::int, '??'::string);
+query T
+SELECT rpad(CAST('hi' AS string), CAST(1 AS int), CAST('??' AS string));
+----
+h
 
 ## Original Query: SELECT rpad('hi', 5);
 ## PySpark 3.5.5 Result: {'rpad(hi, 5,  )': 'hi   ', 'typeof(rpad(hi, 5,  ))': 'string', 'typeof(hi)': 'string', 'typeof(5)': 'int'}
-#query
-#SELECT rpad('hi'::string, 5::int);
+# The default pad is a single space; assert it through concat brackets and
+# length so the trailing spaces are not at the end of the expected line.
+query T
+SELECT concat('[', rpad(CAST('hi' AS string), CAST(5 AS int)), ']');
+----
+[hi   ]
+
+query I
+SELECT length(rpad(CAST('hi' AS string), CAST(5 AS int)));
+----
+5
 
 ## Original Query: SELECT rpad('hi', 5, '??');
 ## PySpark 3.5.5 Result: {'rpad(hi, 5, ??)': 'hi???', 'typeof(rpad(hi, 5, ??))': 'string', 'typeof(hi)': 'string', 'typeof(5)': 'int', 'typeof(??)': 'string'}
-#query
-#SELECT rpad('hi'::string, 5::int, '??'::string);
+query T
+SELECT rpad(CAST('hi' AS string), CAST(5 AS int), CAST('??' AS string));
+----
+hi???
+
+# A pad shorter than the gap repeats, and is cut mid-repeat in characters
+query T
+SELECT rpad(CAST('hi' AS string), CAST(5 AS int), CAST('xy' AS string));
+----
+hixyx
+
+# A length shorter than the string truncates to its first `len` characters
+query T
+SELECT rpad(CAST('hello' AS string), CAST(2 AS int), CAST('??' AS string));
+----
+he
+
+# A negative length returns an empty string
+query T
+SELECT rpad(CAST('hi' AS string), -CAST(5 AS int), CAST('xy' AS string));
+----
+(empty)
+
+# An empty pad never pads
+query T
+SELECT rpad(CAST('hi' AS string), CAST(5 AS int), CAST('' AS string));
+----
+hi
+
+# A numeric string length casts to INT
+query T
+SELECT rpad(CAST('hi' AS string), CAST('5' AS string), CAST('??' AS string));
+----
+hi???
+
+# Other atomic values cast to STRING
+query T
+SELECT rpad(CAST(2 AS int), CAST(5 AS int), CAST('?' AS string));
+----
+2????
+
+query T
+SELECT rpad(CAST(true AS boolean), CAST(5 AS int), CAST('?' AS string));
+----
+true?
+
+# Mixed string and binary arguments use the string form
+query T
+SELECT rpad(CAST('abc' AS string), CAST(5 AS int), x'57');
+----
+abcWW
+
+query T
+SELECT rpad(x'57', CAST(5 AS int), CAST('abc' AS string));
+----
+Wabca
+
+# NULL in any argument returns NULL
+query T
+SELECT rpad(CAST(NULL AS string), CAST(5 AS int), CAST('??' AS string));
+----
+NULL
+
+query T
+SELECT rpad(CAST('hi' AS string), CAST(NULL AS int), CAST('??' AS string));
+----
+NULL
+
+query T
+SELECT rpad(CAST('hi' AS string), CAST(5 AS int), CAST(NULL AS string));
+----
+NULL
+
+# Unicode: lengths count characters, and a multi-character pad is cut
+# mid-repeat in characters, not bytes
+query T
+SELECT rpad(CAST('数据砖头' AS string), CAST(5 AS int), CAST('????' AS string));
+----
+数据砖头?
+
+query T
+SELECT rpad(CAST('数据砖头' AS string), CAST(6 AS int), CAST('孙行者' AS string));
+----
+数据砖头孙行
+
+query T
+SELECT rpad(CAST('数据砖头' AS string), CAST(12 AS int), CAST('孙行者' AS string));
+----
+数据砖头孙行者孙行者孙行
+
+query T
+SELECT rpad(CAST('数据砖头' AS string), CAST(3 AS int), CAST('' AS string));
+----
+数据砖
+
+query T
+SELECT rpad(CAST('数据砖头' AS string), -CAST(10 AS int), CAST('孙行者' AS string));
+----
+(empty)
+
+# Supplementary-plane characters each count as one character
+query T
+SELECT rpad(CAST('𐐭' AS string), CAST(3 AS int), CAST('𝔸' AS string));
+----
+𐐭𝔸𝔸
+
+# Binary form: lengths count bytes, the default pad is a single zero byte
+query T
+SELECT hex(rpad(unhex('aabb'), CAST(5 AS int)));
+----
+AABB000000
+
+query T
+SELECT hex(rpad(unhex('aabb'), CAST(5 AS int), unhex('1122')));
+----
+AABB112211
+
+query T
+SELECT hex(rpad(unhex('aa'), CAST(6 AS int), unhex('1f2e')));
+----
+AA1F2E1F2E1F
+
+# Binary truncation to the first `len` bytes
+query T
+SELECT hex(rpad(unhex('aabbcc'), CAST(2 AS int), unhex('ff')));
+----
+AABB
+
+# An empty binary input stays empty, and a zero length is empty
+query T
+SELECT hex(rpad(unhex(''), CAST(6 AS int), unhex('')));
+----
+(empty)
+
+query T
+SELECT hex(rpad(unhex('aabb'), CAST(0 AS int)));
+----
+(empty)
+
+# A negative length raises an error for binary input, mirroring Spark's
+# NegativeArraySizeException
+statement error
+SELECT rpad(unhex('aabb'), -CAST(5 AS int));
+----
+DataFusion error: Execution error: rpad: negative length -5 for binary input
+
+# Binary NULLs
+query T
+SELECT rpad(CAST(NULL AS bytea), CAST(5 AS int));
+----
+NULL
+
+query T
+SELECT hex(rpad(unhex('aabb'), CAST(NULL AS int)));
+----
+NULL
+
+query T
+SELECT hex(rpad(unhex('aabb'), CAST(5 AS int), CAST(NULL AS bytea)));
+----
+NULL
+
+# The result type follows `str`: its string or binary layout
+query TT
+SELECT rpad('hi', CAST(5 AS int), '??'), arrow_typeof(rpad('hi', CAST(5 AS int), '??'));
+----
+hi??? Utf8View
+
+query TT
+SELECT rpad(CAST('hi' AS string), CAST(5 AS int), CAST('??' AS string)), arrow_typeof(rpad(CAST('hi' AS string), CAST(5 AS int), CAST('??' AS string)));
+----
+hi??? Utf8
+
+query TT
+SELECT rpad(arrow_cast('hi', 'LargeUtf8'), CAST(5 AS int), '??'), arrow_typeof(rpad(arrow_cast('hi', 'LargeUtf8'), CAST(5 AS int), '??'));
+----
+hi??? LargeUtf8
+
+query TT
+SELECT hex(rpad(unhex('aabb'), CAST(5 AS int))), arrow_typeof(rpad(unhex('aabb'), CAST(5 AS int)));
+----
+AABB000000 Binary
+
+# Mixed binary input and string pad use the string form, with the binary cast
+# to STRING
+query TT
+SELECT rpad(x'57', CAST(5 AS int), 'abc'), arrow_typeof(rpad(x'57', CAST(5 AS int), 'abc'));
+----
+Wabca Utf8
+
+# An untyped NULL pad keeps the binary form for binary input
+query TT
+SELECT rpad(x'57', CAST(5 AS int), NULL), arrow_typeof(rpad(x'57', CAST(5 AS int), NULL));
+----
+NULL Binary
+
+# Array inputs: a table exercises the vectorized kernel
+statement ok
+CREATE TABLE rpad_rows(id INT, str STRING, len INT, pad STRING) AS VALUES
+    (1, 'hi', 5, '??'),
+    (2, 'hello', 2, '??'),
+    (3, NULL, 5, '??'),
+    (4, 'hi', -5, '??'),
+    (5, '数据砖头', 12, '孙行者');
+
+query T
+SELECT rpad(str, len, pad) FROM rpad_rows ORDER BY id;
+----
+hi???
+he
+NULL
+(empty)
+数据砖头孙行者孙行者孙行
+
+statement ok
+DROP TABLE rpad_rows;
+
+statement ok
+CREATE TABLE rpad_bin_rows(id INT, b BINARY, len INT, pad BINARY) AS VALUES
+    (1, x'aabb', 5, x'1122'),
+    (2, x'aa', 6, x'1f2e'),
+    (3, x'aabbcc', 2, x'ff');
+
+query T
+SELECT hex(rpad(b, len, pad)) FROM rpad_bin_rows ORDER BY id;
+----
+AABB112211
+AA1F2E1F2E1F
+AABB
+
+statement ok
+DROP TABLE rpad_bin_rows;

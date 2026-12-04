@@ -22,6 +22,7 @@ pub mod like;
 pub mod luhn_check;
 pub mod make_valid_utf8;
 pub mod quote;
+pub mod rpad;
 pub mod soundex;
 pub mod space;
 pub mod substring;
@@ -52,6 +53,7 @@ make_udf_function!(soundex::SparkSoundex, soundex);
 make_udf_function!(make_valid_utf8::SparkMakeValidUtf8, make_valid_utf8);
 make_udf_function!(is_valid_utf8::SparkIsValidUtf8, is_valid_utf8);
 make_udf_function!(quote::SparkQuote, quote);
+make_udf_function!(rpad::SparkRPad, rpad);
 make_udf_function!(to_binary::SparkToBinary, to_binary);
 make_udf_function!(to_binary::SparkTryToBinary, try_to_binary);
 
@@ -156,6 +158,11 @@ pub mod expr_fn {
         str
     ));
     export_functions!((
+        rpad,
+        "Returns `str` right-padded with `pad` to a length of `len`.",
+        str len pad
+        ));
+    export_functions!((
         to_binary,
         "Converts the input str to a binary value based on the supplied fmt, which must be a case-insensitive literal of 'hex', 'utf-8', 'utf8' or 'base64'. Defaults to 'hex'.",
         str fmt
@@ -190,6 +197,7 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
         make_valid_utf8(),
         is_valid_utf8(),
         quote(),
+        rpad(),
         to_binary(),
         try_to_binary(),
     ]
