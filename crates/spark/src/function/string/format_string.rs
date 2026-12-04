@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use crate::function::float_utils::java_float_text;
 use datafusion_macros::user_doc;
 use std::fmt::Write;
 use std::sync::Arc;
@@ -2247,7 +2248,7 @@ impl ConversionSpecifier {
     }
 }
 
-trait FloatFormattable: std::fmt::Display {
+trait FloatFormattable: std::fmt::Display + std::fmt::LowerExp + Copy {
     fn category(&self) -> FpCategory;
 
     fn spark_string(&self) -> String {
@@ -2260,7 +2261,7 @@ trait FloatFormattable: std::fmt::Display {
                     "Infinity".to_string()
                 }
             }
-            _ => self.to_string(),
+            _ => java_float_text(*self),
         }
     }
     fn negative(&self) -> bool;
