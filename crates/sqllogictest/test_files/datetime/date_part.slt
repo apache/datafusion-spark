@@ -45,15 +45,14 @@ SELECT date_part(CAST('QTR' AS string), CAST('2000-01-01' AS date));
 ----
 1
 
-# The error comes from planning in simplify mode and from execution in evaluate mode,
-# so the message differs.
-skipif evaluate
+# Match the full error, including the SQL-style source and quoting.
+# DataFusion does not distinguish this cast from DATE '2000-01-01'.
+# Its source is normalized to DATE '2000-01-01'; Spark 4.2.0 prints
+# CAST(2000-01-01 AS DATE), as verified with PySpark.
 query error
 SELECT date_part(CAST('QUARTERS' AS string), CAST('2000-01-01' AS date));
 ----
-DataFusion error: Optimizer rule 'simplify_expressions' failed
-caused by
-Error during planning: Cannot extract `QUARTERS` from Date32. SQLSTATE: 42601
+DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `QUARTERS` from "DATE '2000-01-01'". SQLSTATE: 42601
 
 
 # MONTH
@@ -137,15 +136,10 @@ SELECT date_part(CAST('DOY' AS string), CAST('2000-01-01' AS date));
 ----
 1
 
-# The error comes from planning in simplify mode and from execution in evaluate mode,
-# so the message differs.
-skipif evaluate
 query error
 SELECT date_part(CAST('DAYOFYEAR' AS string), CAST('2000-01-01' AS date));
 ----
-DataFusion error: Optimizer rule 'simplify_expressions' failed
-caused by
-Error during planning: Cannot extract `DAYOFYEAR` from Date32. SQLSTATE: 42601
+DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `DAYOFYEAR` from "DATE '2000-01-01'". SQLSTATE: 42601
 
 
 # HOUR
@@ -251,15 +245,72 @@ SELECT date_part(CAST(NULL AS string), CAST('2000-01-01' AS date));
 NULL
 
 # Invalid part
-# The error comes from planning in simplify mode and from execution in evaluate mode,
-# so the message differs.
-skipif evaluate
 query error
 SELECT date_part(CAST('test' AS string), CAST('2000-01-01' AS date));
 ----
-DataFusion error: Optimizer rule 'simplify_expressions' failed
-caused by
-Error during planning: Cannot extract `test` from Date32. SQLSTATE: 42601
+DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `test` from "DATE '2000-01-01'". SQLSTATE: 42601
+
+
+# Invalid field names retain source context in both execution modes.
+query error
+SELECT date_part('QUARTERS', DATE '2000-01-01');
+----
+DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `QUARTERS` from "DATE '2000-01-01'". SQLSTATE: 42601
+
+
+query error
+SELECT datepart('DAYOFYEAR', TIMESTAMP '2000-01-01 12:30:45');
+----
+DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `DAYOFYEAR` from "TIMESTAMP '2000-01-01 12:30:45'". SQLSTATE: 42601
+
+
+query error
+SELECT date_part('QUARTERS', d) FROM (VALUES (DATE '2000-01-01'), (NULL)) AS t(d);
+----
+DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `QUARTERS` from "d". SQLSTATE: 42601
+
+
+# Intentional cast-format difference: Spark 4.2.0 prints CAST(NULL AS DATE).
+query error
+SELECT date_part('QUARTERS', CAST(NULL AS DATE));
+----
+DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `QUARTERS` from "NULL". SQLSTATE: 42601
+
+
+# Source formatting checked against Spark 4.2.0, in both ANSI modes.
+query error
+SELECT date_part('QUARTERS', '2000-01-01');
+----
+DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `QUARTERS` from "2000-01-01". SQLSTATE: 42601
+
+
+# Spark renders this as date_add(d, 1); compound expressions retain DataFusion's
+# readable notation here rather than reconstructing Spark's analyzed expression.
+query error
+SELECT date_part('QUARTERS', d + 1) FROM (VALUES (DATE '2000-01-01')) AS t(d);
+----
+DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `QUARTERS` from "t.d + 1". SQLSTATE: 42601
+
+
+# Explicit casts use the same normalized value as typed literals in DataFusion.
+# Spark 4.2.0 retains CAST(2000-01-01 AS DATE) and
+# CAST(2000-01-01 12:30:45 AS TIMESTAMP), respectively (verified with PySpark).
+query error
+SELECT date_part('QUARTERS', CAST('2000-01-01' AS DATE));
+----
+DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `QUARTERS` from "DATE '2000-01-01'". SQLSTATE: 42601
+
+
+query error
+SELECT date_part('DAYOFYEAR', CAST('2000-01-01 12:30:45' AS TIMESTAMP));
+----
+DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `DAYOFYEAR` from "TIMESTAMP '2000-01-01 12:30:45'". SQLSTATE: 42601
+
+
+query error
+SELECT EXTRACT(EPOCH FROM DATE '2000-01-01');
+----
+DataFusion error: Error during planning: [INVALID_EXTRACT_FIELD] Cannot extract `EPOCH` from "DATE '2000-01-01'". SQLSTATE: 42601
 
 
 query I
