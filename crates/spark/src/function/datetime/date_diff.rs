@@ -3,6 +3,7 @@
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
 use crate::function::nullability::SparkNullability;
+use arrow::compute::kernels::numeric::sub;
 use arrow::datatypes::{DataType, FieldRef};
 use datafusion_common::types::{NativeType, logical_date, logical_string};
 use datafusion_common::utils::take_function_args;
@@ -14,6 +15,7 @@ use datafusion_expr::{
     Volatility, binary_expr,
 };
 use datafusion_macros::user_doc;
+use datafusion_physical_expr_common::datum::apply;
 
 /// Spark's `DateDiff` is a null-intolerant `BinaryExpression`.
 const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
@@ -113,10 +115,17 @@ impl ScalarUDFImpl for SparkDateDiff {
         self.doc()
     }
 
-    fn invoke_with_args(&self, _args: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        internal_err!(
-            "Apache Spark `date_diff` should have been simplified to standard subtraction"
-        )
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        // Same as the simplified form: CAST(CAST(end AS DATE) - CAST(start AS DATE) AS INT),
+        // where DATE - DATE is an Int64 number of days
+        let [end, start] = take_function_args(self.name(), args.args)?;
+        let end = end
+            .cast_to(&DataType::Date32, None)?
+            .cast_to(&DataType::Int64, None)?;
+        let start = start
+            .cast_to(&DataType::Date32, None)?
+            .cast_to(&DataType::Int64, None)?;
+        apply(&end, &start, sub)?.cast_to(&DataType::Int32, None)
     }
 
     fn simplify(
