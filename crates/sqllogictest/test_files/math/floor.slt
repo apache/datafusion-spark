@@ -278,3 +278,289 @@ query RR
 SELECT floor(CAST(0.49 AS DECIMAL(3,2))), floor(-CAST(0.49 AS DECIMAL(3,2)));
 ----
 0 -1
+
+##########################
+## Two-argument form   ##
+## floor(expr, scale)   ##
+##########################
+
+# Expected values below are from apache/datafusion-spark#262 (Spark 4.0 semantics).
+# They were not re-verified against a live PySpark in this change: no JDK on this machine.
+
+# Issue examples: decimal literals
+# floor(3.1411, 3) = 3.141, DECIMAL(5, 4) -> DECIMAL(5, 3)
+query RT
+SELECT floor(3.1411, 3), arrow_typeof(floor(3.1411, 3));
+----
+3.141 Decimal128(5, 3)
+
+# floor(3.1411, -3) = 0, DECIMAL(5, 4) -> DECIMAL(4, 0)
+query RT
+SELECT floor(3.1411, -3), arrow_typeof(floor(3.1411, -3));
+----
+0 Decimal128(4, 0)
+
+# floor(-0.35, 1) = -0.4, DECIMAL(3, 2) -> DECIMAL(3, 1)
+query RT
+SELECT floor(-0.35, 1), arrow_typeof(floor(-0.35, 1));
+----
+-0.4 Decimal128(3, 1)
+
+# floor(-35, -1) = -40, INT -> DECIMAL(10, 0) -> DECIMAL(11, 0)
+query RT
+SELECT floor(-35, -1), arrow_typeof(floor(-35, -1));
+----
+-40 Decimal128(11, 0)
+
+# floor(5, 0) = 5, INT -> DECIMAL(10, 0) -> DECIMAL(11, 0)
+query RT
+SELECT floor(5, 0), arrow_typeof(floor(5, 0));
+----
+5 Decimal128(11, 0)
+
+# floor(-9.9, 0) = -10, DECIMAL(2, 1) -> DECIMAL(2, 0)
+query RT
+SELECT floor(-9.9, 0), arrow_typeof(floor(-9.9, 0));
+----
+-10 Decimal128(2, 0)
+
+# floor(CAST(-99 AS DECIMAL(2, 0)), -1) = -100, DECIMAL(2, 0) -> DECIMAL(3, 0)
+query RT
+SELECT floor(CAST(-99 AS DECIMAL(2, 0)), -1), arrow_typeof(floor(CAST(-99 AS DECIMAL(2, 0)), -1));
+----
+-100 Decimal128(3, 0)
+
+# floor(3.14115, -3) = 0, DECIMAL(6, 5) -> DECIMAL(4, 0)
+query RT
+SELECT floor(3.14115, -3), arrow_typeof(floor(3.14115, -3));
+----
+0 Decimal128(4, 0)
+
+# floor(135.135, -2) = 100, DECIMAL(6, 3) -> DECIMAL(4, 0)
+query RT
+SELECT floor(135.135, -2), arrow_typeof(floor(135.135, -2));
+----
+100 Decimal128(4, 0)
+
+# Negative numbers round away from zero
+query RR
+SELECT floor(-0.1, 0), floor(-2.5, 0);
+----
+-1 -3
+
+# Scale larger than the input scale leaves the value unchanged
+# floor(2.5, 2) = 2.5, DECIMAL(2, 1) -> DECIMAL(3, 1)
+query RT
+SELECT floor(2.5, 2), arrow_typeof(floor(2.5, 2));
+----
+2.5 Decimal128(3, 1)
+
+# Integer inputs are first cast to DECIMAL: TINYINT -> DECIMAL(3, 0),
+# SMALLINT -> DECIMAL(5, 0), INT -> DECIMAL(10, 0), BIGINT -> DECIMAL(20, 0)
+query RT
+SELECT floor(CAST(127 AS TINYINT), 2), arrow_typeof(floor(CAST(127 AS TINYINT), 2));
+----
+127 Decimal128(4, 0)
+
+query RT
+SELECT floor(CAST(5 AS INT), 0), arrow_typeof(floor(CAST(5 AS INT), 0));
+----
+5 Decimal128(11, 0)
+
+query RT
+SELECT floor(CAST(9223372036854775807 AS BIGINT), 0), arrow_typeof(floor(CAST(9223372036854775807 AS BIGINT), 0));
+----
+9223372036854775807 Decimal128(21, 0)
+
+# FLOAT and DOUBLE go through Spark's cast: the shortest decimal representation.
+# 2.68 as a double is 2.67999...: Arrow's multiply would floor it to 2.67, Spark keeps 2.68.
+query RT
+SELECT floor(CAST(2.68 AS DOUBLE), 2), arrow_typeof(floor(CAST(2.68 AS DOUBLE), 2));
+----
+2.68 Decimal128(18, 2)
+
+query RT
+SELECT floor(CAST(2.675 AS DOUBLE), 2), arrow_typeof(floor(CAST(2.675 AS DOUBLE), 2));
+----
+2.67 Decimal128(18, 2)
+
+# FLOAT 0.1f is 0.10000000149...: the cast rounds HALF_UP to 0.1000000 first.
+query RT
+SELECT floor(CAST(0.1 AS FLOAT), 2), arrow_typeof(floor(CAST(0.1 AS FLOAT), 2));
+----
+0.10 Decimal128(10, 2)
+
+# DOUBLE -> DECIMAL(30, 15), scale 0 -> DECIMAL(16, 0)
+query RT
+SELECT floor(CAST(1.9 AS DOUBLE), 0), arrow_typeof(floor(CAST(1.9 AS DOUBLE), 0));
+----
+1 Decimal128(16, 0)
+
+query RT
+SELECT floor(CAST(-1.9 AS DOUBLE), 0), arrow_typeof(floor(CAST(-1.9 AS DOUBLE), 0));
+----
+-2 Decimal128(16, 0)
+
+# Values that do not fit the cast decimal are NULL with ANSI mode off.
+query RT
+SELECT floor(CAST(1e16 AS DOUBLE), 2), arrow_typeof(floor(CAST(1e16 AS DOUBLE), 2));
+----
+NULL Decimal128(18, 2)
+
+query RT
+SELECT floor(CAST(1e14 AS DOUBLE), 2), arrow_typeof(floor(CAST(1e14 AS DOUBLE), 2));
+----
+100000000000000.00 Decimal128(18, 2)
+
+# NaN and Infinity become NULL in both modes.
+query III
+SELECT floor(CAST('NaN' AS DOUBLE), 2), floor(CAST('Infinity' AS DOUBLE), 2), floor(CAST('-Infinity' AS DOUBLE), 2);
+----
+NULL NULL NULL
+
+# NULL input returns NULL
+query RT
+SELECT floor(CAST(NULL AS DOUBLE), 2), arrow_typeof(floor(CAST(NULL AS DOUBLE), 2));
+----
+NULL Decimal128(18, 2)
+
+query RT
+SELECT floor(CAST(NULL AS DECIMAL(5, 2)), 1), arrow_typeof(floor(CAST(NULL AS DECIMAL(5, 2)), 1));
+----
+NULL Decimal128(5, 1)
+
+query RT
+SELECT floor(CAST(NULL AS INT), 0), arrow_typeof(floor(CAST(NULL AS INT), 0));
+----
+NULL Decimal128(11, 0)
+
+# A foldable scale that is not a literal yet (0 + 0) is folded by the optimizer.
+# DECIMAL(5, 2) with scale 0 -> DECIMAL(4, 0).
+query RT
+SELECT floor(CAST(123.45 AS DECIMAL(5, 2)), 0 + 0), arrow_typeof(floor(CAST(123.45 AS DECIMAL(5, 2)), 0 + 0));
+----
+123 Decimal128(4, 0)
+
+# A NULL scale fails analysis with NON_FOLDABLE_ARGUMENT
+statement error NON_FOLDABLE_ARGUMENT
+SELECT floor(CAST(2.5 AS DECIMAL(2, 1)), NULL);
+
+statement error NON_FOLDABLE_ARGUMENT
+SELECT floor(CAST(2.5 AS DECIMAL(2, 1)), CAST(NULL AS INT));
+
+# The scale must be exactly INT: BIGINT and SMALLINT literals are rejected
+statement error NON_FOLDABLE_ARGUMENT
+SELECT floor(CAST(2.5 AS DECIMAL(2, 1)), 2L);
+
+statement error NON_FOLDABLE_ARGUMENT
+SELECT floor(CAST(2.5 AS DECIMAL(2, 1)), CAST(2 AS SMALLINT));
+
+statement error NON_FOLDABLE_ARGUMENT
+SELECT floor(CAST(2.5 AS DECIMAL(2, 1)), 'a');
+
+# Wrong number of arguments
+statement error WRONG_NUM_ARGS
+SELECT floor(CAST(2.5 AS DECIMAL(2, 1)), 2, 3);
+
+statement error WRONG_NUM_ARGS
+SELECT floor();
+
+# The 38-digit overflow: -(10^38 - 1) floored to -1 needs 39 digits
+statement error NUMERIC_VALUE_OUT_OF_RANGE
+SELECT floor(CAST(-99999999999999999999999999999999999999 AS DECIMAL(38, 0)), -1);
+
+# ANSI mode: a FLOAT or DOUBLE that does not fit the cast decimal is an error,
+# and NaN and Infinity are still NULL.
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+statement error NUMERIC_VALUE_OUT_OF_RANGE
+SELECT floor(CAST(1e16 AS DOUBLE), 2);
+
+query RT
+SELECT floor(CAST('NaN' AS DOUBLE), 2), arrow_typeof(floor(CAST('NaN' AS DOUBLE), 2));
+----
+NULL Decimal128(18, 2)
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+
+##########################
+## Two-argument arrays  ##
+##########################
+
+statement ok
+CREATE TABLE floor_scale_test (
+    dec_col DECIMAL(5,2),
+    f64_col DOUBLE,
+    i32_col INT
+) AS VALUES
+    (123.45, 2.68, 5),
+    (-123.45, -2.68, -5),
+    (125.00, 0.1, 0),
+    (NULL, NULL, NULL);
+
+# Decimal array, scale 0
+query R
+SELECT floor(dec_col, 0) FROM floor_scale_test;
+----
+123
+-124
+125
+NULL
+
+# Decimal array, scale 1
+query R
+SELECT floor(dec_col, 1) FROM floor_scale_test;
+----
+123.4
+-123.5
+125.0
+NULL
+
+# Decimal array, negative scale
+query R
+SELECT floor(dec_col, -1) FROM floor_scale_test;
+----
+120
+-130
+120
+NULL
+
+# Double array through Spark's cast
+query R
+SELECT floor(f64_col, 2) FROM floor_scale_test;
+----
+2.68
+-2.68
+0.10
+NULL
+
+# Integer array
+query R
+SELECT floor(i32_col, 0) FROM floor_scale_test;
+----
+5
+-5
+0
+NULL
+
+# Verify array result types
+query TTT
+SELECT
+    arrow_typeof(floor(dec_col, 1)),
+    arrow_typeof(floor(f64_col, 2)),
+    arrow_typeof(floor(i32_col, 0))
+FROM floor_scale_test LIMIT 1;
+----
+Decimal128(5, 1) Decimal128(18, 2) Decimal128(11, 0)
+
+# A column as the scale is not foldable
+statement error NON_FOLDABLE_ARGUMENT
+SELECT floor(dec_col, i32_col) FROM floor_scale_test;
+
+statement error NON_FOLDABLE_ARGUMENT
+SELECT floor(CAST(2.5 AS DECIMAL(2, 1)), i32_col) FROM floor_scale_test LIMIT 1;
+
+statement ok
+DROP TABLE floor_scale_test;
