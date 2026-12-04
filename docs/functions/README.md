@@ -17,16 +17,17 @@ function differs from the DataFusion built-in of the same name, if there is one.
 
 ## Scalar Functions
 
-- [Math Functions](scalar/math.md) (27)
+- [Math Functions](scalar/math.md) (28)
 - [Conditional Functions](scalar/conditional.md) (2)
-- [String Functions](scalar/string.md) (17)
+- [String Functions](scalar/string.md) (18)
 - [Binary String Functions](scalar/binary_string.md) (5)
-- [Time and Date Functions](scalar/time_and_date.md) (27)
+- [Time and Date Functions](scalar/time_and_date.md) (29)
 - [Array Functions](scalar/array.md) (10)
 - [Hashing Functions](scalar/hashing.md) (4)
 - [Other Functions](scalar/other.md) (6)
 - [JSON Functions](scalar/json.md) (3)
 - [URL Functions](scalar/url.md) (3)
+- [Variant Functions](scalar/variant.md) (1)
 
 ## Aggregate Functions
 
@@ -77,11 +78,13 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [datediff](scalar/time_and_date.md#datediff)
 - [datepart](scalar/time_and_date.md#datepart)
 - [dayname](scalar/time_and_date.md#dayname)
+- [dayofweek](scalar/time_and_date.md#dayofweek)
 - [elt](scalar/string.md#elt)
 - [encode](scalar/binary_string.md#encode)
 - [equal_null](scalar/other.md#equal_null)
 - [expm1](scalar/math.md#expm1)
 - [factorial](scalar/math.md#factorial)
+- [find_in_set](scalar/string.md#find_in_set)
 - [floor](scalar/math.md#floor)
 - [format_string](scalar/string.md#format_string)
 - [from_utc_timestamp](scalar/time_and_date.md#from_utc_timestamp)
@@ -94,6 +97,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [if](scalar/conditional.md#if)
 - [ilike](scalar/string.md#ilike)
 - [is_valid_utf8](scalar/string.md#is_valid_utf8)
+- [is_variant_null](scalar/variant.md#is_variant_null)
 - [json_array_length](scalar/json.md#json_array_length)
 - [json_tuple](scalar/json.md#json_tuple)
 - [last_day](scalar/time_and_date.md#last_day)
@@ -101,6 +105,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [len](scalar/string.md#len)
 - [length](scalar/string.md#length)
 - [like](scalar/string.md#like)
+- [log1p](scalar/math.md#log1p)
 - [luhn_check](scalar/string.md#luhn_check)
 - [make_date](scalar/time_and_date.md#make_date)
 - [make_dt_interval](scalar/time_and_date.md#make_dt_interval)
@@ -137,6 +142,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [substr](scalar/string.md#substr)
 - [substring](scalar/string.md#substring)
 - [time_trunc](scalar/time_and_date.md#time_trunc)
+- [timestamp_micros](scalar/time_and_date.md#timestamp_micros)
 - [to_binary](scalar/binary_string.md#to_binary)
 - [to_json](scalar/json.md#to_json)
 - [to_utc_timestamp](scalar/time_and_date.md#to_utc_timestamp)

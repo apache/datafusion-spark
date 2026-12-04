@@ -12,36 +12,36 @@
 ## Basics
 
 query T
-SELECT to_json(named_struct('a', 1::INT, 'b', 'x'::STRING));
+SELECT to_json(named_struct('a', CAST(1 AS INT), 'b', CAST('x' AS STRING)));
 ----
 {"a":1,"b":"x"}
 
 # NULL struct fields are omitted
 query T
-SELECT to_json(named_struct('a', 1::INT, 'b', NULL::STRING));
+SELECT to_json(named_struct('a', CAST(1 AS INT), 'b', CAST(NULL AS STRING)));
 ----
 {"a":1}
 
 query T
-SELECT to_json(named_struct('a', NULL::INT));
+SELECT to_json(named_struct('a', CAST(NULL AS INT)));
 ----
 {}
 
 # a NULL struct produces NULL
 query T
-SELECT to_json(CASE WHEN false THEN named_struct('a', 1::INT) END);
+SELECT to_json(CASE WHEN false THEN named_struct('a', CAST(1 AS INT)) END);
 ----
 NULL
 
 query T
-SELECT to_json(named_struct('b', true, 'i', 42::BIGINT, 's', 'text'::STRING));
+SELECT to_json(named_struct('b', true, 'i', CAST(42 AS BIGINT), 's', CAST('text' AS STRING)));
 ----
 {"b":true,"i":42,"s":"text"}
 
 # column input
 query T rowsort
 SELECT to_json(named_struct('id', id, 'name', name))
-FROM (VALUES (1::INT, 'a'::STRING), (2::INT, NULL::STRING), (NULL::INT, 'c'::STRING)) AS t(id, name);
+FROM (VALUES (CAST(1 AS INT), CAST('a' AS STRING)), (CAST(2 AS INT), CAST(NULL AS STRING)), (CAST(NULL AS INT), CAST('c' AS STRING))) AS t(id, name);
 ----
 {"id":1,"name":"a"}
 {"id":2}
@@ -50,27 +50,27 @@ FROM (VALUES (1::INT, 'a'::STRING), (2::INT, NULL::STRING), (NULL::INT, 'c'::STR
 ## Nesting
 
 query T
-SELECT to_json(named_struct('n', named_struct('a', 1::INT, 'b', NULL::INT)));
+SELECT to_json(named_struct('n', named_struct('a', CAST(1 AS INT), 'b', CAST(NULL AS INT))));
 ----
 {"n":{"a":1}}
 
 query T
-SELECT to_json(named_struct('l', [1::INT, NULL::INT, 3::INT]));
+SELECT to_json(named_struct('l', [CAST(1 AS INT), CAST(NULL AS INT), CAST(3 AS INT)]));
 ----
 {"l":[1,null,3]}
 
 query T
-SELECT to_json(named_struct('l', [named_struct('a', 1::INT), named_struct('a', NULL::INT)]));
+SELECT to_json(named_struct('l', [named_struct('a', CAST(1 AS INT)), named_struct('a', CAST(NULL AS INT))]));
 ----
 {"l":[{"a":1},{}]}
 
 query T
-SELECT to_json(named_struct('m', map(['k'], [named_struct('a', 1::INT)])));
+SELECT to_json(named_struct('m', map(['k'], [named_struct('a', CAST(1 AS INT))])));
 ----
 {"m":{"k":{"a":1}}}
 
 query T
-SELECT to_json(named_struct('l', [map(['k'], [1::INT])]));
+SELECT to_json(named_struct('l', [map(['k'], [CAST(1 AS INT)])]));
 ----
 {"l":[{"k":1}]}
 
@@ -78,18 +78,18 @@ SELECT to_json(named_struct('l', [map(['k'], [1::INT])]));
 
 # NULL map values are kept, unlike NULL struct fields
 query T
-SELECT to_json(named_struct('m', map(['k'], [NULL::INT])));
+SELECT to_json(named_struct('m', map(['k'], [CAST(NULL AS INT)])));
 ----
 {"m":{"k":null}}
 
 query T
-SELECT to_json(named_struct('m', map(['a', 'b'], [1::INT, NULL::INT])));
+SELECT to_json(named_struct('m', map(['a', 'b'], [CAST(1 AS INT), CAST(NULL AS INT)])));
 ----
 {"m":{"a":1,"b":null}}
 
 # map keys are written as strings, with the text of Spark's internal value
 query T
-SELECT to_json(named_struct('m', map([1::INT], ['v'])));
+SELECT to_json(named_struct('m', map([CAST(1 AS INT)], ['v'])));
 ----
 {"m":{"1":"v"}}
 
@@ -100,29 +100,29 @@ SELECT to_json(named_struct('m', map([true], ['v'])));
 
 # dates are days since the epoch
 query T
-SELECT to_json(named_struct('m', map([DATE '2024-01-01'], [1::INT])));
+SELECT to_json(named_struct('m', map([DATE '2024-01-01'], [CAST(1 AS INT)])));
 ----
 {"m":{"19723":1}}
 
 # timestamps are microseconds since the epoch
 query T
-SELECT to_json(named_struct('m', map([TIMESTAMP '2024-01-01 01:02:03.123456'], [1::INT])));
+SELECT to_json(named_struct('m', map([TIMESTAMP '2024-01-01 01:02:03.123456'], [CAST(1 AS INT)])));
 ----
 {"m":{"1704070923123456":1}}
 
 # floats and decimals like Java's Double.toString and BigDecimal.toString
 query T
-SELECT to_json(named_struct('m', map([1e10::DOUBLE], [1::INT])));
+SELECT to_json(named_struct('m', map([CAST(1e10 AS DOUBLE)], [CAST(1 AS INT)])));
 ----
 {"m":{"1.0E10":1}}
 
 query T
-SELECT to_json(named_struct('m', map(['NaN'::DOUBLE], [1::INT])));
+SELECT to_json(named_struct('m', map([CAST('NaN' AS DOUBLE)], [CAST(1 AS INT)])));
 ----
 {"m":{"NaN":1}}
 
 query T
-SELECT to_json(named_struct('m', map([0.0000001::DECIMAL(10, 8)], [1::INT])));
+SELECT to_json(named_struct('m', map([CAST(0.0000001 AS DECIMAL(10, 8))], [CAST(1 AS INT)])));
 ----
 {"m":{"1.0E-7":1}}
 
@@ -156,69 +156,69 @@ SELECT to_json(named_struct('l', [arrow_cast('abc', 'Binary'), arrow_cast(NULL, 
 ## Floats are written like Java's Double.toString
 
 query T
-SELECT to_json(named_struct('x', 1.0::DOUBLE));
+SELECT to_json(named_struct('x', CAST(1.0 AS DOUBLE)));
 ----
 {"x":1.0}
 
 query T
-SELECT to_json(named_struct('x', 0.001::DOUBLE));
+SELECT to_json(named_struct('x', CAST(0.001 AS DOUBLE)));
 ----
 {"x":0.001}
 
 query T
-SELECT to_json(named_struct('x', 1e-5::DOUBLE));
+SELECT to_json(named_struct('x', CAST(1e-5 AS DOUBLE)));
 ----
 {"x":1.0E-5}
 
 query T
-SELECT to_json(named_struct('x', 123456789::DOUBLE));
+SELECT to_json(named_struct('x', CAST(123456789 AS DOUBLE)));
 ----
 {"x":1.23456789E8}
 
 query T
-SELECT to_json(named_struct('x', 1e10::DOUBLE));
+SELECT to_json(named_struct('x', CAST(1e10 AS DOUBLE)));
 ----
 {"x":1.0E10}
 
 query T
-SELECT to_json(named_struct('x', -2.5::DOUBLE));
+SELECT to_json(named_struct('x', -CAST(2.5 AS DOUBLE)));
 ----
 {"x":-2.5}
 
 query T
-SELECT to_json(named_struct('x', 0.1::FLOAT));
+SELECT to_json(named_struct('x', CAST(0.1 AS FLOAT)));
 ----
 {"x":0.1}
 
 query T
-SELECT to_json(named_struct('x', 1e10::FLOAT));
+SELECT to_json(named_struct('x', CAST(1e10 AS FLOAT)));
 ----
 {"x":1.0E10}
 
 # non-finite values are the strings NaN, Infinity and -Infinity
 query T
-SELECT to_json(named_struct('x', 'NaN'::DOUBLE));
+SELECT to_json(named_struct('x', CAST('NaN' AS DOUBLE)));
 ----
 {"x":"NaN"}
 
 query T
-SELECT to_json(named_struct('x', 'Infinity'::DOUBLE));
+SELECT to_json(named_struct('x', CAST('Infinity' AS DOUBLE)));
 ----
 {"x":"Infinity"}
 
 query T
-SELECT to_json(named_struct('x', '-Infinity'::DOUBLE));
+SELECT to_json(named_struct('x', CAST('-Infinity' AS DOUBLE)));
 ----
 {"x":"-Infinity"}
 
 query T
-SELECT to_json(named_struct('x', 'NaN'::FLOAT));
+SELECT to_json(named_struct('x', CAST('NaN' AS FLOAT)));
 ----
 {"x":"NaN"}
 
 query T rowsort
 SELECT to_json(named_struct('x', x))
-FROM (VALUES (1e-5::DOUBLE), (1.0::DOUBLE), ('NaN'::DOUBLE), (NULL::DOUBLE)) AS t(x);
+FROM (VALUES (CAST(1e-5 AS DOUBLE)), (CAST(1.0 AS DOUBLE)), (CAST('NaN' AS DOUBLE)), (CAST(NULL AS DOUBLE))) AS t(x);
 ----
 {"x":"NaN"}
 {"x":1.0E-5}
@@ -228,33 +228,33 @@ FROM (VALUES (1e-5::DOUBLE), (1.0::DOUBLE), ('NaN'::DOUBLE), (NULL::DOUBLE)) AS 
 ## Decimals are written like Java's BigDecimal.toString
 
 query T
-SELECT to_json(named_struct('d', 1.5::DECIMAL(10, 2)));
+SELECT to_json(named_struct('d', CAST(1.5 AS DECIMAL(10, 2))));
 ----
 {"d":1.50}
 
 query T
-SELECT to_json(named_struct('d', 123::DECIMAL(10, 0)));
+SELECT to_json(named_struct('d', CAST(123 AS DECIMAL(10, 0))));
 ----
 {"d":123}
 
 query T
-SELECT to_json(named_struct('d', -0.05::DECIMAL(10, 2)));
+SELECT to_json(named_struct('d', -CAST(0.05 AS DECIMAL(10, 2))));
 ----
 {"d":-0.05}
 
 query T
-SELECT to_json(named_struct('d', 0.000001::DECIMAL(10, 6)));
+SELECT to_json(named_struct('d', CAST(0.000001 AS DECIMAL(10, 6))));
 ----
 {"d":0.000001}
 
 # scientific notation when the adjusted exponent is below -6
 query T
-SELECT to_json(named_struct('d', 0.0000001::DECIMAL(10, 8)));
+SELECT to_json(named_struct('d', CAST(0.0000001 AS DECIMAL(10, 8))));
 ----
 {"d":1.0E-7}
 
 query T
-SELECT to_json(named_struct('d', 0::DECIMAL(38, 10)));
+SELECT to_json(named_struct('d', CAST(0 AS DECIMAL(38, 10))));
 ----
 {"d":0E-10}
 
@@ -302,6 +302,7 @@ RESET datafusion.execution.time_zone;
 statement ok
 SET datafusion.execution.time_zone = 'America/Los_Angeles';
 
+# xfail spark<4.0: intended: Spark 3.5 drops the seconds of the offset, and datafusion-spark follows Spark 4
 query T
 SELECT to_json(named_struct('t', arrow_cast('1800-01-01T07:52:58Z', 'Timestamp(Microsecond, Some("America/Los_Angeles"))')));
 ----
@@ -359,42 +360,42 @@ SELECT to_json(named_struct('s', arrow_cast('a', 'Dictionary(Int32, Utf8)')));
 # checks them.
 
 query T
-SELECT to_json(map('a', 1::INT));
+SELECT to_json(map('a', CAST(1 AS INT)));
 ----
 {"a":1}
 
 query T
-SELECT to_json(map_from_arrays(array('a', 'b'), array(1::INT, 2::INT)));
+SELECT to_json(map_from_arrays(array('a', 'b'), array(CAST(1 AS INT), CAST(2 AS INT))));
 ----
 {"a":1,"b":2}
 
 query T
-SELECT to_json(array(1::INT, 2::INT, 3::INT));
+SELECT to_json(array(CAST(1 AS INT), CAST(2 AS INT), CAST(3 AS INT)));
 ----
 [1,2,3]
 
 query T
-SELECT to_json(array(named_struct('a', 1::INT, 'b', 2::INT)));
+SELECT to_json(array(named_struct('a', CAST(1 AS INT), 'b', CAST(2 AS INT))));
 ----
 [{"a":1,"b":2}]
 
 query T
-SELECT to_json(array(map_from_arrays(array('a'), array(1::INT))));
+SELECT to_json(array(map_from_arrays(array('a'), array(CAST(1 AS INT)))));
 ----
 [{"a":1}]
 
 query T
-SELECT to_json(map_from_arrays(array('a'), array(named_struct('b', 1::INT))));
+SELECT to_json(map_from_arrays(array('a'), array(named_struct('b', CAST(1 AS INT)))));
 ----
 {"a":{"b":1}}
 
 query T
-SELECT to_json(map_from_arrays(array('a'), array(array(1::INT, 2::INT))));
+SELECT to_json(map_from_arrays(array('a'), array(array(CAST(1 AS INT), CAST(2 AS INT)))));
 ----
 {"a":[1,2]}
 
 query T
-SELECT to_json(array(array(1::INT, 2::INT), array(3::INT)));
+SELECT to_json(array(array(CAST(1 AS INT), CAST(2 AS INT)), array(CAST(3 AS INT))));
 ----
 [[1,2],[3]]
 
@@ -416,23 +417,23 @@ SELECT to_json(map_from_arrays(cast(array() as array<string>), cast(array() as a
 
 # NULL elements and NULL map values are written as null
 query T
-SELECT to_json(array(1::INT, NULL, 3::INT));
+SELECT to_json(array(CAST(1 AS INT), NULL, CAST(3 AS INT)));
 ----
 [1,null,3]
 
 query T
-SELECT to_json(map_from_arrays(array('a', 'b'), array(1::INT, NULL)));
+SELECT to_json(map_from_arrays(array('a', 'b'), array(CAST(1 AS INT), NULL)));
 ----
 {"a":1,"b":null}
 
 # a NULL map or array produces NULL
 query T
-SELECT to_json(CASE WHEN false THEN map_from_arrays(array('a'), array(1::INT)) END);
+SELECT to_json(CASE WHEN false THEN map_from_arrays(array('a'), array(CAST(1 AS INT))) END);
 ----
 NULL
 
 query T
-SELECT to_json(CASE WHEN false THEN array(1::INT) END);
+SELECT to_json(CASE WHEN false THEN array(CAST(1 AS INT)) END);
 ----
 NULL
 
@@ -449,24 +450,24 @@ NULL
 
 # NULL struct fields are omitted inside an array or a map as well
 query T
-SELECT to_json(array(named_struct('a', 1::INT, 'b', NULL::STRING), named_struct('a', NULL::INT, 'b', NULL::STRING)));
+SELECT to_json(array(named_struct('a', CAST(1 AS INT), 'b', CAST(NULL AS STRING)), named_struct('a', CAST(NULL AS INT), 'b', CAST(NULL AS STRING))));
 ----
 [{"a":1},{}]
 
 query T
-SELECT to_json(map_from_arrays(array('k'), array(named_struct('a', NULL::INT))));
+SELECT to_json(map_from_arrays(array('k'), array(named_struct('a', CAST(NULL AS INT)))));
 ----
 {"k":{}}
 
 # a NULL struct element is written as null
 query T
-SELECT to_json(array(named_struct('a', 1::INT), CASE WHEN false THEN named_struct('a', 1::INT) END));
+SELECT to_json(array(named_struct('a', CAST(1 AS INT)), CASE WHEN false THEN named_struct('a', CAST(1 AS INT)) END));
 ----
 [{"a":1},null]
 
 # map keys are written as strings, with the text of Spark's internal value
 query T
-SELECT to_json(map_from_arrays(array(1::INT), array('v')));
+SELECT to_json(map_from_arrays(array(CAST(1 AS INT)), array('v')));
 ----
 {"1":"v"}
 
@@ -476,33 +477,33 @@ SELECT to_json(map_from_arrays(array(true), array('v')));
 {"true":"v"}
 
 query T
-SELECT to_json(map_from_arrays(array(DATE '2024-01-01'), array(1::INT)));
+SELECT to_json(map_from_arrays(array(DATE '2024-01-01'), array(CAST(1 AS INT))));
 ----
 {"19723":1}
 
 query T
-SELECT to_json(map_from_arrays(array(TIMESTAMP '2024-01-01 01:02:03.123456'), array(1::INT)));
+SELECT to_json(map_from_arrays(array(TIMESTAMP '2024-01-01 01:02:03.123456'), array(CAST(1 AS INT))));
 ----
 {"1704070923123456":1}
 
 query T
-SELECT to_json(map_from_arrays(array(1e10::DOUBLE), array(1::INT)));
+SELECT to_json(map_from_arrays(array(CAST(1e10 AS DOUBLE)), array(CAST(1 AS INT))));
 ----
 {"1.0E10":1}
 
 query T
-SELECT to_json(map_from_arrays(array(0.0000001::DECIMAL(10, 8)), array(1::INT)));
+SELECT to_json(map_from_arrays(array(CAST(0.0000001 AS DECIMAL(10, 8))), array(CAST(1 AS INT))));
 ----
 {"1.0E-7":1}
 
 # elements and values are formatted as they are inside a struct
 query T
-SELECT to_json(array(1e-5::DOUBLE, 1.0::DOUBLE, 'NaN'::DOUBLE));
+SELECT to_json(array(CAST(1e-5 AS DOUBLE), CAST(1.0 AS DOUBLE), CAST('NaN' AS DOUBLE)));
 ----
 [1.0E-5,1.0,"NaN"]
 
 query T
-SELECT to_json(array(1.5::DECIMAL(10, 2), NULL));
+SELECT to_json(array(CAST(1.5 AS DECIMAL(10, 2)), NULL));
 ----
 [1.50,null]
 
@@ -523,36 +524,36 @@ SELECT to_json(map_from_arrays(array('b'), array(X'0001FF')));
 
 # the other Arrow list types are arrays too
 query T
-SELECT to_json(arrow_cast(array(1::INT, 2::INT), 'LargeList(Int32)'));
+SELECT to_json(arrow_cast(array(CAST(1 AS INT), CAST(2 AS INT)), 'LargeList(Int32)'));
 ----
 [1,2]
 
 query T
-SELECT to_json(arrow_cast(array(1::INT, 2::INT), 'FixedSizeList(2, Int32)'));
+SELECT to_json(arrow_cast(array(CAST(1 AS INT), CAST(2 AS INT)), 'FixedSizeList(2, Int32)'));
 ----
 [1,2]
 
 query T
-SELECT to_json(arrow_cast(array(1::INT, NULL, 3::INT), 'ListView(Int32)'));
+SELECT to_json(arrow_cast(array(CAST(1 AS INT), NULL, CAST(3 AS INT)), 'ListView(Int32)'));
 ----
 [1,null,3]
 
 query T
-SELECT to_json(arrow_cast(array(1::INT, 2::INT), 'LargeListView(Int32)'));
+SELECT to_json(arrow_cast(array(CAST(1 AS INT), CAST(2 AS INT)), 'LargeListView(Int32)'));
 ----
 [1,2]
 
 # column input
 query T rowsort
 SELECT to_json(array(a, b))
-FROM (VALUES (1::INT, 2::INT), (3::INT, NULL::INT)) AS t(a, b);
+FROM (VALUES (CAST(1 AS INT), CAST(2 AS INT)), (CAST(3 AS INT), CAST(NULL AS INT))) AS t(a, b);
 ----
 [1,2]
 [3,null]
 
 query T rowsort
 SELECT to_json(map_from_arrays(array(k), array(v)))
-FROM (VALUES ('a'::STRING, 1::INT), ('b'::STRING, NULL::INT)) AS t(k, v);
+FROM (VALUES (CAST('a' AS STRING), CAST(1 AS INT)), (CAST('b' AS STRING), CAST(NULL AS INT))) AS t(k, v);
 ----
 {"a":1}
 {"b":null}
@@ -561,48 +562,48 @@ FROM (VALUES ('a'::STRING, 1::INT), ('b'::STRING, NULL::INT)) AS t(k, v);
 
 # ignoreNullFields: NULL struct fields are written as null rather than omitted
 query T
-SELECT to_json(named_struct('a', 1::INT, 'b', NULL::STRING), map('ignoreNullFields', 'false'));
+SELECT to_json(named_struct('a', CAST(1 AS INT), 'b', CAST(NULL AS STRING)), map('ignoreNullFields', 'false'));
 ----
 {"a":1,"b":null}
 
 query T
-SELECT to_json(named_struct('a', 1::INT, 'b', NULL::STRING), map('ignoreNullFields', 'true'));
+SELECT to_json(named_struct('a', CAST(1 AS INT), 'b', CAST(NULL AS STRING)), map('ignoreNullFields', 'true'));
 ----
 {"a":1}
 
 # option names and boolean values are case-insensitive
 query T
-SELECT to_json(named_struct('a', NULL::INT), map('IGNORENULLFIELDS', 'False'));
+SELECT to_json(named_struct('a', CAST(NULL AS INT)), map('IGNORENULLFIELDS', 'False'));
 ----
 {"a":null}
 
 # it applies to nested structs and to structs inside an array
 query T
-SELECT to_json(named_struct('n', named_struct('a', NULL::INT), 's', NULL::STRING), map('ignoreNullFields', 'false'));
+SELECT to_json(named_struct('n', named_struct('a', CAST(NULL AS INT)), 's', CAST(NULL AS STRING)), map('ignoreNullFields', 'false'));
 ----
 {"n":{"a":null},"s":null}
 
 query T
-SELECT to_json(array(named_struct('a', 1::INT, 'b', NULL::STRING)), map('ignoreNullFields', 'false'));
+SELECT to_json(array(named_struct('a', CAST(1 AS INT), 'b', CAST(NULL AS STRING))), map('ignoreNullFields', 'false'));
 ----
 [{"a":1,"b":null}]
 
 # NULL map values are written as null with either setting
 query T
-SELECT to_json(map_from_arrays(array('a', 'b'), array(1::INT, NULL)), map('ignoreNullFields', 'true'));
+SELECT to_json(map_from_arrays(array('a', 'b'), array(CAST(1 AS INT), NULL)), map('ignoreNullFields', 'true'));
 ----
 {"a":1,"b":null}
 
 # a NULL input is NULL whatever the options
 query T
-SELECT to_json(CASE WHEN false THEN named_struct('a', 1::INT) END, map('ignoreNullFields', 'false'));
+SELECT to_json(CASE WHEN false THEN named_struct('a', CAST(1 AS INT)) END, map('ignoreNullFields', 'false'));
 ----
 NULL
 
 # column input
 query T rowsort
 SELECT to_json(named_struct('id', id, 'name', name), map('ignoreNullFields', 'false'))
-FROM (VALUES (1::INT, 'a'::STRING), (2::INT, NULL::STRING)) AS t(id, name);
+FROM (VALUES (CAST(1 AS INT), CAST('a' AS STRING)), (CAST(2 AS INT), CAST(NULL AS STRING))) AS t(id, name);
 ----
 {"id":1,"name":"a"}
 {"id":2,"name":null}
@@ -610,51 +611,51 @@ FROM (VALUES (1::INT, 'a'::STRING), (2::INT, NULL::STRING)) AS t(id, name);
 # valid options and no row to serialize: no error and no result
 query T
 SELECT to_json(named_struct('a', x), map('ignoreNullFields', 'false'))
-FROM (VALUES (1::INT)) AS t(x) WHERE x > 1;
+FROM (VALUES (CAST(1 AS INT))) AS t(x) WHERE x > 1;
 ----
 
 ## Errors
 
 query error Error during planning: to_json expects a struct, map or array argument, got Utf8
-SELECT to_json('abc'::STRING);
+SELECT to_json(CAST('abc' AS STRING));
 
 query error 'to_json' does not support zero arguments
 SELECT to_json();
 
 # the options must be a map of strings
 query error Error during planning: to_json: the options argument must be a map of strings, got
-SELECT to_json(named_struct('a', 1::INT), named_struct('b', 2::INT));
+SELECT to_json(named_struct('a', CAST(1 AS INT)), named_struct('b', CAST(2 AS INT)));
 
 query error Error during planning: to_json: the options argument must be a map of strings, got
-SELECT to_json(named_struct('a', 1::INT), map('ignoreNullFields', false));
+SELECT to_json(named_struct('a', CAST(1 AS INT)), map('ignoreNullFields', false));
 
 # a boolean option is true or false
 query error to_json: the ignoreNullFields option must be true or false, got 'maybe'
-SELECT to_json(named_struct('a', 1::INT), map('ignoreNullFields', 'maybe'));
+SELECT to_json(named_struct('a', CAST(1 AS INT)), map('ignoreNullFields', 'maybe'));
 
 # A NULL option value is read as the string "null", as Spark 4.2 does, and
 # "null" is not a boolean. Spark 4.2.0 fails here with `For input string: "null"`.
 query error to_json: the ignoreNullFields option must be true or false, got 'null'
-SELECT to_json(named_struct('a', 1::INT), map('ignoreNullFields', CAST(NULL AS STRING)));
+SELECT to_json(named_struct('a', CAST(1 AS INT)), map('ignoreNullFields', CAST(NULL AS STRING)));
 
 # An untyped NULL value makes the options a map of non-strings. Spark 4.2.0
 # fails here with INVALID_OPTIONS.NON_STRING_TYPE (MAP<STRING, VOID>).
 query error Error during planning: to_json: the options argument must be a map of strings, got
-SELECT to_json(named_struct('a', 1::INT), map('ignoreNullFields', NULL));
+SELECT to_json(named_struct('a', CAST(1 AS INT)), map('ignoreNullFields', NULL));
 
 # Spark 4.2 does not fail on a NULL option value as such: it returns {"a":1} here
-# xfail spark: intended: to_json rejects every option it does not support, Spark ignores the names it does not know
+# xfail spark>=4.0: intended: to_json rejects every option it does not support, Spark ignores the names it does not know
 query error to_json: unsupported option 'noSuchOption', supported options: ignoreNullFields
-SELECT to_json(named_struct('a', 1::INT), map('noSuchOption', CAST(NULL AS STRING)));
+SELECT to_json(named_struct('a', CAST(1 AS INT)), map('noSuchOption', CAST(NULL AS STRING)));
 
 # an option that is not supported is an error rather than ignored
 # xfail spark: intended: the pretty option is not supported yet (https://github.com/apache/datafusion-spark/issues/338)
 query error to_json: unsupported option 'pretty', supported options: ignoreNullFields
-SELECT to_json(named_struct('a', 1::INT), map('pretty', 'true'));
+SELECT to_json(named_struct('a', CAST(1 AS INT)), map('pretty', 'true'));
 
 # xfail spark: intended: to_json rejects every option it does not support, Spark ignores the names it does not know
 query error to_json: unsupported option 'noSuchOption', supported options: ignoreNullFields
-SELECT to_json(named_struct('a', 1::INT), map('noSuchOption', 'x'));
+SELECT to_json(named_struct('a', CAST(1 AS INT)), map('noSuchOption', 'x'));
 
 # Constant options are checked at planning, so a bad option is an error even with no rows.
 # Without constant folding the options are not a literal yet, so this is skipped in evaluate mode.
@@ -662,23 +663,23 @@ SELECT to_json(named_struct('a', 1::INT), map('noSuchOption', 'x'));
 skipif evaluate
 query error to_json: unsupported option 'pretty', supported options: ignoreNullFields
 SELECT to_json(named_struct('a', x), map('pretty', 'true'))
-FROM (VALUES (1::INT)) AS t(x) WHERE x > 1;
+FROM (VALUES (CAST(1 AS INT))) AS t(x) WHERE x > 1;
 
 # The same for a value that is not valid.
 # xfail spark: intended: to_json checks constant options at planning, Spark when a row is serialized
 skipif evaluate
 query error to_json: the ignoreNullFields option must be true or false, got 'maybe'
 SELECT to_json(named_struct('a', x), map('ignoreNullFields', 'maybe'))
-FROM (VALUES (1::INT)) AS t(x) WHERE x > 1;
+FROM (VALUES (CAST(1 AS INT))) AS t(x) WHERE x > 1;
 
 # options that are not a constant are rejected when the function runs
 query error to_json: the options argument must be a constant map of strings
 SELECT to_json(named_struct('a', x), map_from_arrays(array(k), array(v)))
-FROM (VALUES (1::INT, 'ignoreNullFields'::STRING, 'false'::STRING)) AS t(x, k, v);
+FROM (VALUES (CAST(1 AS INT), CAST('ignoreNullFields' AS STRING), CAST('false' AS STRING))) AS t(x, k, v);
 
 # at most two arguments
 query error to_json
-SELECT to_json(named_struct('a', 1::INT), map('a', 'b'), map('c', 'd'));
+SELECT to_json(named_struct('a', CAST(1 AS INT)), map('a', 'b'), map('c', 'd'));
 
 # types without a Spark JSON representation are rejected at planning time
 # xfail spark: intended: Arrow intervals do not record Spark's start and end fields, so to_json rejects them
@@ -689,7 +690,7 @@ query error Error during planning: to_json: field s.l\[\] has type Interval\(Mon
 SELECT to_json(named_struct('s', named_struct('l', [INTERVAL '1' DAY])));
 
 query error Error during planning: to_json: field m has map key type List\(.*\), which is not supported
-SELECT to_json(named_struct('m', map([[1::INT]], [1::INT])));
+SELECT to_json(named_struct('m', map([[CAST(1 AS INT)]], [CAST(1 AS INT)])));
 
 # the same checks apply to the elements, keys and values of a map or array input
 # xfail spark: intended: Arrow intervals do not record Spark's start and end fields, so to_json rejects them
@@ -698,4 +699,4 @@ SELECT to_json(array(INTERVAL '1' DAY));
 
 # xfail spark: intended: Spark writes an array key as the toString of its internal value, which to_json does not reproduce
 query error Error during planning: to_json: input has map key type List\(.*\), which is not supported
-SELECT to_json(map_from_arrays(array(array(1::INT)), array(1::INT)));
+SELECT to_json(map_from_arrays(array(array(CAST(1 AS INT))), array(CAST(1 AS INT))));

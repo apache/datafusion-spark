@@ -15,7 +15,7 @@ https://spark.apache.org
 
 # Test with Utf8View
 query T
-SELECT try_url_decode(arrow_cast('https%3A%2F%2Fspark.apache.org', 'Utf8View'));
+SELECT try_url_decode(CAST('https%3A%2F%2Fspark.apache.org' AS STRING));
 ----
 https://spark.apache.org
 
@@ -33,7 +33,7 @@ SELECT try_url_decode('');
 
 # Null value
 query T
-SELECT try_url_decode(NULL::string);
+SELECT try_url_decode(CAST(NULL AS string));
 ----
 NULL
 
@@ -51,13 +51,18 @@ Spark SQL!
 
 # Handled invalid percent encoding error
 query T
-SELECT try_url_decode('https%3%2F%2Fspark.apache.org'::string);
+SELECT try_url_decode(CAST('https%3%2F%2Fspark.apache.org' AS string));
 ----
 NULL
 
-# Bytes that are not valid UTF-8 give NULL
-# xfail spark: Spark replaces bytes that are not valid UTF-8 with U+FFFD, datafusion-spark raises an error or returns NULL (https://github.com/apache/datafusion-spark/issues/366)
+# Bytes that are not valid UTF-8 become U+FFFD (EFBFBD), like Spark
 query T
-SELECT try_url_decode('%FF'::string);
+SELECT hex(try_url_decode(CAST('%FF' AS string)));
 ----
-NULL
+EFBFBD
+
+# An encoded surrogate becomes a single U+FFFD, like Spark
+query T
+SELECT hex(try_url_decode(CAST('%ED%A0%80' AS string)));
+----
+EFBFBD

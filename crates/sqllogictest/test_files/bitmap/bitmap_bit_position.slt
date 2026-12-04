@@ -3,96 +3,96 @@
 # SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
 query I
-SELECT bitmap_bit_position(arrow_cast(1, 'Int8'));
+SELECT bitmap_bit_position(CAST(1 AS TINYINT));
 ----
 0
 
 query I
-SELECT bitmap_bit_position(arrow_cast(3, 'Int8'));
+SELECT bitmap_bit_position(CAST(3 AS TINYINT));
 ----
 2
 
 query I
-SELECT bitmap_bit_position(arrow_cast(7, 'Int8'));
+SELECT bitmap_bit_position(CAST(7 AS TINYINT));
 ----
 6
 
 query I
-SELECT bitmap_bit_position(arrow_cast(15, 'Int8'));
+SELECT bitmap_bit_position(CAST(15 AS TINYINT));
 ----
 14
 
 query I
-SELECT bitmap_bit_position(arrow_cast(-1, 'Int8'));
+SELECT bitmap_bit_position(CAST(-1 AS TINYINT));
 ----
 1
 
 query I
-SELECT bitmap_bit_position(arrow_cast(256, 'Int16'));
+SELECT bitmap_bit_position(CAST(256 AS SMALLINT));
 ----
 255
 
 query I
-SELECT bitmap_bit_position(arrow_cast(1024, 'Int16'));
+SELECT bitmap_bit_position(CAST(1024 AS SMALLINT));
 ----
 1023
 
 query I
-SELECT bitmap_bit_position(arrow_cast(-32768, 'Int16'));
+SELECT bitmap_bit_position(CAST(-32768 AS SMALLINT));
 ----
 0
 
 query I
-SELECT bitmap_bit_position(arrow_cast(16384, 'Int16'));
+SELECT bitmap_bit_position(CAST(16384 AS SMALLINT));
 ----
 16383
 
 query I
-SELECT bitmap_bit_position(arrow_cast(-1, 'Int16'));
+SELECT bitmap_bit_position(CAST(-1 AS SMALLINT));
 ----
 1
 
 query I
-SELECT bitmap_bit_position(arrow_cast(65536, 'Int32'));
+SELECT bitmap_bit_position(CAST(65536 AS INT));
 ----
 32767
 
 query I
-SELECT bitmap_bit_position(arrow_cast(1048576, 'Int32'));
+SELECT bitmap_bit_position(CAST(1048576 AS INT));
 ----
 32767
 
 query I
-SELECT bitmap_bit_position(arrow_cast(-2147483648, 'Int32'));
+SELECT bitmap_bit_position(CAST(-2147483648 AS INT));
 ----
 0
 
 query I
-SELECT bitmap_bit_position(arrow_cast(1073741824, 'Int32'));
+SELECT bitmap_bit_position(CAST(1073741824 AS INT));
 ----
 32767
 
 query I
-SELECT bitmap_bit_position(arrow_cast(-1, 'Int32'));
+SELECT bitmap_bit_position(CAST(-1 AS INT));
 ----
 1
 
 query I
-SELECT bitmap_bit_position(arrow_cast(4294967296, 'Int64'));
+SELECT bitmap_bit_position(CAST(4294967296 AS BIGINT));
 ----
 32767
 
 query I
-SELECT bitmap_bit_position(arrow_cast(-1, 'Int64'));
+SELECT bitmap_bit_position(CAST(-1 AS BIGINT));
 ----
 1
 
 query I
-SELECT bitmap_bit_position(arrow_cast(-9223372036854775808, 'Int64'));
+SELECT bitmap_bit_position(CAST(-9223372036854775808 AS BIGINT));
 ----
 0
 
 query I
-SELECT bitmap_bit_position(arrow_cast(9223372036854775807, 'Int64'));
+SELECT bitmap_bit_position(CAST(9223372036854775807 AS BIGINT));
 ----
 32766
