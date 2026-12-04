@@ -77,39 +77,39 @@ SELECT width_bucket(5.0, 0.0, 10.0, 0);
 NULL
 
 query I
-SELECT width_bucket('NaN'::DOUBLE,5.0, 0.0, 5)
+SELECT width_bucket(CAST('NaN' AS DOUBLE),5.0, 0.0, 5)
 ----
 NULL
 
 query I
-SELECT width_bucket(5.0, 'NaN'::DOUBLE, 0.0, 5)
+SELECT width_bucket(5.0, CAST('NaN' AS DOUBLE), 0.0, 5)
 ----
 NULL
 
 query I
-SELECT width_bucket(5.0, 0.0, 'NaN'::DOUBLE, 5)
+SELECT width_bucket(5.0, 0.0, CAST('NaN' AS DOUBLE), 5)
 ----
 NULL
 
 # an infinite value is outside the bounds, as in Spark
 query II
-SELECT width_bucket('Infinity'::DOUBLE, 0.0, 10.0, 5), width_bucket('-Infinity'::DOUBLE, 0.0, 10.0, 5)
+SELECT width_bucket(CAST('Infinity' AS DOUBLE), 0.0, 10.0, 5), width_bucket(CAST('-Infinity' AS DOUBLE), 0.0, 10.0, 5)
 ----
 6 0
 
 query II
-SELECT width_bucket('Infinity'::DOUBLE, 10.0, 0.0, 5), width_bucket('-Infinity'::DOUBLE, 10.0, 0.0, 5)
+SELECT width_bucket(CAST('Infinity' AS DOUBLE), 10.0, 0.0, 5), width_bucket(CAST('-Infinity' AS DOUBLE), 10.0, 0.0, 5)
 ----
 0 6
 
 # the bounds must be finite
 query I
-SELECT width_bucket(5.0, '-Infinity'::DOUBLE, 10.0, 5)
+SELECT width_bucket(5.0, CAST('-Infinity' AS DOUBLE), 10.0, 5)
 ----
 NULL
 
 query I
-SELECT width_bucket(5.0, 0.0, 'Infinity'::DOUBLE, 5)
+SELECT width_bucket(5.0, 0.0, CAST('Infinity' AS DOUBLE), 5)
 ----
 NULL
 
