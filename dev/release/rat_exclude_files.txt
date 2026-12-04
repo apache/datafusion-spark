@@ -2,3 +2,4 @@
 **/NOTICE.txt
 **/.gitignore
 **/rat_exclude_files.txt
+crates/spark/src/function/math/fdlibm.rs

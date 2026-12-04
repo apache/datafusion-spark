@@ -17,7 +17,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 
 ## Scalar Functions
 
-- [Math Functions](scalar/math.md) (28)
+- [Math Functions](scalar/math.md) (32)
 - [Conditional Functions](scalar/conditional.md) (2)
 - [String Functions](scalar/string.md) (18)
 - [Binary String Functions](scalar/binary_string.md) (5)
@@ -105,7 +105,11 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [len](scalar/string.md#len)
 - [length](scalar/string.md#length)
 - [like](scalar/string.md#like)
+- [ln](scalar/math.md#ln)
+- [log](scalar/math.md#log)
+- [log10](scalar/math.md#log10)
 - [log1p](scalar/math.md#log1p)
+- [log2](scalar/math.md#log2)
 - [luhn_check](scalar/string.md#luhn_check)
 - [make_date](scalar/time_and_date.md#make_date)
 - [make_dt_interval](scalar/time_and_date.md#make_dt_interval)

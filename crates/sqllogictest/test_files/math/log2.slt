@@ -8,7 +8,51 @@
 # For more information, please see:
 #   https://github.com/apache/datafusion/issues/15914
 
+
 ## Original Query: SELECT log2(2);
 ## PySpark 3.5.5 Result: {'LOG2(2)': 1.0, 'typeof(LOG2(2))': 'double', 'typeof(2)': 'int'}
-#query
-#SELECT log2(2::int);
+query R
+SELECT log2(CAST(2 AS INT));
+----
+1
+
+query T
+SELECT arrow_typeof(log2(CAST(2 AS INT)));
+----
+Float64
+
+query RRRR
+SELECT log2(CAST(8 AS INT)), log2(CAST(1024 AS BIGINT)), log2(CAST(0.5 AS DOUBLE)), log2(CAST(3 AS DOUBLE));
+----
+3 10 -1 1.584962500721156
+
+# Spark computes ln(x) / ln(2), not an exact base 2 logarithm, so some
+# powers of two are off in the last digit
+query RR
+SELECT log2(CAST(536870912 AS INT)), log2(CAST(2147483648 AS BIGINT));
+----
+29.000000000000004 31.000000000000004
+
+query R
+SELECT log2(CAST(4.9e-324 AS DOUBLE));
+----
+-1074
+
+# Spark returns NULL, not -Infinity or NaN, for an input <= 0
+query RRR
+SELECT log2(CAST(0 AS INT)), log2(CAST(-2 AS INT)), log2(CAST('-Infinity' AS DOUBLE));
+----
+NULL NULL NULL
+
+query RRR
+SELECT log2(CAST(NULL AS DOUBLE)), log2(CAST('NaN' AS DOUBLE)), log2(CAST('Infinity' AS DOUBLE));
+----
+NULL NaN Infinity
+
+query R
+SELECT log2(a) FROM (VALUES (CAST(8 AS DOUBLE)), (CAST(0 AS DOUBLE)), (CAST(NULL AS DOUBLE)), (CAST(-1 AS DOUBLE))) AS t(a);
+----
+3
+NULL
+NULL
+NULL

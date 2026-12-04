@@ -32,7 +32,11 @@ Part of the [datafusion-spark function reference](../README.md).
 - [hex](#hex)
 - [hypot](#hypot)
 - [least](#least)
+- [ln](#ln)
+- [log](#log)
+- [log10](#log10)
 - [log1p](#log1p)
+- [log2](#log2)
 - [negative](#negative)
 - [positive](#positive)
 - [pow](#pow)
@@ -438,6 +442,72 @@ least(expr1, expr2[, ..., expr_n])
 1.0
 ```
 
+## `ln`
+
+Returns the natural logarithm (base e) of `expr` as a DOUBLE. Numeric and string arguments are cast to DOUBLE. Unlike DataFusion's built-in `ln`, which returns -Infinity for 0 and NaN for a negative number, an input less than or equal to 0 returns NULL. Returns NULL if the input is NULL, and NaN if it is NaN.
+
+```sql
+ln(expr)
+```
+
+### Arguments
+
+- **expr**: Numeric or string expression, cast to DOUBLE. NULL, 0 or a negative number returns NULL.
+
+### Example
+
+```sql
+> SELECT ln(1);
+0
+> SELECT ln(0);
+NULL
+```
+
+## `log`
+
+Returns the logarithm of `expr` in base `base` as a DOUBLE, computed as `ln(expr) / ln(base)`. With one argument it returns the natural logarithm of `expr`, where DataFusion's built-in `log` returns the base 10 logarithm. Numeric and string arguments are cast to DOUBLE. Returns NULL if either argument is NULL or less than or equal to 0, otherwise NaN if either is NaN. A base of 1 divides by 0, so it returns Infinity, -Infinity, or NaN when `expr` is also 1.
+
+```sql
+log([base, ]expr)
+```
+
+### Arguments
+
+- **base**: Optional numeric or string base, cast to DOUBLE. Defaults to e. NULL, 0 or a negative number returns NULL.
+- **expr**: Numeric or string expression, cast to DOUBLE. NULL, 0 or a negative number returns NULL.
+
+### Example
+
+```sql
+> SELECT log(10, 100);
+2
+> SELECT log(1);
+0
+> SELECT log(0, 10);
+NULL
+```
+
+## `log10`
+
+Returns the base 10 logarithm of `expr` as a DOUBLE. Numeric and string arguments are cast to DOUBLE. Unlike DataFusion's built-in `log10`, which returns -Infinity for 0 and NaN for a negative number, an input less than or equal to 0 returns NULL. Returns NULL if the input is NULL, and NaN if it is NaN.
+
+```sql
+log10(expr)
+```
+
+### Arguments
+
+- **expr**: Numeric or string expression, cast to DOUBLE. NULL, 0 or a negative number returns NULL.
+
+### Example
+
+```sql
+> SELECT log10(10);
+1
+> SELECT log10(-1);
+NULL
+```
+
 ## `log1p`
 
 Returns `ln(1 + expr)` as a DOUBLE, computed accurately when `expr` is close to 0. Values less than or equal to -1 return NULL. NULL input returns NULL.
@@ -456,6 +526,27 @@ log1p(expr)
 > SELECT log1p(0);
 0
 > SELECT log1p(-1);
+NULL
+```
+
+## `log2`
+
+Returns the base 2 logarithm of `expr` as a DOUBLE. Numeric and string arguments are cast to DOUBLE. Like Spark, it is computed as `ln(expr) / ln(2)`, so it can differ from an exact base 2 logarithm in the last digit. Unlike DataFusion's built-in `log2`, which returns -Infinity for 0 and NaN for a negative number, an input less than or equal to 0 returns NULL. Returns NULL if the input is NULL, and NaN if it is NaN.
+
+```sql
+log2(expr)
+```
+
+### Arguments
+
+- **expr**: Numeric or string expression, cast to DOUBLE. NULL, 0 or a negative number returns NULL.
+
+### Example
+
+```sql
+> SELECT log2(2);
+1
+> SELECT log2(0);
 NULL
 ```
 

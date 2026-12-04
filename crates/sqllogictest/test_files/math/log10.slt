@@ -8,7 +8,51 @@
 # For more information, please see:
 #   https://github.com/apache/datafusion/issues/15914
 
+
 ## Original Query: SELECT log10(10);
 ## PySpark 3.5.5 Result: {'LOG10(10)': 1.0, 'typeof(LOG10(10))': 'double', 'typeof(10)': 'int'}
-#query
-#SELECT log10(10::int);
+query R
+SELECT log10(CAST(10 AS INT));
+----
+1
+
+query T
+SELECT arrow_typeof(log10(CAST(10 AS INT)));
+----
+Float64
+
+query RRR
+SELECT log10(CAST(1000 AS BIGINT)), log10(CAST(0.001 AS DOUBLE)), log10(CAST(2 AS DOUBLE));
+----
+3 -3 0.3010299956639812
+
+query R
+SELECT log10(CAST(100 AS DECIMAL(5, 1)));
+----
+2
+
+# Spark returns NULL, not -Infinity or NaN, for an input <= 0
+query RRR
+SELECT log10(CAST(0 AS INT)), log10(CAST(-10 AS INT)), log10(CAST('-Infinity' AS DOUBLE));
+----
+NULL NULL NULL
+
+query RRR
+SELECT log10(CAST(NULL AS DOUBLE)), log10(CAST('NaN' AS DOUBLE)), log10(CAST('Infinity' AS DOUBLE));
+----
+NULL NaN Infinity
+
+query R
+SELECT log10(a) FROM (VALUES (CAST(100 AS DOUBLE)), (CAST(0 AS DOUBLE)), (CAST(NULL AS DOUBLE)), (CAST(-1 AS DOUBLE))) AS t(a);
+----
+2
+NULL
+NULL
+NULL
+
+# Spark uses StrictMath.log10 (fdlibm), which differs from Rust's fCAST(64 AS LOG)10 in
+# the last digit for some inputs (fCAST(64 AS LOG)10 gives -0.17372358236907134 here)
+query R
+SELECT log10(CAST(0.670311110015402 AS DOUBLE));
+----
+-0.17372358236907132

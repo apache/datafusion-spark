@@ -8,7 +8,122 @@
 # For more information, please see:
 #   https://github.com/apache/datafusion/issues/15914
 
+
 ## Original Query: SELECT log(10, 100);
 ## PySpark 3.5.5 Result: {'LOG(10, 100)': 2.0, 'typeof(LOG(10, 100))': 'double', 'typeof(10)': 'int', 'typeof(100)': 'int'}
-#query
-#SELECT log(10::int, 100::int);
+query R
+SELECT log(CAST(10 AS INT), CAST(100 AS INT));
+----
+2
+
+query T
+SELECT arrow_typeof(log(CAST(10 AS INT), CAST(100 AS INT)));
+----
+Float64
+
+query RR
+SELECT log(CAST(2 AS BIGINT), CAST(1024 AS BIGINT)), log(CAST(0.5 AS DOUBLE), CAST(8 AS DOUBLE));
+----
+10 -3
+
+# Computed as ln(expr) / ln(base), so results can be off in the last digit.
+# Rust's fCAST(64 AS LN) gives 4 for log(3, 81); StrictMath.log, which Spark uses,
+# gives 4.000000000000001.
+query RR
+SELECT log(CAST(10 AS INT), CAST(1000 AS INT)), log(CAST(3 AS INT), CAST(81 AS INT));
+----
+2.9999999999999996 4.000000000000001
+
+query R
+SELECT log(CAST(10 AS DECIMAL(5, 1)), CAST(100 AS DECIMAL(5, 1)));
+----
+2
+
+# One argument is the natural logarithm, not base 10 as in DataFusion
+query RRR
+SELECT log(CAST(1 AS INT)), log(CAST(2 AS DOUBLE)), log(CAST(10 AS DECIMAL(5, 2)));
+----
+0 0.6931471805599453 2.302585092994046
+
+query T
+SELECT arrow_typeof(log(CAST(1 AS INT)));
+----
+Float64
+
+# NULL if either argument is <= 0
+query RRRRRR
+SELECT log(CAST(0 AS INT), CAST(10 AS INT)), log(CAST(-2 AS INT), CAST(10 AS INT)), log(CAST(2 AS INT), CAST(0 AS INT)), log(CAST(2 AS INT), CAST(-8 AS INT)), log(CAST(-1 AS DOUBLE)), log(CAST(0 AS DOUBLE));
+----
+NULL NULL NULL NULL NULL NULL
+
+# ...even when the other argument is NaN
+query RR
+SELECT log(CAST(0 AS DOUBLE), CAST('NaN' AS DOUBLE)), log(CAST('NaN' AS DOUBLE), CAST(-1 AS DOUBLE));
+----
+NULL NULL
+
+query RRRR
+SELECT log(CAST(NULL AS DOUBLE), CAST(2 AS DOUBLE)), log(CAST(2 AS DOUBLE), CAST(NULL AS DOUBLE)), log(CAST(NULL AS DOUBLE)), log(CAST(NULL AS DOUBLE), CAST(NULL AS DOUBLE));
+----
+NULL NULL NULL NULL
+
+query RRR
+SELECT log(CAST('NaN' AS DOUBLE), CAST(2 AS DOUBLE)), log(CAST(2 AS DOUBLE), CAST('NaN' AS DOUBLE)), log(CAST('NaN' AS DOUBLE));
+----
+NaN NaN NaN
+
+# A base of 1 divides by ln(1) = 0
+query RRR
+SELECT log(CAST(1 AS INT), CAST(2 AS INT)), log(CAST(1 AS DOUBLE), CAST(0.5 AS DOUBLE)), log(CAST(1 AS INT), CAST(1 AS INT));
+----
+Infinity -Infinity NaN
+
+query RRR
+SELECT log(CAST('Infinity' AS DOUBLE), CAST(2 AS DOUBLE)), log(CAST(2 AS DOUBLE), CAST('Infinity' AS DOUBLE)), log(CAST('Infinity' AS DOUBLE), CAST('Infinity' AS DOUBLE));
+----
+0 Infinity NaN
+
+# Array path, including NULL and non-positive rows
+query R
+SELECT log(b, x) FROM (VALUES (CAST(10 AS DOUBLE), CAST(100 AS DOUBLE)), (CAST(2 AS DOUBLE), CAST(0 AS DOUBLE)), (CAST(NULL AS DOUBLE), CAST(3 AS DOUBLE)), (CAST(0 AS DOUBLE), CAST(3 AS DOUBLE)), (CAST(2 AS DOUBLE), CAST(8 AS DOUBLE))) AS t(b, x);
+----
+2
+NULL
+NULL
+NULL
+3
+
+# Scalar base with an array expr
+query R
+SELECT log(CAST(2 AS INT), x) FROM (VALUES (CAST(8 AS DOUBLE)), (CAST(-1 AS DOUBLE)), (CAST(NULL AS DOUBLE))) AS t(x);
+----
+3
+NULL
+NULL
+
+# NULL, non-positive and NaN scalar bases with an array expr
+query RRRR
+SELECT log(CAST(NULL AS DOUBLE), x), log(CAST(0 AS DOUBLE), x), log(CAST(-2 AS DOUBLE), x), log(CAST('NaN' AS DOUBLE), x) FROM (VALUES (CAST(8 AS DOUBLE))) AS t(x);
+----
+NULL NULL NULL NaN
+
+# Array base with a scalar expr
+query R
+SELECT log(b, CAST(8 AS DOUBLE)) FROM (VALUES (CAST(2 AS DOUBLE)), (CAST(0 AS DOUBLE)), (CAST(NULL AS DOUBLE))) AS t(b);
+----
+3
+NULL
+NULL
+
+# Spark implicitly casts a string argument to DOUBLE
+query RR
+SELECT log('2', '8'), log('10');
+----
+3 2.302585092994046
+
+query R
+SELECT log(x) FROM (VALUES (CAST(1 AS DOUBLE)), (CAST(0 AS DOUBLE)), (CAST(NULL AS DOUBLE))) AS t(x);
+----
+0
+NULL
+NULL

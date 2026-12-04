@@ -3,6 +3,7 @@
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
 use crate::function::implicit_cast::{SparkInputType, SparkInputTypes};
+use crate::function::math::fdlibm;
 use arrow::array::{ArrayRef, AsArray, Float64Array};
 use arrow::datatypes::{DataType, Float64Type};
 use datafusion_common::config::ConfigOptions;
@@ -108,10 +109,13 @@ impl ScalarUDFImpl for SparkLog1p {
     }
 }
 
+/// Spark's `Log1p` calls Java's `StrictMath.log1p`, which returns fdlibm's
+/// result on every platform. `f64::ln_1p` calls the platform's C math library,
+/// which differs in the last bit for some inputs.
 fn log1p_or_null(value: f64) -> Option<f64> {
     if value <= -1.0 {
         None
     } else {
-        Some(value.ln_1p())
+        Some(fdlibm::log1p(value))
     }
 }

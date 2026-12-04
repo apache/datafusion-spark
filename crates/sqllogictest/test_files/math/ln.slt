@@ -8,7 +8,95 @@
 # For more information, please see:
 #   https://github.com/apache/datafusion/issues/15914
 
+
 ## Original Query: SELECT ln(1);
 ## PySpark 3.5.5 Result: {'ln(1)': 0.0, 'typeof(ln(1))': 'double', 'typeof(1)': 'int'}
-#query
-#SELECT ln(1::int);
+query R
+SELECT ln(CAST(1 AS INT));
+----
+0
+
+# Result is always DOUBLE
+query T
+SELECT arrow_typeof(ln(CAST(1 AS INT)));
+----
+Float64
+
+query R
+SELECT ln(CAST(2 AS DOUBLE));
+----
+0.6931471805599453
+
+query R
+SELECT ln(CAST(0.5 AS DOUBLE));
+----
+-0.6931471805599453
+
+# Integer, float and decimal inputs are cast to DOUBLE
+query RRRR
+SELECT ln(CAST(10 AS TINYINT)) AS a, ln(CAST(10 AS BIGINT)) AS b, ln(CAST(10 AS FLOAT)) AS c, ln(CAST(10 AS DECIMAL(5, 2))) AS d;
+----
+2.302585092994046 2.302585092994046 2.302585092994046 2.302585092994046
+
+# Spark returns NULL, not -Infinity or NaN, for an input <= 0
+query RRRR
+SELECT ln(CAST(0 AS INT)) AS a, ln(CAST('-0.0' AS DOUBLE)) AS b, ln(CAST(-1 AS INT)) AS c, ln(CAST('-Infinity' AS DOUBLE)) AS d;
+----
+NULL NULL NULL NULL
+
+query R
+SELECT ln(CAST(NULL AS DOUBLE));
+----
+NULL
+
+# NaN is not <= 0, so NaN returns NaN
+query R
+SELECT ln(CAST('NaN' AS DOUBLE));
+----
+NaN
+
+query RRR
+SELECT ln(CAST('Infinity' AS DOUBLE)), ln(CAST(1.7976931348623157e308 AS DOUBLE)), ln(CAST(4.9e-324 AS DOUBLE));
+----
+Infinity 709.782712893384 -744.4400719213812
+
+# Array path, including NULL and non-positive rows
+query R
+SELECT ln(a) FROM (VALUES (CAST(1 AS DOUBLE)), (CAST(0 AS DOUBLE)), (CAST(NULL AS DOUBLE)), (CAST(-5 AS DOUBLE)), (CAST(2 AS DOUBLE))) AS t(a);
+----
+0
+NULL
+NULL
+NULL
+0.6931471805599453
+
+# Spark uses StrictMath.log (fdlibm), which differs from Rust's fCAST(64 AS LN) in the
+# last digit for some inputs (fCAST(64 AS LN) gives -0.4000133310645469 here)
+query R
+SELECT ln(CAST(0.670311110015402 AS DOUBLE));
+----
+-0.40001333106454684
+
+# Spark implicitly casts a string argument to DOUBLE
+query RR
+SELECT ln('10'), ln(a) FROM (VALUES ('1'), (NULL)) AS t(a);
+----
+2.302585092994046 0
+2.302585092994046 NULL
+
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query error Cannot cast string 'abc' to value of Float64 type
+SELECT ln('abc');
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+
+# xfail spark: Spark returns NULL for a malformed string when ANSI mode is off, DataFusion's cast errors (https://github.com/apache/datafusion-spark/issues/88)
+query error Cannot cast string 'abc' to value of Float64 type
+SELECT ln('abc');
+
+# xfail spark: Spark parses strings with Java's Double.valueOf, which accepts a d or f suffix in both ANSI modes, DataFusion's cast errors (https://github.com/apache/datafusion-spark/issues/88)
+query error Cannot cast string '10d' to value of Float64 type
+SELECT ln('10d');
