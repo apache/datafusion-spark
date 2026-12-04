@@ -18,7 +18,7 @@
 mod data_type;
 mod numeric;
 mod udf;
-mod utils;
+pub(crate) mod utils;
 
 use std::sync::Arc;
 

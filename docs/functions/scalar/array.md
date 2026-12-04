@@ -16,6 +16,7 @@ Part of the [datafusion-spark function reference](../README.md).
 
 - [array](#array)
 - [array_insert](#array_insert)
+- [array_join](#array_join)
 - [array_max](#array_max)
 - [array_min](#array_min)
 - [array_position](#array_position)
@@ -74,6 +75,39 @@ array_insert(array, pos, item)
 > SELECT array_insert(make_array(1), -3, 100);
 [100, NULL, 1]
 > SELECT array_insert(make_array(1, 2), NULL::INT, 5);
+NULL
+```
+
+## `array_join`
+
+Returns the elements of `array` joined into a single string, with `delimiter` between them. NULL elements are skipped, or written as `nullReplacement` when it is given. The result is NULL when `array`, `delimiter` or `nullReplacement` is NULL, even when the array has no NULL elements, and an empty array gives an empty string. Non-string elements are cast to STRING the way Spark does: numbers, booleans and dates use Spark's formatting, so `2.0` stays `2.0` and `1.0E10` keeps its exponent, decimals keep their scale, and timestamps use the session time zone. A nested array is a planning error, and `delimiter` and `nullReplacement` must already be strings.
+
+```sql
+array_join(array, delimiter[, nullReplacement])
+```
+
+### Arguments
+
+- **array**: Array to join. Any element type that can be cast to STRING is accepted; a nested array is a planning error. NULL returns NULL.
+- **delimiter**: String written between elements. Must already be a STRING. other types are a planning error. NULL returns NULL.
+- **nullReplacement**: String written for each NULL element instead of skipping it. Must already be a STRING. NULL returns NULL, even when the array has no NULL elements.
+ 
+  ### Example
+   
+```sql
+> SELECT array_join(array('hello', 'world'), ' ');
+hello world
+> SELECT array_join(array('hello', NULL, 'world'), ' ');
+hello world
+> SELECT array_join(array('hello', NULL, 'world'), ' ', ',');
+hello , world
+> SELECT array_join(array(2.0, 1.0), ', ');
+2.0, 1.0
+> SELECT array_join(array(true, false), ', ');
+true, false
+> SELECT array_join(array(timestamp '2016-11-15 20:54:00.000', timestamp '2016-11-12 20:54:00.000'), ', ');
+2016-11-15 20:54:00, 2016-11-12 20:54:00
+> SELECT array_join(NULL, ',');
 NULL
 ```
 
