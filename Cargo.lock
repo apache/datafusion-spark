@@ -1527,7 +1527,7 @@ dependencies = [
  "clap",
  "datafusion",
  "datafusion-common",
- "datafusion-spark 56.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "datafusion-spark 56.0.0",
  "dirs",
  "env_logger",
  "futures",
@@ -2131,40 +2131,6 @@ dependencies = [
 [[package]]
 name = "datafusion-spark"
 version = "56.0.0"
-dependencies = [
- "arrow",
- "base64",
- "bigdecimal",
- "chrono",
- "crc32fast",
- "criterion",
- "datafusion",
- "datafusion-common",
- "datafusion-doc",
- "datafusion-expr",
- "datafusion-functions",
- "datafusion-functions-aggregate",
- "datafusion-functions-aggregate-common",
- "datafusion-functions-nested",
- "datafusion-macros",
- "datafusion-physical-expr-common",
- "datafusion-session",
- "log",
- "num-traits",
- "percent-encoding",
- "rand 0.9.5",
- "serde",
- "serde_json",
- "sha1 0.11.0",
- "sha2",
- "tokio",
- "twox-hash",
- "url",
-]
-
-[[package]]
-name = "datafusion-spark"
-version = "56.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2d8a91ac1c79273dc3f7e05a0de78e25ac8c6da0af23d76ed466bf655f1e636e"
 dependencies = [
@@ -2194,32 +2160,67 @@ dependencies = [
 ]
 
 [[package]]
+name = "datafusion-spark"
+version = "56.1.0"
+dependencies = [
+ "arrow",
+ "base64",
+ "bigdecimal",
+ "chrono",
+ "crc32fast",
+ "criterion",
+ "datafusion",
+ "datafusion-common",
+ "datafusion-doc",
+ "datafusion-expr",
+ "datafusion-functions",
+ "datafusion-functions-aggregate",
+ "datafusion-functions-aggregate-common",
+ "datafusion-functions-nested",
+ "datafusion-macros",
+ "datafusion-physical-expr-common",
+ "datafusion-session",
+ "libm",
+ "log",
+ "num-traits",
+ "percent-encoding",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "sha2",
+ "tokio",
+ "twox-hash",
+ "url",
+]
+
+[[package]]
 name = "datafusion-spark-cli"
-version = "56.0.0"
+version = "56.1.0"
 dependencies = [
  "clap",
  "datafusion",
  "datafusion-cli",
- "datafusion-spark 56.0.0",
+ "datafusion-spark 56.1.0",
  "env_logger",
  "tokio",
 ]
 
 [[package]]
 name = "datafusion-spark-docgen"
-version = "56.0.0"
+version = "56.1.0"
 dependencies = [
  "datafusion-expr",
- "datafusion-spark 56.0.0",
+ "datafusion-spark 56.1.0",
 ]
 
 [[package]]
 name = "datafusion-spark-sqllogictest"
-version = "56.0.0"
+version = "56.1.0"
 dependencies = [
  "async-trait",
  "datafusion",
- "datafusion-spark 56.0.0",
+ "datafusion-spark 56.1.0",
  "datafusion-sqllogictest",
  "sqllogictest",
  "tokio",
@@ -2257,7 +2258,7 @@ dependencies = [
  "bigdecimal",
  "clap",
  "datafusion",
- "datafusion-spark 56.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "datafusion-spark 56.0.0",
  "futures",
  "half",
  "indicatif",
