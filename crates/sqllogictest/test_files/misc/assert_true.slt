@@ -8,7 +8,135 @@
 # For more information, please see:
 #   https://github.com/apache/datafusion/issues/15914
 
+# Expected values below come from apache/datafusion-spark#193. The error is the
+# Spark 4.0+ form `[USER_RAISED_EXCEPTION] <message> SQLSTATE: P0001`; the
+# expected patterns are unanchored regexes, so they match both the DataFusion
+# rendering (`DataFusion error: Execution error: ...`) and Spark's bare rendering.
+#
+# The default message `'<expr>' is not true!` is rendered differently by the two
+# test modes this file runs in (`simplify` and `evaluate`, see
+# crates/sqllogictest/tests/sqllogictests.rs): in `simplify` mode the condition
+# is rendered as an expression (`'(a < b)' is not true!`), while in `evaluate`
+# mode the native kernel only sees the failing value (`'false' is not true!` or
+# `'NULL' is not true!`). Column-based error tests therefore use a loose pattern
+# that matches both renderings; literal conditions render identically in both
+# modes and are pinned exactly.
+
 ## Original Query: SELECT assert_true(0 < 1);
 ## PySpark 3.5.5 Result: {"assert_true((0 < 1), '(0 < 1)' is not true!)": None, "typeof(assert_true((0 < 1), '(0 < 1)' is not true!))": 'void', 'typeof((0 < 1))': 'boolean'}
-#query
-#SELECT assert_true((0 < 1)::boolean);
+query ?
+SELECT assert_true(CAST(0 < 1 AS boolean));
+----
+NULL
+
+# True returns NULL
+query ?
+SELECT assert_true(true);
+----
+NULL
+
+query ?
+SELECT assert_true(CAST(1 AS boolean));
+----
+NULL
+
+query ?
+SELECT assert_true(true, 'custom error message');
+----
+NULL
+
+# False raises with the default message
+query error \[USER_RAISED_EXCEPTION\] 'false' is not true! SQLSTATE: P0001
+SELECT assert_true(false);
+
+# A literal comparison folds before the rewrite, so the message is built from
+# the folded value, not the expression text.
+query error \[USER_RAISED_EXCEPTION\] 'false' is not true! SQLSTATE: P0001
+SELECT assert_true(1 < 0);
+
+# NULL raises with the default message (Spark 4.1+ form, `'NULL' is not true!`)
+query error \[USER_RAISED_EXCEPTION\] 'NULL' is not true! SQLSTATE: P0001
+SELECT assert_true(null);
+
+query error \[USER_RAISED_EXCEPTION\] 'NULL' is not true! SQLSTATE: P0001
+SELECT assert_true(CAST(NULL AS boolean));
+
+# Custom message
+query error \[USER_RAISED_EXCEPTION\] custom error message SQLSTATE: P0001
+SELECT assert_true(false, 'custom error message');
+
+# NULL custom message raises with `null`
+query error \[USER_RAISED_EXCEPTION\] null SQLSTATE: P0001
+SELECT assert_true(false, NULL);
+
+# Column input: every row true returns NULLs
+statement ok
+CREATE TABLE assert_ok(id INT, a INT, b INT) AS VALUES
+    (1, 1, 2),
+    (2, 2, 2),
+    (3, 0, 5);
+
+query ?
+SELECT assert_true(a <= b) FROM assert_ok ORDER BY id;
+----
+NULL
+NULL
+NULL
+
+# Column input: the first failing row raises. The message is the expression
+# rendering in `simplify` mode and the failing value in `evaluate` mode, so
+# only the shape is pinned here.
+statement ok
+CREATE TABLE assert_rows(id INT, a INT, b INT) AS VALUES
+    (1, 2, 1),
+    (2, 1, 2),
+    (3, 3, 3);
+
+query error \[USER_RAISED_EXCEPTION\] '.*' is not true! SQLSTATE: P0001
+SELECT assert_true(a < b) FROM assert_rows ORDER BY id;
+
+# Custom message from a column: the first failing row's message
+statement ok
+CREATE TABLE assert_msg(id INT, a INT, b INT, msg STRING) AS VALUES
+    (1, 2, 1, 'row 1 failed'),
+    (2, 1, 2, 'row 2 failed');
+
+query error \[USER_RAISED_EXCEPTION\] row 1 failed SQLSTATE: P0001
+SELECT assert_true(a < b, msg) FROM assert_msg ORDER BY id;
+
+# NULL condition from a column raises
+statement ok
+CREATE TABLE assert_null(id INT, c BOOLEAN) AS VALUES
+    (1, true),
+    (2, CAST(NULL AS BOOLEAN));
+
+query error \[USER_RAISED_EXCEPTION\] '.*' is not true! SQLSTATE: P0001
+SELECT assert_true(c) FROM assert_null ORDER BY id;
+
+statement ok
+DROP TABLE assert_ok;
+
+statement ok
+DROP TABLE assert_rows;
+
+statement ok
+DROP TABLE assert_msg;
+
+statement ok
+DROP TABLE assert_null;
+
+# Zero input rows: no error
+query ?
+SELECT assert_true(false) FROM (VALUES (1)) AS t(v) WHERE false;
+----
+
+# Non-boolean condition is an analysis error, not a runtime error
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of \`assert_true\` requires the "BOOLEAN" type, however it has the type "INT"\.
+SELECT assert_true(CAST(1 AS INT));
+
+# Wrong arity raises WRONG_NUM_ARGS (analysis time, not runtime)
+query error \[WRONG_NUM_ARGS\.WITHOUT_SUGGESTION\] The \`assert_true\` requires 1 to 2 parameters but the actual number is 0\.
+SELECT assert_true();
+
+query error \[WRONG_NUM_ARGS\.WITHOUT_SUGGESTION\] The \`assert_true\` requires 1 to 2 parameters but the actual number is 3\.
+SELECT assert_true(true, 'x', 'y');

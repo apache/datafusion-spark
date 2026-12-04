@@ -14,12 +14,40 @@ Instead, edit the #[user_doc] attributes on the functions and run the script.
 
 Part of the [datafusion-spark function reference](../README.md).
 
+- [assert_true](#assert_true)
 - [bitmap_bit_position](#bitmap_bit_position)
 - [bitmap_bucket_number](#bitmap_bucket_number)
 - [bitmap_count](#bitmap_count)
 - [equal_null](#equal_null)
+- [raise_error](#raise_error)
 - [spark_cast](#spark_cast)
 - [stack](#stack)
+
+## `assert_true`
+
+Returns NULL when `expr` is true and raises an error otherwise, including when `expr` is NULL. It is a `RuntimeReplaceable` that Spark rewrites to `If(expr, NULL, raise_error(message))`, and this implementation does the same rewrite in `simplify`, so the two-argument form and the default message both go through `raise_error`. When `message` is omitted the default is `'<expr>' is not true!`, where `<expr>` is the condition as Spark 4.1+ renders it with `toPrettySQL`: binary conditions are parenthesised (`'(0 < 1)' is not true!`) and literals are not (`'false' is not true!`, `'NULL' is not true!`). A cast condition renders as DataFusion writes it (`'CAST(0 AS Boolean)' is not true!`), where Spark 4.1+ writes `'0'`; the two-argument form with the message supplied by the caller is the primary API for an exact message. The error is `[USER_RAISED_EXCEPTION] <message> SQLSTATE: P0001` (Spark 4.0+ form). The result type is VOID (`Null`). It is volatile and never foldable, so it does not fail at plan time and does not fire for rows an enclosing conditional does not evaluate. DataFusion has no built-in `assert_true`.
+
+```sql
+assert_true(expr[, message])
+```
+
+### Arguments
+
+- **expr**: BOOLEAN expression. True returns NULL; false or NULL raises an error.
+- **message**: Optional error message, implicitly cast to STRING. NULL raises with message `null`. Defaults to `'<expr>' is not true!`.
+
+### Example
+
+```sql
+> SELECT assert_true(0 < 1);
+NULL
+> SELECT assert_true(false);
+-- error: [USER_RAISED_EXCEPTION] 'false' is not true! SQLSTATE: P0001
+> SELECT assert_true(false, 'custom error message');
+-- error: [USER_RAISED_EXCEPTION] custom error message SQLSTATE: P0001
+> SELECT assert_true(null);
+-- error: [USER_RAISED_EXCEPTION] 'NULL' is not true! SQLSTATE: P0001
+```
 
 ## `bitmap_bit_position`
 
@@ -110,6 +138,29 @@ true
 false
 > SELECT equal_null(NULL, NULL);
 true
+```
+
+## `raise_error`
+
+Raises a runtime error with `expr` as the message, every time it is evaluated. The error is `[USER_RAISED_EXCEPTION] <expr> SQLSTATE: P0001` (Spark 4.0+ form; in Spark 3.4/3.5 it is a bare `java.lang.RuntimeException`). The argument is implicitly cast to STRING, so `raise_error(1)` raises with message `1`, and a NULL argument raises with message `null`. The return type is VOID (`Null`), so it can sit in a `CASE` branch alongside any other type. It is volatile and never foldable, so it only fires for rows that actually evaluate it: it does not raise during planning or constant folding, and it does not raise for zero input rows. The legacy flag `spark.sql.legacy.raiseErrorWithoutErrorClass` is not supported: the error-class form is always used. DataFusion has no built-in `raise_error`.
+
+```sql
+raise_error(expr)
+```
+
+### Arguments
+
+- **expr**: The error message, implicitly cast to STRING. NULL raises with message `null`.
+
+### Example
+
+```sql
+> SELECT raise_error('custom error message');
+-- error: [USER_RAISED_EXCEPTION] custom error message SQLSTATE: P0001
+> SELECT raise_error(NULL);
+-- error: [USER_RAISED_EXCEPTION] null SQLSTATE: P0001
+> SELECT raise_error(1);
+-- error: [USER_RAISED_EXCEPTION] 1 SQLSTATE: P0001
 ```
 
 ## `spark_cast`
