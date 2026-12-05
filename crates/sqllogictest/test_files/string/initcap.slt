@@ -8,7 +8,220 @@
 # For more information, please see:
 #   https://github.com/apache/datafusion/issues/15914
 
-## Original Query: SELECT initcap('sPark sql');
-## PySpark 3.5.5 Result: {'initcap(sPark sql)': 'Spark Sql', 'typeof(initcap(sPark sql))': 'string', 'typeof(sPark sql)': 'string'}
-#query
-#SELECT initcap('sPark sql'::string);
+# initcap(str) returns `str` with the first letter of each word in titlecase
+# and every other letter in lowercase.
+#
+# A word starts at the beginning of the string or right after an ASCII space
+# (U+0020). Tabs, newlines and punctuation do NOT start a word, so
+# initcap('a.b,c') is 'A.b,c'. The titlecase mapping is the ICU one used by
+# Spark 4.0 and later (spark.sql.icu.caseMappings.enabled=true, the default);
+# it differs from uppercase for digraphs (initcap('ǆaba') is 'ǅaba', not
+# 'Ǆaba') and can expand to several code points (initcap('ß') is 'Ss'). A
+# capital sigma becomes ς at the end of a word and σ elsewhere.
+#
+# The expected values below are the ICU-on (Spark 4.0+) ones from
+# apache/datafusion-spark issue #208. With ICU mappings off (Spark 3.x)
+# some of them differ; the full ICU-off table is in the issue. The ICU-off
+# behaviour is not implemented; tracked in apache/datafusion-spark#466.
+#
+# Expected values are the ICU-on (Spark 4.0+) ones, verified against Spark
+# 4.2.0 with the PySpark runner. With ICU mappings off (Spark 3.x) some of
+# them differ; those records are marked `# xfail spark<4.0` below.
+
+# Examples from the Spark documentation
+query T
+SELECT initcap('sPark sql');
+----
+Spark Sql
+
+query T
+SELECT initcap('hi THOMAS');
+----
+Hi Thomas
+
+# Punctuation does not start a word
+query T
+SELECT initcap('a.b,c');
+----
+A.b,c
+
+query T
+SELECT initcap('a. b-c');
+----
+A. B-c
+
+# Non-letters between words do not start a word
+query T
+SELECT initcap('a🙃B🙃c');
+----
+A🙃b🙃c
+
+query T
+SELECT initcap('aB 世 de');
+----
+Ab 世 De
+
+# Word-final sigma
+query T
+SELECT initcap('ΘΑΛΑΣΣΙΝΟΣ');
+----
+Θαλασσινος
+
+query T
+SELECT initcap('θαλασσινοσ');
+----
+Θαλασσινοσ
+
+# Digraphs: titlecase is not uppercase
+query T
+SELECT initcap('ǆaba ǈubav Ǌegova');
+----
+ǅaba ǈubav ǋegova
+
+query T
+SELECT initcap('ǳǱǲ');
+----
+ǲǳǳ
+
+# Expansions: ß and ligatures titlecase to several code points
+# (the last value is U+0399 U+0308 U+0342)
+# xfail spark<4.0: intended: Spark 3.5 uses ICU-off titlecase mappings, so ß and the ligatures titlecase differently
+query T
+SELECT initcap('ß ﬁ ﬃ ﬀ ﬆ ῗ');
+----
+Ss Fi Ffi Ff St Ϊ͂
+
+# Dotted capital I
+query T
+SELECT initcap('FIDELİO');
+----
+Fideli̇o
+
+# xfail spark<4.0: intended: Spark 3.5 uses ICU-off titlecase mappings, so İ titlecases differently
+query T
+SELECT initcap('İo');
+----
+İo
+
+# Deseret: titlecase of 𐐭 is 𐐅
+# xfail spark<4.0: intended: Spark 3.5 uses ICU-off titlecase mappings, so the Deseret letter titlecases differently
+query T
+SELECT initcap('𐐭𝔸');
+----
+𐐅𝔸
+
+# Titlecase of U+FB14, and final sigma after case-ignorable characters
+query T
+SELECT initcap('ﬔ');
+----
+Մե
+
+query T
+SELECT initcap('ΑΣ.Β');
+----
+Ασ.β
+
+query T
+SELECT initcap('Α.Σ');
+----
+Α.ς
+
+# NULL and empty string
+query T
+SELECT initcap(NULL);
+----
+NULL
+
+query T
+SELECT initcap('');
+----
+(empty)
+
+# Digits and apostrophes do not start a word
+query T
+SELECT initcap('abc123def');
+----
+Abc123def
+
+query T
+SELECT initcap(concat('o', chr(39), 'neil'));
+----
+O'neil
+
+# Several spaces in a row: each space starts a new word
+query T
+SELECT initcap('a  b   c');
+----
+A  B   C
+
+# Tab and newline do not start a word
+query B
+SELECT initcap(concat('a', chr(9), 'b')) = concat('A', chr(9), 'b');
+----
+true
+
+query B
+SELECT initcap(concat('a', chr(10), 'b')) = concat('A', chr(10), 'b');
+----
+true
+
+# Leading and trailing spaces are kept
+query B
+SELECT initcap('  a  ') = '  A  ';
+----
+true
+
+# Other atomic values are cast to a string first
+query T
+SELECT initcap(CAST(123 AS int));
+----
+123
+
+# Utf8View input keeps its type
+query T
+SELECT initcap(arrow_cast('sPark sql', 'Utf8View'));
+----
+Spark Sql
+
+query T
+SELECT arrow_typeof(initcap(arrow_cast('sPark sql', 'Utf8View')));
+----
+Utf8View
+
+# LargeUtf8 input keeps its type
+# xfail spark<4.0: intended: Spark 3.5 uses ICU-off titlecase mappings, so ß titlecases differently
+query T
+SELECT initcap(arrow_cast('ß', 'LargeUtf8'));
+----
+Ss
+
+query T
+SELECT arrow_typeof(initcap(arrow_cast('ß', 'LargeUtf8')));
+----
+LargeUtf8
+
+# Array input: a mix of ASCII, non-ASCII, empty and NULL rows
+statement ok
+CREATE TABLE initcap_rows(id INT, a STRING) AS VALUES
+    (1, 'sPark sql'),
+    (2, 'ǆaba ǈubav Ǌegova'),
+    (3, 'ΘΑΛΑΣΣΙΝΟΣ'),
+    (4, 'multi word title'),
+    (5, 'ß'),
+    (6, ''),
+    (7, CAST(NULL AS string));
+
+# xfail spark<4.0: intended: Spark 3.5 uses ICU-off titlecase mappings, so the ß row differs
+query IT
+SELECT id, initcap(a) FROM initcap_rows ORDER BY id;
+----
+1 Spark Sql
+2 ǅaba ǈubav ǋegova
+3 Θαλασσινος
+4 Multi Word Title
+5 Ss
+6 (empty)
+7 NULL
+
+statement ok
+DROP TABLE initcap_rows;

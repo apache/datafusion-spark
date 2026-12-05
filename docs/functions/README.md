@@ -96,6 +96,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [hypot](scalar/math.md#hypot)
 - [if](scalar/conditional.md#if)
 - [ilike](scalar/string.md#ilike)
+- [initcap](scalar/string.md#initcap)
 - [is_valid_utf8](scalar/string.md#is_valid_utf8)
 - [is_variant_null](scalar/variant.md#is_variant_null)
 - [json_array_length](scalar/json.md#json_array_length)
