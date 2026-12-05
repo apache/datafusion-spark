@@ -72,3 +72,77 @@ query ?
 SELECT array(arrow_cast(array(1,2), 'LargeList(Int64)'), array(3));
 ----
 [[1, 2], [3]]
+
+# The elements are coerced to Spark's `findWiderCommonType`: a string promotes the others
+query ?
+SELECT array(CAST(1 AS INT), 'a');
+----
+[1, a]
+
+query ?
+SELECT array(DATE '2020-01-01', CAST(1 AS INT), 'a');
+----
+[2020-01-01, 1, a]
+
+query ?
+SELECT array(CAST(1 AS INT), CAST(2.5 AS DECIMAL(2, 1)));
+----
+[1.0, 2.5]
+
+query ?
+SELECT array(array(CAST(1 AS INT)), array('a'));
+----
+[[1], [a]]
+
+query error \[DATATYPE_MISMATCH\.DATA_DIFF_TYPES\] Input to `array` should all be the same type, but it's \("INT" or "ARRAY<INT>"\)\. SQLSTATE: 42K09
+SELECT array(CAST(1 AS INT), array(CAST(1 AS INT)));
+
+query error \[DATATYPE_MISMATCH\.DATA_DIFF_TYPES\] Input to `array` should all be the same type, but it's \("BOOLEAN" or "STRING"\)\. SQLSTATE: 42K09
+SELECT array(true, 'a');
+
+# With ANSI mode on, a string is cast to the other element's type
+
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query ?T
+SELECT array(CAST(1 AS INT), '2'), arrow_typeof(array(CAST(1 AS INT), '2'));
+----
+[1, 2] List(Int64, field: 'element')
+
+query ?T
+SELECT array('1', CAST(2.5 AS DECIMAL(2, 1))), arrow_typeof(array('1', CAST(2.5 AS DECIMAL(2, 1))));
+----
+[1.0, 2.5] List(Float64, field: 'element')
+
+query ?T
+SELECT array(true, 'false'), arrow_typeof(array(true, 'false'));
+----
+[true, false] List(Boolean, field: 'element')
+
+# Spark raises CAST_INVALID_INPUT for a string that is not a number; DataFusion's cast raises
+# its own error, and does not return NULL.
+statement error Cannot cast string 'a' to value of Int64 type
+SELECT array(CAST(1 AS INT), 'a');
+
+query error \[DATATYPE_MISMATCH\.DATA_DIFF_TYPES\] Input to `array` should all be the same type, but it's \("INT" or "DATE"\)\. SQLSTATE: 42K09
+SELECT array(CAST(1 AS INT), DATE '2020-01-01');
+
+# Structs are widened field by field, and a field cast from a string can be NULL
+query T
+SELECT arrow_typeof(array(named_struct('a', '1'), named_struct('a', CAST(1 AS INT))));
+----
+List(Struct("a": Int64), field: 'element')
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+
+# Without ANSI mode, the struct fields are widened to a string
+query T
+SELECT arrow_typeof(array(named_struct('a', '1'), named_struct('a', CAST(1 AS INT))));
+----
+List(Struct("a": Utf8), field: 'element')
+
+# Struct fields must have the same names
+query error \[DATATYPE_MISMATCH\.DATA_DIFF_TYPES\] Input to `array` should all be the same type, but it's \("STRUCT<a: STRING>" or "STRUCT<b: INT>"\)\. SQLSTATE: 42K09
+SELECT array(named_struct('a', '1'), named_struct('b', CAST(1 AS INT)));

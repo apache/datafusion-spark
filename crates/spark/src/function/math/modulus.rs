@@ -83,18 +83,36 @@ fn try_rem(
 /// Spark-compatible `mod` function
 /// In ANSI mode, division by zero throws an error.
 /// In legacy mode, division by zero returns NULL (Spark behavior).
+/// A pair of decimals returns Spark's `Remainder.resultDecimalType`.
 pub fn spark_mod(
     args: &[ColumnarValue],
     enable_ansi_mode: bool,
 ) -> Result<ColumnarValue> {
     assert_eq_or_internal_err!(args.len(), 2, "mod expects exactly two arguments");
+    let arg_types = args
+        .iter()
+        .map(ColumnarValue::data_type)
+        .collect::<Vec<_>>();
+    let result_type = remainder_return_type("mod", &arg_types)?;
     let args = ColumnarValue::values_to_arrays(args)?;
-    let result = try_rem(&args[0], &args[1], enable_ansi_mode)?;
+
+    // Need to handle nulls separately as they are passed through by the signature
+    if args.iter().any(|arg| arg.data_type() == &DataType::Null) {
+        return Ok(ColumnarValue::Scalar(ScalarValue::try_new_null(
+            &result_type,
+        )?));
+    }
+
+    let (left, right) = common_operands("mod", &args)?;
+    let result = try_rem(&left, &right, enable_ansi_mode)?;
+    // A remainder is no larger than either operand, so it always fits the
+    // `min(p1 - s1, p2 - s2)` integer digits of the result type.
+    let result = cast_to_result_type(result, &result_type, enable_ansi_mode)?;
     Ok(ColumnarValue::Array(result))
 }
 
-/// Spark derives the decimal result type of `pmod` with `Pmod.resultDecimalType`,
-/// which follows the `Remainder` rule:
+/// Spark derives the decimal result type of `mod` with `Remainder.resultDecimalType`,
+/// and `Pmod.resultDecimalType` follows the same rule:
 ///
 /// ```text
 /// scale     = max(s1, s2)
@@ -102,12 +120,94 @@ pub fn spark_mod(
 /// ```
 ///
 /// The rule is applied to the input argument types.
-fn pmod_decimal_result_type(p1: u8, s1: i8, p2: u8, s2: i8) -> DataType {
+fn remainder_decimal_result_type(p1: u8, s1: i8, p2: u8, s2: i8) -> DataType {
     let scale = s1.max(s2);
     let whole_digits = (i32::from(p1) - i32::from(s1)).min(i32::from(p2) - i32::from(s2));
     let precision =
         (whole_digits + i32::from(scale)).clamp(1, i32::from(DECIMAL128_MAX_PRECISION));
     DataType::Decimal128(precision as u8, scale)
+}
+
+/// Shared by `mod` and `pmod`.
+fn remainder_signature() -> Signature {
+    Signature::one_of(
+        vec![
+            // A decimal pair must reach `return_type` with the precision and
+            // scale as written, since Spark defines `Remainder.resultDecimalType`
+            // and `Pmod.resultDecimalType` on the declared arguments.
+            TypeSignature::Coercible(vec![
+                Coercion::new_exact(TypeSignatureClass::Decimal),
+                Coercion::new_exact(TypeSignatureClass::Decimal),
+            ]),
+            TypeSignature::Numeric(2),
+        ],
+        Volatility::Immutable,
+    )
+}
+
+/// The return type of `mod` and `pmod` for the argument types after coercion.
+fn remainder_return_type(name: &str, arg_types: &[DataType]) -> Result<DataType> {
+    assert_eq_or_internal_err!(
+        arg_types.len(),
+        2,
+        "{name} expects exactly two arguments"
+    );
+
+    match (&arg_types[0], &arg_types[1]) {
+        (DataType::Decimal128(p1, s1), DataType::Decimal128(p2, s2)) => {
+            Ok(remainder_decimal_result_type(*p1, *s1, *p2, *s2))
+        }
+        // Need to handle nulls explicitly, see: https://github.com/apache/datafusion/issues/19458
+        // Spark returns DOUBLE for two NULLs
+        (DataType::Null, DataType::Null) => Ok(DataType::Float64),
+        (DataType::Null, other) | (other, DataType::Null) => Ok(other.clone()),
+        _ => Ok(arg_types[0].clone()),
+    }
+}
+
+/// Casts two decimals with different precision or scale to their common
+/// decimal. The signature passes decimal pairs through as declared, and the
+/// remainder kernels need a single type.
+fn common_operands(name: &str, args: &[ArrayRef]) -> Result<(ArrayRef, ArrayRef)> {
+    if args[0].data_type() == args[1].data_type() {
+        return Ok((Arc::clone(&args[0]), Arc::clone(&args[1])));
+    }
+    let Some(computation_type) =
+        decimal_coercion(args[0].data_type(), args[1].data_type())
+    else {
+        return exec_err!(
+            "{name} does not support ({}, {})",
+            args[0].data_type(),
+            args[1].data_type()
+        );
+    };
+    let widen = CastOptions {
+        safe: false,
+        ..Default::default()
+    };
+    Ok((
+        cast_with_options(&args[0], &computation_type, &widen)?,
+        cast_with_options(&args[1], &computation_type, &widen)?,
+    ))
+}
+
+/// Casts a remainder computed in the common decimal of the operands to the
+/// result type. Spark wraps decimal arithmetic in
+/// `CheckOverflow(nullOnOverflow = !ansiEnabled)`, so a value that does not fit
+/// is NULL in legacy mode and an error under ANSI.
+fn cast_to_result_type(
+    result: ArrayRef,
+    result_type: &DataType,
+    enable_ansi_mode: bool,
+) -> Result<ArrayRef> {
+    if result.data_type() == result_type {
+        return Ok(result);
+    }
+    let narrow = CastOptions {
+        safe: !enable_ansi_mode,
+        ..Default::default()
+    };
+    Ok(cast_with_options(&result, result_type, &narrow)?)
 }
 
 /// Spark-compatible `pmod` function
@@ -121,35 +221,14 @@ pub fn spark_pmod(
     assert_eq_or_internal_err!(args.len(), 2, "pmod expects exactly two arguments");
     let args = ColumnarValue::values_to_arrays(args)?;
 
-    // Need to handle nulls separately as they are pass through by the signature
+    // Need to handle nulls separately as they are passed through by the signature
     if args.iter().any(|arg| arg.data_type() == &DataType::Null) {
         return Ok(ColumnarValue::Scalar(ScalarValue::try_new_null(
             result_type,
         )?));
     }
 
-    let (left, right): (ArrayRef, ArrayRef) =
-        if args[0].data_type() == args[1].data_type() {
-            (Arc::clone(&args[0]), Arc::clone(&args[1]))
-        } else {
-            let Some(computation_type) =
-                decimal_coercion(args[0].data_type(), args[1].data_type())
-            else {
-                return exec_err!(
-                    "pmod does not support ({}, {})",
-                    args[0].data_type(),
-                    args[1].data_type()
-                );
-            };
-            let widen = CastOptions {
-                safe: false,
-                ..Default::default()
-            };
-            (
-                cast_with_options(&args[0], &computation_type, &widen)?,
-                cast_with_options(&args[1], &computation_type, &widen)?,
-            )
-        };
+    let (left, right) = common_operands("pmod", &args)?;
 
     let left = &left;
     let right = &right;
@@ -178,18 +257,8 @@ pub fn spark_pmod(
 
     // The remainder is bounded by the divisor, but the result type only carries
     // `min(p1 - s1, p2 - s2)` integer digits, so a remainder approaching a
-    // divisor wider than the dividend does not always fit. Spark wraps decimal
-    // arithmetic in `CheckOverflow(nullOnOverflow = !ansiEnabled)`, so an
-    // overflow here is NULL in legacy mode and an error under ANSI.
-    let result = if result.data_type() == result_type {
-        result
-    } else {
-        let narrow = CastOptions {
-            safe: !enable_ansi_mode,
-            ..Default::default()
-        };
-        cast_with_options(&result, result_type, &narrow)?
-    };
+    // divisor wider than the dividend does not always fit.
+    let result = cast_to_result_type(result, result_type, enable_ansi_mode)?;
     Ok(ColumnarValue::Array(result))
 }
 
@@ -212,7 +281,7 @@ impl Default for SparkMod {
 impl SparkMod {
     pub fn new() -> Self {
         Self {
-            signature: Signature::numeric(2, Volatility::Immutable),
+            signature: remainder_signature(),
         }
     }
 }
@@ -227,15 +296,7 @@ impl ScalarUDFImpl for SparkMod {
     }
 
     fn return_type(&self, arg_types: &[DataType]) -> Result<DataType> {
-        assert_eq_or_internal_err!(
-            arg_types.len(),
-            2,
-            "mod expects exactly two arguments"
-        );
-
-        // Return the same type as the first argument for simplicity
-        // Arrow's rem function handles type promotion internally
-        Ok(arg_types[0].clone())
+        remainder_return_type("mod", arg_types)
     }
 
     spark_nullability!(NULLABILITY, return_type);
@@ -260,19 +321,7 @@ impl Default for SparkPmod {
 impl SparkPmod {
     pub fn new() -> Self {
         Self {
-            signature: Signature::one_of(
-                vec![
-                    // A decimal pair must reach `return_type` with the
-                    // precision and scale as written, since Spark defines
-                    // `Pmod.resultDecimalType` on the declared arguments.
-                    TypeSignature::Coercible(vec![
-                        Coercion::new_exact(TypeSignatureClass::Decimal),
-                        Coercion::new_exact(TypeSignatureClass::Decimal),
-                    ]),
-                    TypeSignature::Numeric(2),
-                ],
-                Volatility::Immutable,
-            ),
+            signature: remainder_signature(),
         }
     }
 }
@@ -287,22 +336,7 @@ impl ScalarUDFImpl for SparkPmod {
     }
 
     fn return_type(&self, arg_types: &[DataType]) -> Result<DataType> {
-        assert_eq_or_internal_err!(
-            arg_types.len(),
-            2,
-            "pmod expects exactly two arguments"
-        );
-
-        match (&arg_types[0], &arg_types[1]) {
-            (DataType::Decimal128(p1, s1), DataType::Decimal128(p2, s2)) => {
-                Ok(pmod_decimal_result_type(*p1, *s1, *p2, *s2))
-            }
-            // Need to handle nulls explicitly, see: https://github.com/apache/datafusion/issues/19458
-            // We align with the behaviour of `mod`
-            (DataType::Null, DataType::Null) => Ok(DataType::Float64),
-            (DataType::Null, other) | (other, DataType::Null) => Ok(other.clone()),
-            _ => Ok(arg_types[0].clone()),
-        }
+        remainder_return_type("pmod", arg_types)
     }
 
     spark_nullability!(NULLABILITY, return_type);
@@ -1054,33 +1088,33 @@ mod test {
         }
     }
 
-    /// Spark's `Pmod.resultDecimalType`: scale = max(s1, s2),
-    /// precision = min(p1 - s1, p2 - s2) + scale.
+    /// Spark's `Remainder.resultDecimalType`, which `Pmod.resultDecimalType`
+    /// follows: scale = max(s1, s2), precision = min(p1 - s1, p2 - s2) + scale.
     #[test]
-    fn test_pmod_decimal_result_type() {
+    fn test_remainder_decimal_result_type() {
         // Equal scales: the narrower argument decides the precision.
         assert_eq!(
-            pmod_decimal_result_type(3, 1, 2, 1),
+            remainder_decimal_result_type(3, 1, 2, 1),
             DataType::Decimal128(2, 1)
         );
         // The divisor is wider, so the dividend bounds the result.
         assert_eq!(
-            pmod_decimal_result_type(5, 2, 4, 1),
+            remainder_decimal_result_type(5, 2, 4, 1),
             DataType::Decimal128(5, 2)
         );
         // Differing scales: the wider scale wins.
         assert_eq!(
-            pmod_decimal_result_type(6, 3, 4, 1),
+            remainder_decimal_result_type(6, 3, 4, 1),
             DataType::Decimal128(6, 3)
         );
         // Integral decimals keep a zero scale.
         assert_eq!(
-            pmod_decimal_result_type(10, 0, 5, 0),
+            remainder_decimal_result_type(10, 0, 5, 0),
             DataType::Decimal128(5, 0)
         );
         // The result never exceeds the maximum precision arrow can represent.
         assert_eq!(
-            pmod_decimal_result_type(38, 0, 38, 38),
+            remainder_decimal_result_type(38, 0, 38, 38),
             DataType::Decimal128(38, 38)
         );
     }

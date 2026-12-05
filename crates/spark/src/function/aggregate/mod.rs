@@ -2,13 +2,14 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
-//! Spark aggregate functions, such as `avg`, `try_sum`, `collect_list` and `collect_set`.
+//! Spark aggregate functions, such as `avg`, `try_sum`, `product`, `collect_list` and `collect_set`.
 
 use datafusion_expr::AggregateUDF;
 use std::sync::Arc;
 
 pub mod avg;
 pub mod collect;
+pub mod product;
 pub mod try_sum;
 
 pub mod expr_fn {
@@ -18,6 +19,11 @@ pub mod expr_fn {
     export_functions!((
         try_sum,
         "Returns the sum of values for a column, or NULL if overflow occurs",
+        arg1
+    ));
+    export_functions!((
+        product,
+        "Returns the product of the non-NULL values in a column as a DOUBLE",
         arg1
     ));
     export_functions!((
@@ -39,6 +45,9 @@ pub fn avg() -> Arc<AggregateUDF> {
 pub fn try_sum() -> Arc<AggregateUDF> {
     Arc::new(AggregateUDF::new_from_impl(try_sum::SparkTrySum::new()))
 }
+pub fn product() -> Arc<AggregateUDF> {
+    Arc::new(AggregateUDF::new_from_impl(product::SparkProduct::new()))
+}
 pub fn collect_list() -> Arc<AggregateUDF> {
     Arc::new(AggregateUDF::new_from_impl(collect::SparkCollectList::new()))
 }
@@ -47,5 +56,5 @@ pub fn collect_set() -> Arc<AggregateUDF> {
 }
 
 pub fn functions() -> Vec<Arc<AggregateUDF>> {
-    vec![avg(), try_sum(), collect_list(), collect_set()]
+    vec![avg(), try_sum(), product(), collect_list(), collect_set()]
 }
