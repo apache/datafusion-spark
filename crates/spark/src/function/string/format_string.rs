@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use crate::function::decimal_utils::java_big_decimal_text;
 use crate::function::float_utils::java_float_text;
 use datafusion_macros::user_doc;
 use std::fmt::Write;
@@ -1182,7 +1183,10 @@ impl ConversionSpecifier {
                     (
                         ConversionType::StringLower | ConversionType::StringUpper,
                         Some(value),
-                    ) => self.format_string(string, &value.to_string()),
+                    ) => self.format_string(
+                        string,
+                        &java_big_decimal_text(&value.to_string(), *scale),
+                    ),
                     (t, None) if t.supports_decimal() => {
                         self.format_string(string, "null")
                     }
@@ -1208,7 +1212,10 @@ impl ConversionSpecifier {
                     (
                         ConversionType::StringLower | ConversionType::StringUpper,
                         Some(value),
-                    ) => self.format_string(string, &value.to_string()),
+                    ) => self.format_string(
+                        string,
+                        &java_big_decimal_text(&value.to_string(), *scale),
+                    ),
                     (t, None) if t.supports_decimal() => {
                         self.format_string(string, "null")
                     }
@@ -1740,7 +1747,13 @@ impl ConversionSpecifier {
         if value.is_finite() {
             let mut use_scientific = false;
             let mut abs = value.abs();
-            let mut exponent = abs.log10().floor() as i32;
+            // log10(0) is -inf and the cast below would saturate to i32::MIN;
+            // Java's Formatter prints zero with exponent 0 instead.
+            let mut exponent = if abs == 0.0 {
+                0
+            } else {
+                abs.log10().floor() as i32
+            };
             let mut precision = match self.precision {
                 NumericParam::Literal(p) => p,
                 _ => 6,
@@ -1765,7 +1778,11 @@ impl ConversionSpecifier {
                         10.0_f64.powf((precision - 1 - exponent) as f64);
                     let rounded_fixed = (abs * rounding_factor).round();
                     abs = rounded_fixed / rounding_factor;
-                    exponent = abs.log10().floor() as i32;
+                    exponent = if abs == 0.0 {
+                        0
+                    } else {
+                        abs.log10().floor() as i32
+                    };
                     if exponent < -4 || exponent >= precision {
                         use_scientific = true;
                         precision -= 1;
@@ -1787,6 +1804,11 @@ impl ConversionSpecifier {
                 let mantissa = abs / 10.0_f64.powf(exponent as f64);
                 let exp_char = if upper { 'E' } else { 'e' };
                 number = format!("{mantissa:.prec$}", prec = precision as usize);
+                // The `#` flag forces a decimal point after the mantissa, i.e.
+                // before the exponent: `5.e+00`, not `5e+00.`.
+                if self.alt_form && !number.contains('.') {
+                    number.push('.');
+                }
                 number = format!("{number}{exp_char}{exponent:+03}");
             } else {
                 number = format!("{abs:.prec$}", prec = precision as usize);

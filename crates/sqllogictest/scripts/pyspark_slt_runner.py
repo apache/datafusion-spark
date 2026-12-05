@@ -74,6 +74,14 @@ SPARK_DEFAULTS = {
     "spark.sql.timeType.enabled": "true",
 }
 
+# Spark functions that only the DataFrame API can call, by the expression class
+# that implements them. The runner registers each as a temporary function built
+# the way Spark 4's `registerInternalExpression` builds it, so SQL resolves it to
+# the same expression. Spark 3.5 has no registry of internal functions.
+INTERNAL_FUNCTIONS = {
+    "product": "org.apache.spark.sql.catalyst.expressions.aggregate.Product",
+}
+
 # DataFusion settings that have a Spark equivalent.
 SETTINGS = {
     "datafusion.execution.enable_ansi_mode": "spark.sql.ansi.enabled",
@@ -1347,10 +1355,27 @@ class SparkRunner:
             builder = builder.config(key, value)
         self.spark = builder.getOrCreate()
         self.spark.sparkContext.setLogLevel("FATAL")
+        self._register_internal_functions()
         self.version = self.spark.version
         self.time_zone = SPARK_DEFAULTS["spark.sql.session.timeZone"]
         # Set when a query runs the JVM out of memory, which leaves it unusable.
         self.broken = False
+
+    def _register_internal_functions(self) -> None:
+        """Let SQL call the INTERNAL_FUNCTIONS, which survive `reset` as it only drops views."""
+        jvm = self.spark._jvm
+
+        def module(name: str):
+            return getattr(getattr(jvm, f"{name}$"), "MODULE$")
+
+        registry_base = module("org.apache.spark.sql.catalyst.analysis.FunctionRegistryBase")
+        class_tags = module("scala.reflect.ClassTag")
+        none = module("scala.None")
+        session = self.spark._jsparkSession.sessionState().functionRegistry()
+        for name, class_name in INTERNAL_FUNCTIONS.items():
+            tag = class_tags.apply(jvm.java.lang.Class.forName(class_name))
+            builder = registry_base.build(name, none, tag)._2()
+            session.createOrReplaceTempFunction(name, builder, "built-in")
 
     def restart(self) -> None:
         """Replace the session with a new JVM, for example after an OutOfMemoryError."""

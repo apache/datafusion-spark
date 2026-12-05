@@ -19,7 +19,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 
 - [Math Functions](scalar/math.md) (28)
 - [Conditional Functions](scalar/conditional.md) (2)
-- [String Functions](scalar/string.md) (18)
+- [String Functions](scalar/string.md) (19)
 - [Binary String Functions](scalar/binary_string.md) (5)
 - [Time and Date Functions](scalar/time_and_date.md) (29)
 - [Array Functions](scalar/array.md) (10)
@@ -31,7 +31,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 
 ## Aggregate Functions
 
-- [General Functions](aggregate/general.md) (4)
+- [General Functions](aggregate/general.md) (5)
 
 ## All Functions
 
@@ -121,6 +121,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [pow](scalar/math.md#pow)
 - [power](scalar/math.md#power)
 - [printf](scalar/string.md#printf)
+- [product](aggregate/general.md#product)
 - [quote](scalar/string.md#quote)
 - [rint](scalar/math.md#rint)
 - [round](scalar/math.md#round)
@@ -146,6 +147,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [to_binary](scalar/binary_string.md#to_binary)
 - [to_json](scalar/json.md#to_json)
 - [to_utc_timestamp](scalar/time_and_date.md#to_utc_timestamp)
+- [translate](scalar/string.md#translate)
 - [trunc](scalar/time_and_date.md#trunc)
 - [try_sum](aggregate/general.md#try_sum)
 - [try_to_binary](scalar/binary_string.md#try_to_binary)

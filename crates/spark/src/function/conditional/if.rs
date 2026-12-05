@@ -3,12 +3,15 @@
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
 use arrow::datatypes::DataType;
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::{Result, internal_err, plan_err};
 use datafusion_expr::{
-    ColumnarValue, Documentation, Expr, ScalarFunctionArgs, ScalarUDFImpl, Signature,
-    Volatility, binary::try_type_union_resolution, simplify::ExprSimplifyResult, when,
+    ColumnarValue, Documentation, Expr, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl,
+    Signature, Volatility, simplify::ExprSimplifyResult, when,
 };
 use datafusion_macros::user_doc;
+
+use crate::function::type_coercion::{DiffTypesList, merge_arg_types};
 
 /// Spark-compatible `if` expression.
 ///
@@ -19,6 +22,10 @@ use datafusion_macros::user_doc;
         It is rewritten to `CASE WHEN cond THEN expr1 ELSE expr2 END`, so an error such as division by zero \
         in the branch that isn't taken is not raised. \
         `expr1` and `expr2` are coerced to a common type (`if(true, 10, 20.5)` returns a DOUBLE). \
+        When one of them is a string, it is cast to the type of the other with \
+        `datafusion.execution.enable_ansi_mode` on (`if(true, 1, '2')` returns a BIGINT), \
+        and the other is cast to a string with it off. With it off, mixing a BOOLEAN or BINARY \
+        with a string is an error, as is any other pair with no common type. \
         It is an error if `cond` is not a boolean or NULL. DataFusion has no built-in `if`.",
     syntax_example = "if(cond, expr1, expr2)",
     sql_example = r#"```sql
@@ -45,6 +52,9 @@ no
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkIf {
     signature: Signature,
+    /// Whether to coerce the branches as Spark's `AnsiTypeCoercion` does, rather than
+    /// `TypeCoercion`.
+    ansi_mode: bool,
 }
 
 impl Default for SparkIf {
@@ -55,8 +65,15 @@ impl Default for SparkIf {
 
 impl SparkIf {
     pub fn new() -> Self {
+        Self::new_with_ansi_mode(false)
+    }
+
+    /// Creates an `if` that coerces its branches as Spark does with
+    /// `datafusion.execution.enable_ansi_mode` set to `ansi_mode`.
+    fn new_with_ansi_mode(ansi_mode: bool) -> Self {
         Self {
             signature: Signature::user_defined(Volatility::Immutable),
+            ansi_mode,
         }
     }
 }
@@ -85,10 +102,22 @@ impl ScalarUDFImpl for SparkIf {
             );
         }
 
-        let target_types = try_type_union_resolution(&arg_types[1..])?;
-        let mut result = vec![DataType::Boolean];
-        result.extend(target_types);
-        Ok(result)
+        // Spark's `IfTypeCoercion` casts both branches to their `findWiderTypeForTwo`.
+        let mut target_types = merge_arg_types(
+            self.name(),
+            arg_types,
+            1..3,
+            self.ansi_mode,
+            DiffTypesList::Bracketed,
+        )?;
+        target_types[0] = DataType::Boolean;
+        Ok(target_types)
+    }
+
+    fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
+        let ansi_mode = config.execution.enable_ansi_mode;
+        (ansi_mode != self.ansi_mode)
+            .then(|| ScalarUDF::from(Self::new_with_ansi_mode(ansi_mode)))
     }
 
     fn return_type(&self, arg_types: &[DataType]) -> Result<DataType> {

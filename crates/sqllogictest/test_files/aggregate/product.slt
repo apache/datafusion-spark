@@ -1,0 +1,234 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# Spark registers `product` as an internal function, reachable only through the DataFrame API.
+# The PySpark runner exposes it to SQL so that these records run on Spark too.
+
+query R
+SELECT product(x) FROM VALUES (CAST(2 AS INT)), (CAST(3 AS INT)), (CAST(NULL AS INT)), (CAST(-1 AS INT)) AS tab(x);
+----
+-6
+
+query R
+SELECT product(x) FROM VALUES (CAST(NULL AS INT)), (CAST(NULL AS INT)) AS tab(x);
+----
+NULL
+
+query R
+SELECT product(x) FROM VALUES (CAST(1 AS INT)) AS tab(x) WHERE x > 5;
+----
+NULL
+
+query R
+SELECT product(CAST(3 AS INT));
+----
+3
+
+# Every numeric type is cast to DOUBLE
+
+query R
+SELECT product(x) FROM VALUES (CAST(-2 AS TINYINT)), (CAST(3 AS TINYINT)) AS tab(x);
+----
+-6
+
+query R
+SELECT product(x) FROM VALUES (CAST(-2 AS SMALLINT)), (CAST(3 AS SMALLINT)) AS tab(x);
+----
+-6
+
+query R
+SELECT product(x) FROM VALUES (CAST(1.5 AS FLOAT)), (CAST(4 AS FLOAT)) AS tab(x);
+----
+6
+
+query R
+SELECT product(x) FROM VALUES (CAST('1.50' AS DECIMAL(10, 2))), (CAST('-2.00' AS DECIMAL(10, 2))), (CAST(NULL AS DECIMAL(10, 2))) AS tab(x);
+----
+-3
+
+# Integer products past the BIGINT range are exact DOUBLEs, not wrapped longs
+
+query R
+SELECT product(x) FROM VALUES (CAST(4611686018427387904 AS BIGINT)), (CAST(4 AS BIGINT)) AS tab(x);
+----
+18446744073709552000
+
+query R
+SELECT product(x) FROM VALUES (CAST(-4611686018427387904 AS BIGINT)), (CAST(4 AS BIGINT)) AS tab(x);
+----
+-18446744073709552000
+
+query R
+SELECT product(x) FROM VALUES (CAST(9223372036854775807 AS BIGINT)), (CAST(9223372036854775807 AS BIGINT)) AS tab(x);
+----
+85070591730234620000000000000000000000
+
+# Overflow and underflow follow IEEE 754 with the sign of the product, in both ANSI modes
+
+query R
+SELECT product(x) FROM VALUES (CAST(1e308 AS DOUBLE)), (CAST(10 AS DOUBLE)) AS tab(x);
+----
+Infinity
+
+query R
+SELECT product(x) FROM VALUES (CAST(1e308 AS DOUBLE)), (CAST(-10 AS DOUBLE)) AS tab(x);
+----
+-Infinity
+
+query R
+SELECT product(x) FROM VALUES (CAST(-1e308 AS DOUBLE)), (CAST(-10 AS DOUBLE)) AS tab(x);
+----
+Infinity
+
+query R
+SELECT product(x) FROM VALUES (CAST(1e-300 AS DOUBLE)), (CAST(1e-300 AS DOUBLE)) AS tab(x);
+----
+0
+
+query R
+SELECT product(x) FROM VALUES (CAST('Infinity' AS DOUBLE)), (CAST(-1 AS DOUBLE)) AS tab(x);
+----
+-Infinity
+
+query R
+SELECT product(x) FROM VALUES (CAST('Infinity' AS DOUBLE)), (CAST(0 AS DOUBLE)) AS tab(x);
+----
+NaN
+
+query R
+SELECT product(x) FROM VALUES (CAST('NaN' AS DOUBLE)), (CAST(2 AS DOUBLE)) AS tab(x);
+----
+NaN
+
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query R
+SELECT product(x) FROM VALUES (CAST(1e308 AS DOUBLE)), (CAST(-10 AS DOUBLE)) AS tab(x);
+----
+-Infinity
+
+query R
+SELECT product(x) FROM VALUES (CAST(4611686018427387904 AS BIGINT)), (CAST(4 AS BIGINT)) AS tab(x);
+----
+18446744073709552000
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+
+# Strings are implicitly cast to DOUBLE
+
+query R
+SELECT product(x) FROM VALUES (CAST('2' AS STRING)), (CAST('3' AS STRING)) AS tab(x);
+----
+6
+
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query error
+SELECT product(x) FROM VALUES (CAST('2' AS STRING)), (CAST('abc' AS STRING)) AS tab(x);
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+
+# xfail spark: Spark's legacy cast turns 'abc' into NULL and returns 2.0, but the implicit cast is DataFusion's strict one (https://github.com/apache/datafusion-spark/issues/88)
+query error Cannot cast string 'abc' to value of Float64 type
+SELECT product(x) FROM VALUES (CAST('2' AS STRING)), (CAST('abc' AS STRING)) AS tab(x);
+
+query error
+SELECT product(x) FROM VALUES (true), (false) AS tab(x);
+
+# Groups
+
+query TR
+SELECT k, product(v) FROM VALUES ('a', CAST(2 AS INT)), ('a', CAST(3 AS INT)), ('b', CAST(NULL AS INT)), ('c', CAST(-4 AS INT)) AS tab(k, v) GROUP BY k ORDER BY k;
+----
+a 6
+b NULL
+c -4
+
+query R
+SELECT product(DISTINCT x) FROM VALUES (CAST(2 AS INT)), (CAST(2 AS INT)), (CAST(3 AS INT)) AS tab(x);
+----
+6
+
+query R
+SELECT product(x) FILTER (WHERE x > 10) FROM VALUES (CAST(2 AS INT)), (CAST(3 AS INT)) AS tab(x);
+----
+NULL
+
+query R
+SELECT product(x) FROM VALUES (CAST('-0.0' AS DOUBLE)), (CAST(2 AS DOUBLE)) AS tab(x);
+----
+-0
+
+# Several partitions and small batches run the groups accumulator's merge_batch
+
+statement ok
+set datafusion.execution.target_partitions = 4;
+
+statement ok
+set datafusion.execution.batch_size = 2;
+
+query R
+SELECT product(CAST(x AS DOUBLE)) FROM range(1, 11) AS tab(x);
+----
+3628800
+
+query IR
+SELECT x % 3, product(CAST(x AS DOUBLE)) FROM range(1, 11) AS tab(x) GROUP BY x % 3 ORDER BY x % 3;
+----
+0 162
+1 280
+2 80
+
+statement ok
+reset datafusion.execution.batch_size;
+
+statement ok
+reset datafusion.execution.target_partitions;
+
+# Windows
+
+query IR
+SELECT x, product(x) OVER (ORDER BY x) FROM VALUES (CAST(2 AS INT)), (CAST(3 AS INT)), (CAST(4 AS INT)) AS tab(x) ORDER BY x;
+----
+2 2
+3 6
+4 24
+
+query IR
+SELECT x, product(x) OVER (ORDER BY x ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM VALUES (CAST(2 AS INT)), (CAST(3 AS INT)), (CAST(4 AS INT)), (CAST(0 AS INT)), (CAST(5 AS INT)) AS tab(x) ORDER BY x;
+----
+0 0
+2 0
+3 6
+4 12
+5 20
+
+query IR
+SELECT x, product(x) OVER (ORDER BY x NULLS FIRST ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM VALUES (CAST(1 AS INT)), (CAST(2 AS INT)), (CAST(NULL AS INT)), (CAST(4 AS INT)) AS tab(x) ORDER BY x NULLS FIRST;
+----
+NULL 1
+1 2
+2 8
+4 8
+
+query IR
+SELECT x, product(x) OVER (ORDER BY x ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) FROM VALUES (CAST(2 AS INT)), (CAST(3 AS INT)), (CAST(4 AS INT)) AS tab(x) ORDER BY x;
+----
+2 NULL
+3 2
+4 6
+
+# A sliding frame recomputes its product, so leaving an overflow behind recovers the finite value
+
+query IR
+SELECT i, product(x) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM VALUES (CAST(1 AS INT), CAST(1e300 AS DOUBLE)), (CAST(2 AS INT), CAST(1e300 AS DOUBLE)), (CAST(3 AS INT), CAST(3 AS DOUBLE)), (CAST(4 AS INT), CAST(2 AS DOUBLE)) AS tab(i, x) ORDER BY i;
+----
+1 1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+2 Infinity
+3 3000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+4 6

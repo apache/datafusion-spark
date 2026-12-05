@@ -2,58 +2,79 @@
 # SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 # SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
-# `add_months` has no `invoke_with_args` yet, so the records that call it are marked
-# `skipif evaluate` until https://github.com/apache/datafusion-spark/issues/312 is fixed.
-
-skipif evaluate
 query D
 SELECT add_months(CAST('2016-07-30' AS date), CAST(1 AS int));
 ----
 2016-08-30
 
-skipif evaluate
 query D
 SELECT add_months(CAST('2016-07-30' AS date), CAST(0 AS int));
 ----
 2016-07-30
 
-skipif evaluate
 query D
 SELECT add_months(CAST('2016-07-30' AS date), CAST(10000 AS int));
 ----
 2849-11-30
 
 # Test integer overflow
-skipif evaluate
 query error
 SELECT add_months(CAST('2016-07-30' AS date), CAST(2147483647 AS int));
 ----
 DataFusion error: Arrow error: Compute error: Date arithmetic overflow: 17012 + 2147483647 months
 
 
-skipif evaluate
 query D
 SELECT add_months(CAST('2016-07-30' AS date), -CAST(5 AS int));
 ----
 2016-02-29
 
 # Test with NULL values
-skipif evaluate
 query D
 SELECT add_months(CAST(NULL AS date), CAST(1 AS int));
 ----
 NULL
 
-skipif evaluate
 query D
 SELECT add_months(CAST('2016-07-30' AS date), CAST(NULL AS int));
 ----
 NULL
 
-skipif evaluate
 query D
 SELECT add_months(CAST(NULL AS date), CAST(NULL AS int));
 ----
+NULL
+
+# Column arguments, with the day clamped to the end of a shorter month
+query D
+SELECT add_months(d, m) FROM VALUES
+  (CAST('2016-07-30' AS date), CAST(1 AS int)),
+  (CAST('2016-08-31' AS date), CAST(1 AS int)),
+  (CAST('2024-01-31' AS date), CAST(1 AS int)),
+  (CAST(NULL AS date), CAST(1 AS int)),
+  (CAST('2016-07-30' AS date), CAST(NULL AS int))
+  AS t(d, m);
+----
+2016-08-30
+2016-09-30
+2024-02-29
+NULL
+NULL
+
+# Scalar date with a column of months
+query D
+SELECT add_months(CAST('2024-01-31' AS date), m) FROM VALUES (CAST(1 AS int)), (-CAST(1 AS int)), (CAST(13 AS int)) AS t(m);
+----
+2024-02-29
+2023-12-31
+2025-02-28
+
+# Column of dates with a scalar month count
+query D
+SELECT add_months(d, CAST(1 AS int)) FROM VALUES (CAST('2016-01-31' AS date)), (CAST('2016-02-29' AS date)), (CAST(NULL AS date)) AS t(d);
+----
+2016-02-29
+2016-03-29
 NULL
 
 # Spark implicitly casts a string to DATE and returns 2024-02-29 (https://github.com/apache/datafusion-spark/issues/41)
