@@ -8,22 +8,128 @@
 # For more information, please see:
 #   https://github.com/apache/datafusion/issues/15914
 
+# Interval values render as "<years> years <months> mons" (arrow-cast display of
+# Interval(YearMonth)): years is floor(months / 12), months is the remainder.
+# Expected values below come from apache/datafusion-spark#238; the four stub
+# queries were taken from PySpark 3.5.5 runs and the rest were computed from
+# the spec (years * 12 first, then add months, 32-bit arithmetic).
+
 ## Original Query: SELECT make_ym_interval(-1, 1);
 ## PySpark 3.5.5 Result: {'make_ym_interval(-1, 1)': -11, 'typeof(make_ym_interval(-1, 1))': 'interval year to month', 'typeof(-1)': 'int', 'typeof(1)': 'int'}
-#query
-#SELECT make_ym_interval(-1::int, 1::int);
+query ?
+SELECT make_ym_interval(-1, 1);
+----
+-1 years 1 mons
 
 ## Original Query: SELECT make_ym_interval(1, 0);
 ## PySpark 3.5.5 Result: {'make_ym_interval(1, 0)': 12, 'typeof(make_ym_interval(1, 0))': 'interval year to month', 'typeof(1)': 'int', 'typeof(0)': 'int'}
-#query
-#SELECT make_ym_interval(1::int, 0::int);
+query ?
+SELECT make_ym_interval(1, 0);
+----
+1 years 0 mons
 
 ## Original Query: SELECT make_ym_interval(1, 2);
 ## PySpark 3.5.5 Result: {'make_ym_interval(1, 2)': 14, 'typeof(make_ym_interval(1, 2))': 'interval year to month', 'typeof(1)': 'int', 'typeof(2)': 'int'}
-#query
-#SELECT make_ym_interval(1::int, 2::int);
+query ?
+SELECT make_ym_interval(1, 2);
+----
+1 years 2 mons
 
 ## Original Query: SELECT make_ym_interval(2);
 ## PySpark 3.5.5 Result: {'make_ym_interval(2, 0)': 24, 'typeof(make_ym_interval(2, 0))': 'interval year to month', 'typeof(2)': 'int'}
-#query
-#SELECT make_ym_interval(2::int);
+query ?
+SELECT make_ym_interval(2);
+----
+2 years 0 mons
+
+# zero arguments - returns a zero interval
+query ?
+SELECT make_ym_interval();
+----
+0 years 0 mons
+
+# NULL arguments return NULL
+query ?
+SELECT make_ym_interval(NULL, 1);
+----
+NULL
+
+query ?
+SELECT make_ym_interval(1, NULL);
+----
+NULL
+
+query ?
+SELECT make_ym_interval(NULL);
+----
+NULL
+
+# negative values: -2 years - 3 months is -27 months
+query ?
+SELECT make_ym_interval(-2, -3);
+----
+-3 years 9 mons
+
+query ?
+SELECT make_ym_interval(0, -5);
+----
+-1 years 7 mons
+
+# boundary: largest and smallest representable values
+# 178956970 * 12 + 7 is i32::MAX, -178956970 * 12 - 8 is i32::MIN
+query ?
+SELECT make_ym_interval(178956970, 7);
+----
+178956970 years 7 mons
+
+query ?
+SELECT make_ym_interval(-178956970, -8);
+----
+-178956971 years 4 mons
+
+# overflow raises an error, unlike make_interval and make_dt_interval which return NULL
+statement error \[INTERVAL_ARITHMETIC_OVERFLOW\.WITHOUT_SUGGESTION\] Integer overflow while operating with intervals. Try devising appropriate values for the interval parameters. SQLSTATE: 22015
+SELECT make_ym_interval(178956971, 0);
+
+statement error \[INTERVAL_ARITHMETIC_OVERFLOW\.WITHOUT_SUGGESTION\] Integer overflow while operating with intervals. Try devising appropriate values for the interval parameters. SQLSTATE: 22015
+SELECT make_ym_interval(178956970, 8);
+
+statement error \[INTERVAL_ARITHMETIC_OVERFLOW\.WITHOUT_SUGGESTION\] Integer overflow while operating with intervals. Try devising appropriate values for the interval parameters. SQLSTATE: 22015
+SELECT make_ym_interval(-178956971, 0);
+
+statement error \[INTERVAL_ARITHMETIC_OVERFLOW\.WITHOUT_SUGGESTION\] Integer overflow while operating with intervals. Try devising appropriate values for the interval parameters. SQLSTATE: 22015
+SELECT make_ym_interval(-178956970, -9);
+
+# the years are multiplied first, so an intermediate overflow errors even
+# when the months would cancel it out
+# Note: Spark 3.5 returns 2147483640 months here; this errors from Spark 4.0 on.
+statement error \[INTERVAL_ARITHMETIC_OVERFLOW\.WITHOUT_SUGGESTION\] Integer overflow while operating with intervals. Try devising appropriate values for the interval parameters. SQLSTATE: 22015
+SELECT make_ym_interval(178956971, -12);
+
+# DOUBLE, DECIMAL and STRING arguments do not implicitly cast to INT yet
+# (unlike Spark); they fail to plan until SparkInputTypes::optional lands (#421)
+query error
+SELECT make_ym_interval(1.5, 2);
+
+# Array input: a mix of values and NULL rows
+statement ok
+CREATE TABLE ym_rows(id INT, y INT, m INT) AS VALUES
+    (1, -1, 1),
+    (2, 1, 0),
+    (3, 1, 2),
+    (4, 2, NULL),
+    (5, NULL, 3),
+    (6, 0, 0);
+
+query III?
+SELECT id, y, m, make_ym_interval(y, m) FROM ym_rows ORDER BY id;
+----
+1 -1 1 -1 years 1 mons
+2 1 0 1 years 0 mons
+3 1 2 1 years 2 mons
+4 2 NULL NULL
+5 NULL 3 NULL
+6 0 0 0 years 0 mons
+
+statement ok
+DROP TABLE ym_rows;
