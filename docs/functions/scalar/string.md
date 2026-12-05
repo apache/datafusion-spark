@@ -29,8 +29,10 @@ Part of the [datafusion-spark function reference](../README.md).
 - [len](#len)
 - [length](#length)
 - [like](#like)
+- [locate](#locate)
 - [luhn_check](#luhn_check)
 - [make_valid_utf8](#make_valid_utf8)
+- [position](#position)
 - [printf](#printf)
 - [quote](#quote)
 - [soundex](#soundex)
@@ -362,8 +364,49 @@ false
 NULL
 ```
 
-## `luhn_check`
+## `locate`
 
+Returns the 1-based position of the first occurrence of `substr` in `str`, counting characters (UTF-8 code points), or 0 if there is no match. The search starts at character position `pos`, which defaults to 1. NULL handling is unusual: a NULL `pos` returns 0, even when the other arguments are NULL, while a NULL `substr` or `str` returns NULL, and a `pos` below 1 returns 0. An empty `substr` returns 1 for any `pos` of 1 or more, even past the end of `str`. Unlike DataFusion's `strpos`, the arguments are (`substr`, `str`), the result is always INT, and `position` is an alias. Only the `UTF8_BINARY` collation is supported.
+
+```sql
+locate(substr, str[, pos])
+```
+
+### Arguments
+
+- **substr**: String expression to search for. NULL returns NULL, unless `pos` is NULL, which returns 0.
+- **str**: String expression to search in. NULL returns NULL, unless `pos` is NULL, which returns 0.
+- **pos**: Optional integer start position, 1-based, counted in characters. NULL returns 0. A value below 1 returns 0.
+
+### Example
+
+```sql
+> SELECT locate('bar', 'foobarbar');
+4
+> SELECT locate('bar', 'foobarbar', 5);
+7
+> SELECT position('cd', 'abcdef');
+3
+> SELECT position('xy', 'abcdef');
+0
+> SELECT locate('aa', 'aaads', NULL);
+0
+> SELECT locate(NULL, 'aaads');
+NULL
+```
+
+### Alternative Syntax
+
+```sql
+position(substr, str[, pos])
+```
+
+### Aliases
+
+- position
+
+## `luhn_check`
+```sql
 Returns true if the string is a number that passes the Luhn checksum, as used for credit card numbers. DataFusion has no built-in `luhn_check`. The string must contain only the digits 0-9: spaces, letters or any other character make the result false, and so does an empty string. Numeric input is cast to a string first. Returns NULL if the input is NULL.
 
 ```sql
@@ -407,6 +450,10 @@ Spark
 > SELECT make_valid_utf8(X'61C262');
 a�b
 ```
+
+## `position`
+
+_Alias of [locate](#locate)._
 
 ## `printf`
 

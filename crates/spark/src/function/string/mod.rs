@@ -19,6 +19,7 @@ pub mod ilike;
 pub mod is_valid_utf8;
 pub mod length;
 pub mod like;
+pub mod locate;
 pub mod luhn_check;
 pub mod make_valid_utf8;
 pub mod quote;
@@ -44,6 +45,7 @@ make_udf_function!(elt::SparkElt, elt);
 make_udf_function!(encode::SparkEncode, encode);
 make_udf_function!(find_in_set::SparkFindInSet, find_in_set);
 make_udf_function!(like::SparkLike, like);
+make_udf_function!(locate::SparkLocate, locate);
 make_udf_function!(luhn_check::SparkLuhnCheck, luhn_check);
 make_udf_function!(format_string::FormatStringFunc, format_string);
 make_udf_function!(space::SparkSpace, space);
@@ -121,6 +123,11 @@ pub mod expr_fn {
         str pattern
     ));
     export_functions!((
+        locate,
+        "Returns the 1-based position of the first occurrence of substr in str, or 0 if there is no match.",
+        substr str pos
+        ));
+    export_functions!((
         luhn_check,
         "Returns whether the input string of digits is valid according to the Luhn algorithm.",
         arg1
@@ -188,6 +195,7 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
         ilike(),
         length(),
         like(),
+        locate(),
         luhn_check(),
         format_string(),
         space(),

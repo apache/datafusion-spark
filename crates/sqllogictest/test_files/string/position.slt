@@ -8,12 +8,59 @@
 # For more information, please see:
 #   https://github.com/apache/datafusion/issues/15914
 
+# `position` is an alias of `locate` with the same argument order (see locate.slt
+# for the full coverage). These queries prove the alias resolves to the same
+# function, including the SQL-standard `POSITION(... IN ...)` syntax, which the
+# planner maps to DataFusion's `strpos`.
+
 ## Original Query: SELECT position('bar', 'foobarbar');
 ## PySpark 3.5.5 Result: {'position(bar, foobarbar, 1)': 4, 'typeof(position(bar, foobarbar, 1))': 'int', 'typeof(bar)': 'string', 'typeof(foobarbar)': 'string'}
-#query
-#SELECT position('bar'::string, 'foobarbar'::string);
+query I
+SELECT position(CAST('bar' AS string), CAST('foobarbar' AS string));
+----
+4
 
 ## Original Query: SELECT position('bar', 'foobarbar', 5);
-## PySpark 3.5.5 Result: {'position(bar, foobarbar, 5)': 7, 'typeof(position(bar, foobarbar, 5))': 'int', 'typeof(bar)': 'string', 'typeof(foobarbar)': 'string', 'typeof(5)': 'int'}
-#query
-#SELECT position('bar'::string, 'foobarbar'::string, 5::int);
+## PySpark 3.5.5 Result: {'position(bar, foobarbar, 5)': 7, 'typeof(position(bar, foobarbar, 5))': 'int', 'typeof(foobarbar)': 'string', 'typeof(5)': 'int'}
+query I
+SELECT position(CAST('bar' AS string), CAST('foobarbar' AS string), CAST(5 AS int));
+----
+7
+
+query I
+SELECT position(CAST('cd' AS string), CAST('abcdef' AS string));
+----
+3
+
+query I
+SELECT position(CAST('xy' AS string), CAST('abcdef' AS string));
+----
+0
+
+# SQL-standard syntax
+query I
+SELECT POSITION('bar' IN 'foobarbar');
+----
+4
+
+query III
+SELECT position('bar' in 'foobarbar'), position(null, 'foobarbar'), position('aaads', null);
+----
+4 NULL NULL
+
+# The alias shares `locate`'s NULL-`pos` rule
+query I
+SELECT position(CAST(NULL AS string), CAST('abc' AS string), CAST(NULL AS int));
+----
+0
+
+# ... and its empty-substring and Unicode rules
+query I
+SELECT position(CAST('' AS string), CAST('abc' AS string));
+----
+1
+
+query I
+SELECT position(CAST('头' AS string), CAST('数据砖头' AS string));
+----
+4
