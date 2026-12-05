@@ -26,6 +26,7 @@ pub mod soundex;
 pub mod space;
 pub mod substring;
 pub mod to_binary;
+pub mod translate;
 
 use datafusion_expr::ScalarUDF;
 use datafusion_functions::make_udf_function;
@@ -54,6 +55,7 @@ make_udf_function!(is_valid_utf8::SparkIsValidUtf8, is_valid_utf8);
 make_udf_function!(quote::SparkQuote, quote);
 make_udf_function!(to_binary::SparkToBinary, to_binary);
 make_udf_function!(to_binary::SparkTryToBinary, try_to_binary);
+make_udf_function!(translate::SparkTranslate, translate);
 
 pub mod expr_fn {
     use datafusion_functions::export_functions;
@@ -165,6 +167,11 @@ pub mod expr_fn {
         "Like to_binary, but returns NULL instead of raising an error when the conversion cannot be performed.",
         str fmt
     ));
+    export_functions!((
+        translate,
+        "Replaces each character of input found in from with the character at the same position in to, deleting characters past the end of to.",
+        input from to
+    ));
 }
 
 pub fn functions() -> Vec<Arc<ScalarUDF>> {
@@ -192,5 +199,6 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
         quote(),
         to_binary(),
         try_to_binary(),
+        translate(),
     ]
 }

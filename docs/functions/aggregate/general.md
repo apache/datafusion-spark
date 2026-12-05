@@ -17,6 +17,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [avg](#avg)
 - [collect_list](#collect_list)
 - [collect_set](#collect_set)
+- [product](#product)
 - [try_sum](#try_sum)
 
 ## `avg`
@@ -78,6 +79,27 @@ collect_set(expr)
 [1, 2]
 > SELECT collect_set(a) FROM (VALUES (CAST(NULL AS INT))) AS t(a);
 []
+```
+
+## `product`
+
+Returns the product of the non-NULL values as a DOUBLE, or NULL if there are none. Spark only exposes `product` through the DataFrame API, such as PySpark's `functions.product`. Numeric and string input is cast to DOUBLE first, as Spark's implicit casts do, so large integer products do not wrap. The multiplication follows IEEE 754 and can return Infinity, -0.0 or NaN; it never fails, even in ANSI mode.
+
+```sql
+product(expr)
+```
+
+### Arguments
+
+- **expr**: Expression to multiply, cast to DOUBLE. NULL values are skipped.
+
+### Example
+
+```sql
+> SELECT product(x) FROM VALUES (2), (3), (NULL), (-1) AS tab(x);
+-6.0
+> SELECT product(x) FROM VALUES (CAST(NULL AS INT)) AS tab(x);
+NULL
 ```
 
 ## `try_sum`
