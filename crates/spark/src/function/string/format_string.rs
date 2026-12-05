@@ -182,7 +182,15 @@ impl ScalarUDFImpl for FormatStringFunc {
                     Ok(ColumnarValue::Array(array))
                 }
             }
-            ColumnarValue::Array(fmts) => {
+            ColumnarValue::Array(fmts) if fmt_type == DataType::Null => Ok(
+                ColumnarValue::Array(Arc::new(StringArray::new_null(fmts.len()))),
+            ),
+            ColumnarValue::Array(fmts)
+                if matches!(
+                    fmt_type,
+                    DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+                ) =>
+            {
                 let mut result = Vec::with_capacity(len.unwrap());
                 let mut scalars = Vec::with_capacity(data_types.len());
                 for i in 0..len.unwrap() {
@@ -2390,6 +2398,116 @@ mod tests {
         assert!(
             !out_non_nullable.is_nullable(),
             "format_string(fmt, ...) should NOT be nullable when fmt is NOT nullable"
+        );
+
+        let null_format: FieldRef = Arc::new(Field::new("fmt", DataType::Null, true));
+        let out_null = func.return_field_from_args(ReturnFieldArgs {
+            arg_fields: &[null_format],
+            scalar_arguments: &[None],
+        })?;
+        assert_eq!(out_null.data_type(), &Utf8);
+        assert!(
+            out_null.is_nullable(),
+            "format_string(NULL-typed fmt, ...) should be nullable Utf8"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_format_string_null_array_format() -> Result<()> {
+        use arrow::array::{Int32Array, NullArray};
+        use datafusion_common::config::ConfigOptions;
+
+        // Expected behavior from Apache Spark 4.2.0 `FormatString` (stringExpressions.scala):
+        // a NULL-typed format column casts to STRING and produces a NULL STRING per row,
+        // including for empty (0-row) batches and any combination of trailing scalar/array args.
+        let func = FormatStringFunc::new();
+
+        let cases: Vec<(&str, usize, Vec<ColumnarValue>, Vec<FieldRef>)> = vec![
+            (
+                "single NullArray(2)",
+                2,
+                vec![ColumnarValue::Array(Arc::new(NullArray::new(2)))],
+                vec![Arc::new(Field::new("f", DataType::Null, true))],
+            ),
+            (
+                "NullArray(2) with scalar arg",
+                2,
+                vec![
+                    ColumnarValue::Array(Arc::new(NullArray::new(2))),
+                    ColumnarValue::Scalar(ScalarValue::Int32(Some(1))),
+                ],
+                vec![
+                    Arc::new(Field::new("f", DataType::Null, true)),
+                    Arc::new(Field::new("a", DataType::Int32, false)),
+                ],
+            ),
+            (
+                "NullArray(2) with array arg",
+                2,
+                vec![
+                    ColumnarValue::Array(Arc::new(NullArray::new(2))),
+                    ColumnarValue::Array(Arc::new(Int32Array::from(vec![1, 2]))),
+                ],
+                vec![
+                    Arc::new(Field::new("f", DataType::Null, true)),
+                    Arc::new(Field::new("a", DataType::Int32, false)),
+                ],
+            ),
+            (
+                "empty NullArray(0) with empty array arg",
+                0,
+                vec![
+                    ColumnarValue::Array(Arc::new(NullArray::new(0))),
+                    ColumnarValue::Array(Arc::new(Int32Array::from(Vec::<i32>::new()))),
+                ],
+                vec![
+                    Arc::new(Field::new("f", DataType::Null, true)),
+                    Arc::new(Field::new("a", DataType::Int32, false)),
+                ],
+            ),
+        ];
+
+        for (label, expected_len, args, arg_fields) in cases {
+            let return_field = func.return_field_from_args(ReturnFieldArgs {
+                arg_fields: &arg_fields,
+                scalar_arguments: &vec![None; arg_fields.len()],
+            })?;
+            let result = func.invoke_with_args(ScalarFunctionArgs {
+                args,
+                number_rows: expected_len,
+                arg_fields,
+                return_field,
+                config_options: Arc::new(ConfigOptions::default()),
+            })?;
+            let ColumnarValue::Array(array) = result else {
+                panic!("{label}: expected Array result, got Scalar");
+            };
+            assert_eq!(array.data_type(), &Utf8, "{label}: unexpected data type");
+            assert_eq!(array.len(), expected_len, "{label}: unexpected length");
+            assert_eq!(
+                array.null_count(),
+                expected_len,
+                "{label}: all rows must be NULL"
+            );
+        }
+
+        // Direct invocation with a non-string array format returns an execution error
+        // rather than panicking in `unreachable!()`.
+        let invalid = func.invoke_with_args(ScalarFunctionArgs {
+            args: vec![ColumnarValue::Array(Arc::new(Int32Array::from(vec![1])))],
+            number_rows: 1,
+            arg_fields: vec![Arc::new(Field::new("f", DataType::Int32, false))],
+            return_field: Arc::new(Field::new("format_string", Utf8, true)),
+            config_options: Arc::new(ConfigOptions::default()),
+        });
+        let err = invalid
+            .expect_err("non-string array format must return an error")
+            .to_string();
+        assert!(
+            err.contains("expects the first argument to be a string"),
+            "unexpected error for non-string array format: {err}"
         );
 
         Ok(())
