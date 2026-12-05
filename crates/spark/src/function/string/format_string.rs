@@ -1800,9 +1800,10 @@ impl ConversionSpecifier {
 
             if use_scientific {
                 // Manual scientific notation formatting for uppercase E
-                let mantissa = abs / 10.0_f64.powf(exponent as f64);
+                let (mantissa, exponent) =
+                    scientific_digits(abs, usize::try_from(precision).unwrap_or(0));
                 let exp_char = if upper { 'E' } else { 'e' };
-                number = format!("{mantissa:.prec$}", prec = precision as usize);
+                number = mantissa;
                 // The `#` flag forces a decimal point after the mantissa, i.e.
                 // before the exponent: `5.e+00`, not `5e+00.`.
                 if self.alt_form && !number.contains('.') {
@@ -2330,6 +2331,56 @@ impl FloatBits for f64 {
         let mantissa = bits & 0x000F_FFFF_FFFF_FFFF;
         (sign, exponent, mantissa)
     }
+}
+
+/// Splits a finite, non-negative `abs` into the mantissa text and the decimal
+/// exponent that scientific notation prints, with `precision` digits after the
+/// decimal point (none, and no `.`, when `precision` is 0).
+///
+/// Like Java's `Formatter`, this rounds the shortest decimal digits that identify
+/// the `f64` (what `Double.toString` prints) half-up. Rounding `abs / 10^exp` in
+/// floating point instead rounds the binary value half-even, which differs from
+/// Java at decimal ties (`%.0e` of `8.5`), prints binary noise at large precisions
+/// (`%.20e` of `9.9999999`) and breaks for subnormals, where `10^exp` underflows to
+/// zero. Rounding digits also carries into the exponent: `9.9999999` with 6 digits
+/// is `1.000000e+01`.
+fn scientific_digits(abs: f64, precision: usize) -> (String, i32) {
+    // `{:e}` prints the shortest round-trip digits as `d[.ddd]e<exp>`, `0e0` for zero.
+    let formatted = format!("{abs:e}");
+    let (mantissa, exponent) = formatted.split_once('e').unwrap_or((&formatted, "0"));
+    let mut exponent: i32 = exponent.parse().unwrap_or(0);
+    let mut digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
+
+    let wanted = precision + 1;
+    if digits.len() > wanted {
+        let round_up = digits[wanted] >= b'5';
+        digits.truncate(wanted);
+        if round_up {
+            // Add one in the last kept digit and carry through any run of 9s.
+            match digits.iter().rposition(|d| *d != b'9') {
+                Some(i) => {
+                    digits[i] += 1;
+                    digits[i + 1..].fill(b'0');
+                }
+                None => {
+                    // Every kept digit was a 9: the value became 10^(exponent + 1).
+                    digits.fill(b'0');
+                    digits[0] = b'1';
+                    exponent += 1;
+                }
+            }
+        }
+    } else {
+        digits.resize(wanted, b'0');
+    }
+
+    let mut text = String::with_capacity(wanted + 1);
+    text.push(char::from(digits[0]));
+    if precision > 0 {
+        text.push('.');
+        text.extend(digits[1..].iter().map(|d| char::from(*d)));
+    }
+    (text, exponent)
 }
 
 /// Inserts thousands separators (`,`) into the integer part of a numeric string.
