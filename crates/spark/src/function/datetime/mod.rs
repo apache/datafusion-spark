@@ -23,6 +23,7 @@ pub mod make_dt_interval;
 pub mod make_interval;
 pub mod make_time;
 pub mod monthname;
+pub mod months_between;
 pub mod next_day;
 pub mod time_trunc;
 pub mod timestamp_micros;
@@ -61,6 +62,7 @@ make_udf_function!(make_dt_interval::SparkMakeDtInterval, make_dt_interval);
 make_udf_function!(make_interval::SparkMakeInterval, make_interval);
 make_udf_function!(make_time::SparkMakeTime, make_time);
 make_udf_function!(monthname::SparkMonthName, monthname);
+make_udf_function!(months_between::SparkMonthsBetween, months_between);
 make_udf_function!(next_day::SparkNextDay, next_day);
 make_udf_function!(time_trunc::SparkTimeTrunc, time_trunc);
 make_udf_function!(timestamp_micros::SparkTimestampMicros, timestamp_micros);
@@ -152,6 +154,11 @@ pub mod expr_fn {
         monthname,
         "Returns the three-letter abbreviated month name from a date or timestamp.",
         arg1
+    ));
+        export_functions!((
+                    months_between,
+                    "Returns the number of months from `timestamp2` to `timestamp1` as a DOUBLE.",
+            timestamp1 timestamp2 roundOff
     ));
     // TODO: add once ANSI support is added:
     // "When both of the input parameters are not NULL and day_of_week is an invalid input, the function throws SparkIllegalArgumentException if spark.sql.ansi.enabled is set to true, otherwise NULL."
@@ -252,6 +259,7 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
         make_time(),
         minute(),
         monthname(),
+                months_between(),
         next_day(),
         second(),
         time_trunc(),
