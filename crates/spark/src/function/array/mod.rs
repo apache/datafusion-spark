@@ -7,6 +7,7 @@
 pub mod array_contains;
 pub mod array_extrema;
 pub mod array_insert;
+pub mod array_join;
 pub mod array_position;
 pub mod array_remove;
 pub mod repeat;
@@ -20,6 +21,7 @@ use std::sync::Arc;
 
 make_udf_function!(array_contains::SparkArrayContains, spark_array_contains);
 make_udf_function!(array_insert::SparkArrayInsert, array_insert);
+make_udf_function!(array_join::SparkArrayJoin, array_join);
 make_udf_function!(array_position::SparkArrayPosition, array_position);
 make_udf_function!(array_extrema::SparkArrayMax, array_max);
 make_udf_function!(array_extrema::SparkArrayMin, array_min);
@@ -42,6 +44,11 @@ pub mod expr_fn {
         "Places an item into the array at the given 1-based index (negative counts from the end).",
         array pos item
     ));
+    export_functions!((
+        array_join,
+        "Returns the elements of the array joined into a single string, with delimiter between them (Spark semantics).",
+        array delimiter null_replacement
+        ));
     export_functions!((
         array_position,
         "Returns the 1-based position of the element in the array, or 0 if not found (Spark semantics).",
@@ -84,6 +91,7 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
     vec![
         spark_array_contains(),
         array_insert(),
+        array_join(),
         array_position(),
         array_max(),
         array_min(),

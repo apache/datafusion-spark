@@ -40,6 +40,8 @@ use datafusion_expr::{
 };
 use datafusion_macros::user_doc;
 
+use crate::function::conversion::cast::utils::{java_big_decimal_text, java_float_text};
+
 /// Spark-compatible `to_json` expression.
 ///
 /// <https://spark.apache.org/docs/latest/api/sql/index.html#to_json>
