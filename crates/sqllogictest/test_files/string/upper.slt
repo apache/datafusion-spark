@@ -10,5 +10,173 @@
 
 ## Original Query: SELECT upper('SparkSql');
 ## PySpark 3.5.5 Result: {'upper(SparkSql)': 'SPARKSQL', 'typeof(upper(SparkSql))': 'string', 'typeof(SparkSql)': 'string'}
-#query
-#SELECT upper('SparkSql'::string);
+
+# Expected values below come from apache/datafusion-spark#206, which took them from
+# Spark's CollationSupportSuite.testUpper. They were not re-verified against a running
+# Spark here (no JDK/PySpark on this machine); re-check the trickier Unicode cases
+# against PySpark before relying on them.
+
+# Basic ASCII input
+query T
+SELECT upper(CAST('SparkSql' AS string));
+----
+SPARKSQL
+
+# Empty string returns an empty string
+query T
+SELECT upper(CAST('' AS string));
+----
+(empty)
+
+# NULL returns NULL
+query T
+SELECT upper(CAST(NULL AS string));
+----
+NULL
+
+# Non-ASCII input: ä, ć, δ
+query T
+SELECT upper(CAST('äbćδe' AS string));
+----
+ÄBĆΔE
+
+# One-to-many mappings: ß -> SS, ligatures, and ῗ -> 3 code points
+# (the last value is U+0399 U+0308 U+0342)
+query T
+SELECT upper(CAST('ß ﬁ ﬃ ﬀ ﬆ ῗ' AS string));
+----
+SS FI FFI FF ST Ϊ͂
+
+# Final sigma ς and medial sigma σ both map to Σ
+query T
+SELECT upper(CAST('θαλασσινος' AS string));
+----
+ΘΑΛΑΣΣΙΝΟΣ
+
+query T
+SELECT upper(CAST('ςαλατα' AS string));
+----
+ΣΑΛΑΤΑ
+
+# i + U+0307 stays I + U+0307 (not U+0130): root-locale rules, not Turkish
+query T
+SELECT upper(CAST('i̇onic' AS string));
+----
+İONIC
+
+# U+0130 is already uppercase and stays
+query T
+SELECT upper(CAST('İonic' AS string));
+----
+İONIC
+
+# Dotless ı (U+0131) uppercases to I
+query T
+SELECT upper(CAST('ı' AS string));
+----
+I
+
+# Supplementary-plane characters: Deseret small letter uppercases,
+# math double-struck A is unchanged
+query T
+SELECT upper(CAST('𐐭𝔸' AS string));
+----
+𐐅𝔸
+
+# Emoji are unchanged
+query T
+SELECT upper(CAST('a🙃B🙃c' AS string));
+----
+A🙃B🙃C
+
+# Non-string input is cast to a string first (ImplicitCastInputTypes)
+query T
+SELECT upper(CAST(123 AS int));
+----
+123
+
+query T
+SELECT upper(x'616263');
+----
+ABC
+
+# Binary input with invalid UTF-8 is decoded lossily: invalid bytes become U+FFFD
+query T
+SELECT upper(CAST(x'61C262' AS BINARY));
+----
+A�B
+
+query T
+SELECT upper(CAST(x'FF' AS BINARY));
+----
+�
+
+query T
+SELECT upper(CAST('2024-01-02' AS date));
+----
+2024-01-02
+
+# FLOAT, DOUBLE, TIMESTAMP and interval inputs are rejected: DataFusion's cast to
+# a string formats them differently from Spark (for example upper(CAST(1e20 AS
+# DOUBLE)) is 1E20 here but 1.0E20 in Spark). See apache/datafusion-spark#88.
+# (DataFusion parses INTERVAL '1' YEAR as MonthDayNano, so its type name is
+# "INTERVAL", not "INTERVAL YEAR TO MONTH".)
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "DOUBLE"\. SQLSTATE: 42K09
+SELECT upper(CAST(1e20 AS DOUBLE));
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "FLOAT"\. SQLSTATE: 42K09
+SELECT upper(CAST(1.5 AS FLOAT));
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "TIMESTAMP_NTZ"\. SQLSTATE: 42K09
+SELECT upper(TIMESTAMP '2024-01-02 03:04:05');
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "INTERVAL"\. SQLSTATE: 42K09
+SELECT upper(INTERVAL '1' DAY);
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `upper` requires the "STRING" type, however it has the type "INTERVAL"\. SQLSTATE: 42K09
+SELECT upper(INTERVAL '1' YEAR);
+
+# Utf8View input keeps its type
+query T
+SELECT upper(arrow_cast('SparkSql', 'Utf8View'));
+----
+SPARKSQL
+
+query T
+SELECT arrow_typeof(upper(arrow_cast('SparkSql', 'Utf8View')));
+----
+Utf8View
+
+# LargeUtf8 input keeps its type
+query T
+SELECT upper(arrow_cast('ß', 'LargeUtf8'));
+----
+SS
+
+query T
+SELECT arrow_typeof(upper(arrow_cast('ß', 'LargeUtf8')));
+----
+LargeUtf8
+
+# Array input: a mix of ASCII, non-ASCII, empty and NULL rows
+statement ok
+CREATE TABLE upper_rows(id INT, a STRING) AS VALUES
+    (1, 'SparkSql'),
+    (2, 'äbćδe'),
+    (3, 'ß'),
+    (4, ''),
+    (5, CAST(NULL AS string)),
+    (6, 'ςαλατα');
+
+query T
+SELECT upper(a) FROM upper_rows ORDER BY id;
+----
+SPARKSQL
+ÄBĆΔE
+SS
+(empty)
+NULL
+ΣΑΛΑΤΑ
+
+statement ok
+DROP TABLE upper_rows;

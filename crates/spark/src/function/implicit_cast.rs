@@ -414,7 +414,7 @@ fn implicit_cast(
 ///
 /// A dictionary has the type of its values (see #349), and a fixed-size binary becomes
 /// BINARY, so that a function only has to handle the layouts of Spark's own types.
-fn spark_layout(data_type: &DataType) -> DataType {
+pub(crate) fn spark_layout(data_type: &DataType) -> DataType {
     match data_type {
         DataType::Dictionary(_, value) => spark_layout(value),
         DataType::FixedSizeBinary(_) => DataType::Binary,
@@ -586,7 +586,7 @@ fn ordinal_number(idx: usize) -> String {
 ///
 /// The same function is in `type_coercion.rs` in #345; whichever lands second should use the
 /// other's copy.
-fn spark_sql_type(data_type: &DataType) -> String {
+pub(crate) fn spark_sql_type(data_type: &DataType) -> String {
     use DataType::*;
     match data_type {
         Null => "VOID".to_string(),
