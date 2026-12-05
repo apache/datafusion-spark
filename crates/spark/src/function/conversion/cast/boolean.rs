@@ -6,6 +6,10 @@
 //!
 //! Ported from Comet's `native/spark-expr/src/conversion_funcs/boolean.rs`,
 //! except the cast to `DECIMAL`, which Comet runs in the JVM.
+//!
+//! Spark allows every cast here in each eval mode, except the cast to
+//! `TIMESTAMP`, which it only allows in LEGACY mode. `cast_array` checks the
+//! mode before calling [`cast_boolean`].
 
 use std::sync::Arc;
 
@@ -75,6 +79,9 @@ fn cast_boolean_to_utf8(array: &ArrayRef) -> ArrayRef {
 
 /// true is 1 microsecond after the epoch and false is the epoch, as in Spark's
 /// `castToTimestamp`. Unlike a number, a boolean is not read as seconds.
+///
+/// Spark only allows this cast in LEGACY mode: it is in `Cast.canCast`, but not
+/// in `canAnsiCast`, which `canTryCast` also uses for scalar types.
 fn cast_boolean_to_timestamp(array: &ArrayRef, target_tz: &Option<Arc<str>>) -> ArrayRef {
     let micros = PrimitiveArray::<TimestampMicrosecondType>::from_unary(
         array.as_boolean(),
@@ -271,8 +278,27 @@ mod tests {
         let expected = expected.finish().with_timezone("UTC");
 
         let result =
-            cast(Arc::new(input), &timestamp(Some("UTC")), EvalMode::Ansi).unwrap();
+            cast(Arc::new(input), &timestamp(Some("UTC")), EvalMode::Legacy).unwrap();
         assert_eq!(result.as_primitive::<TimestampMicrosecondType>(), &expected);
+    }
+
+    /// Spark rejects BOOLEAN to TIMESTAMP in ANSI and TRY mode, because the
+    /// cast is not in `Cast.canAnsiCast`.
+    #[test]
+    fn test_boolean_to_timestamp_is_legacy_only() {
+        for eval_mode in [EvalMode::Ansi, EvalMode::Try] {
+            let error = cast(bools(), &timestamp(Some("UTC")), eval_mode).unwrap_err();
+            assert!(
+                matches!(error, DataFusionError::NotImplemented(_)),
+                "{eval_mode:?}: {error}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains("cast from BOOLEAN to TIMESTAMP is not supported"),
+                "{eval_mode:?}: {error}"
+            );
+        }
     }
 
     #[test]

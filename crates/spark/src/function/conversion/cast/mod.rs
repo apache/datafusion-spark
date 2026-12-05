@@ -191,16 +191,14 @@ pub(crate) fn cast_array(
         // to TIMESTAMP_NTZ, BINARY or DATE.
         (
             Boolean,
-            Int8
-            | Int16
-            | Int32
-            | Int64
-            | Float32
-            | Float64
-            | Utf8
-            | Decimal128(_, _)
-            | Timestamp(_, Some(_)),
+            Int8 | Int16 | Int32 | Int64 | Float32 | Float64 | Utf8 | Decimal128(_, _),
         ) => cast_boolean(&array, to_type, eval_mode),
+        // BOOLEAN to TIMESTAMP is in Spark's `Cast.canCast` but not in
+        // `canAnsiCast`, which `canTryCast` uses for scalar types, so Spark
+        // only allows it in LEGACY mode.
+        (Boolean, Timestamp(_, Some(_))) if eval_mode == Legacy => {
+            cast_boolean(&array, to_type, eval_mode)
+        }
 
         // Numbers are seconds since the epoch. Spark has no cast from a number
         // to TIMESTAMP_NTZ.

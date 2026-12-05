@@ -34,7 +34,8 @@ true
 false
 NULL
 
-## TIMESTAMP: true is 1 microsecond after the epoch, not 1 second
+## TIMESTAMP: true is 1 microsecond after the epoch, not 1 second. Spark only
+## allows this cast in LEGACY mode (see the ANSI section below).
 
 query P
 SELECT spark_cast(a, 'timestamp') FROM (VALUES (true), (false), (CAST(NULL AS BOOLEAN))) AS t(a);
@@ -58,6 +59,13 @@ SELECT spark_cast(a, 'decimal(1, 1)') FROM (VALUES (true), (false), (CAST(NULL A
 NULL
 0.0
 NULL
+
+# The widest boundary of the rule: DECIMAL(38, 37) has one integral digit and
+# DECIMAL(38, 38) has none.
+query RR
+SELECT spark_cast(true, 'decimal(38, 37)'), spark_cast(true, 'decimal(38, 38)');
+----
+1.0000000000000000000000000000000000000 NULL
 
 ## Casts Spark does not support from BOOLEAN
 
@@ -85,6 +93,18 @@ NULL NULL NULL
 
 statement error \[NUMERIC_VALUE_OUT_OF_RANGE\.WITH_SUGGESTION\]\s+1 cannot be represented as Decimal\(1, 1\)
 SELECT spark_cast(a, 'decimal(1, 1)') FROM (VALUES (true), (false)) AS t(a);
+
+query R
+SELECT spark_cast(true, 'decimal(38, 37)');
+----
+1.0000000000000000000000000000000000000
+
+statement error \[NUMERIC_VALUE_OUT_OF_RANGE\.WITH_SUGGESTION\]\s+1 cannot be represented as Decimal\(38, 38\)
+SELECT spark_cast(true, 'decimal(38, 38)');
+
+# Spark rejects BOOLEAN to TIMESTAMP outside LEGACY mode
+statement error Spark-compatible cast from BOOLEAN to TIMESTAMP is not supported
+SELECT spark_cast(true, 'timestamp');
 
 # Only true is out of range
 query R
