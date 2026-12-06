@@ -898,6 +898,15 @@ SELECT printf(f, a) FROM (VALUES (NULL, CAST(1 AS INT)), (NULL, CAST(2 AS INT)))
 NULL
 NULL
 
+query T
+SELECT format_string(f, a) FROM (VALUES (NULL, CAST(1 AS INT))) AS t(f, a) WHERE a > 5;
+----
+
+query T
+SELECT arrow_typeof(format_string(f, a)) FROM (VALUES (NULL, CAST(1 AS INT))) AS t(f, a);
+----
+Utf8
+
 statement ok
 set datafusion.execution.enable_ansi_mode = true;
 
