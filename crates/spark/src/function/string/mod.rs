@@ -19,6 +19,7 @@ pub mod ilike;
 pub mod is_valid_utf8;
 pub mod length;
 pub mod like;
+pub mod lpad;
 pub mod luhn_check;
 pub mod make_valid_utf8;
 pub mod quote;
@@ -44,6 +45,7 @@ make_udf_function!(elt::SparkElt, elt);
 make_udf_function!(encode::SparkEncode, encode);
 make_udf_function!(find_in_set::SparkFindInSet, find_in_set);
 make_udf_function!(like::SparkLike, like);
+make_udf_function!(lpad::SparkLPad, lpad);
 make_udf_function!(luhn_check::SparkLuhnCheck, luhn_check);
 make_udf_function!(format_string::FormatStringFunc, format_string);
 make_udf_function!(space::SparkSpace, space);
@@ -120,11 +122,16 @@ pub mod expr_fn {
         "Returns true if str matches pattern (case sensitive).",
         str pattern
     ));
+        export_functions!((
+                lpad,
+            "Returns str left-padded with pad to a length of len.",
+            str len pad
+        ));
     export_functions!((
-        luhn_check,
+            luhn_check,
         "Returns whether the input string of digits is valid according to the Luhn algorithm.",
         arg1
-    ));
+        ));
     export_functions!((
         format_string,
         "Returns a formatted string from printf-style format strings.",
@@ -188,6 +195,7 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
         ilike(),
         length(),
         like(),
+        lpad(),
         luhn_check(),
         format_string(),
         space(),

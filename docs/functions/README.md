@@ -106,6 +106,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [length](scalar/string.md#length)
 - [like](scalar/string.md#like)
 - [log1p](scalar/math.md#log1p)
+- [lpad](scalar/string.md#lpad)
 - [luhn_check](scalar/string.md#luhn_check)
 - [make_date](scalar/time_and_date.md#make_date)
 - [make_dt_interval](scalar/time_and_date.md#make_dt_interval)
