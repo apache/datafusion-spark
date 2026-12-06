@@ -8,12 +8,398 @@
 # For more information, please see:
 #   https://github.com/apache/datafusion/issues/15914
 
+# Expected values below come from apache/datafusion-spark#267, which took them from
+# Spark's `NumberConverter` logic and examples. They were not re-verified against a
+# running Spark here (no JDK/PySpark on this machine); re-check the trickier
+# cases against PySpark before relying on them.
+
 ## Original Query: SELECT conv('100', 2, 10);
 ## PySpark 3.5.5 Result: {'conv(100, 2, 10)': '4', 'typeof(conv(100, 2, 10))': 'string', 'typeof(100)': 'string', 'typeof(2)': 'int', 'typeof(10)': 'int'}
-#query
-#SELECT conv('100'::string, 2::int, 10::int);
+query T
+SELECT conv(CAST('100' AS string), CAST(2 AS int), CAST(10 AS int));
+----
+4
 
 ## Original Query: SELECT conv(-10, 16, -10);
 ## PySpark 3.5.5 Result: {'conv(-10, 16, -10)': '-16', 'typeof(conv(-10, 16, -10))': 'string', 'typeof(-10)': 'int', 'typeof(16)': 'int'}
-#query
-#SELECT conv(-10::int, 16::int);
+# (The stub dropped the third argument; the query below restores it.)
+query T
+SELECT conv(CAST(-10 AS int), CAST(16 AS int), CAST(-10 AS int));
+----
+-16
+
+# More examples from the issue
+query T
+SELECT conv(CAST('3' AS string), CAST(10 AS int), CAST(2 AS int));
+----
+11
+
+query T
+SELECT conv(CAST('-15' AS string), CAST(10 AS int), CAST(-16 AS int));
+----
+-F
+
+query T
+SELECT conv(CAST('-15' AS string), CAST(10 AS int), CAST(16 AS int));
+----
+FFFFFFFFFFFFFFF1
+
+query T
+SELECT conv(CAST('big' AS string), CAST(36 AS int), CAST(16 AS int));
+----
+3A48
+
+query T
+SELECT conv(CAST('11abc' AS string), CAST(10 AS int), CAST(16 AS int));
+----
+B
+
+query T
+SELECT conv(CAST('9223372036854775808' AS string), CAST(10 AS int), CAST(16 AS int));
+----
+8000000000000000
+
+# Overflow with ANSI off (the harness default) saturates to -1, all bits set
+query T
+SELECT conv(CAST('92233720368547758070' AS string), CAST(10 AS int), CAST(16 AS int));
+----
+FFFFFFFFFFFFFFFF
+
+query T
+SELECT conv(CAST('-9223372036854775807' AS string), CAST(36 AS int), CAST(10 AS int));
+----
+18446744073709551615
+
+query T
+SELECT conv(CAST('9223372036854775807' AS string), CAST(36 AS int), CAST(10 AS int));
+----
+18446744073709551615
+
+query T
+SELECT conv(CAST('100000000000000000000000000000000000000000000000000000000000000000' AS string), CAST(2 AS int), CAST(8 AS int));
+----
+1777777777777777777777
+
+# Trimming: only ASCII spaces are removed
+query T
+SELECT conv(CAST(' 10 ' AS string), CAST(10 AS int), CAST(2 AS int));
+----
+1010
+
+# A leading tab is an invalid digit, so there are no valid digits and the result is 0
+# (the string below starts with a literal tab character)
+query T
+SELECT conv(CAST('	10' AS string), CAST(10 AS int), CAST(2 AS int));
+----
+0
+
+# Parsing stops at the first invalid digit
+query T
+SELECT conv(CAST('1.5' AS string), CAST(10 AS int), CAST(2 AS int));
+----
+1
+
+# No valid digits gives 0
+query T
+SELECT conv(CAST('zz' AS string), CAST(10 AS int), CAST(10 AS int));
+----
+0
+
+query T
+SELECT conv(CAST('-' AS string), CAST(10 AS int), CAST(10 AS int));
+----
+0
+
+# Lower- and upper-case letters are accepted; output letters are upper case
+query T
+SELECT conv(CAST('FF' AS string), CAST(16 AS int), CAST(10 AS int));
+----
+255
+
+query T
+SELECT conv(CAST('ff' AS string), CAST(16 AS int), CAST(10 AS int));
+----
+255
+
+query T
+SELECT conv(CAST('z' AS string), CAST(36 AS int), CAST(10 AS int));
+----
+35
+
+# Non-ASCII bytes are invalid digits, checked one byte at a time
+query T
+SELECT conv(CAST('é' AS string), CAST(10 AS int), CAST(10 AS int));
+----
+0
+
+query T
+SELECT conv(CAST('1é2' AS string), CAST(10 AS int), CAST(10 AS int));
+----
+1
+
+# NULL in any argument returns NULL
+query T
+SELECT conv(CAST(NULL AS string), CAST(10 AS int), CAST(16 AS int));
+----
+NULL
+
+query T
+SELECT conv(CAST('100' AS string), CAST(NULL AS int), CAST(10 AS int));
+----
+NULL
+
+query T
+SELECT conv(CAST('100' AS string), CAST(10 AS int), CAST(NULL AS int));
+----
+NULL
+
+# Out-of-range bases return NULL
+query T
+SELECT conv(CAST('1234' AS string), CAST(1 AS int), CAST(10 AS int));
+----
+NULL
+
+query T
+SELECT conv(CAST('1234' AS string), CAST(37 AS int), CAST(10 AS int));
+----
+NULL
+
+query T
+SELECT conv(CAST('1234' AS string), CAST(10 AS int), CAST(37 AS int));
+----
+NULL
+
+query T
+SELECT conv(CAST('1234' AS string), CAST(10 AS int), CAST(-37 AS int));
+----
+NULL
+
+query T
+SELECT conv(CAST('1234' AS string), CAST(10 AS int), CAST(0 AS int));
+----
+NULL
+
+query T
+SELECT conv(CAST('1234' AS string), CAST(10 AS int), CAST(1 AS int));
+----
+NULL
+
+query T
+SELECT conv(CAST('1234' AS string), CAST(10 AS int), CAST(-1 AS int));
+----
+NULL
+
+# Empty input (after trimming) returns NULL
+query T
+SELECT conv(CAST('' AS string), CAST(10 AS int), CAST(16 AS int));
+----
+NULL
+
+query T
+SELECT conv(CAST('   ' AS string), CAST(10 AS int), CAST(16 AS int));
+----
+NULL
+
+# Sign rules: Long.MinValue with to_base = -2 is the longest output (64 digits plus '-')
+query T
+SELECT conv(CAST('9223372036854775808' AS string), CAST(10 AS int), CAST(-2 AS int));
+----
+-1000000000000000000000000000000000000000000000000000000000000000
+
+query T
+SELECT conv(CAST('9223372036854775808' AS string), CAST(10 AS int), CAST(-16 AS int));
+----
+-8000000000000000
+
+query T
+SELECT conv(CAST('-9223372036854775808' AS string), CAST(10 AS int), CAST(16 AS int));
+----
+FFFFFFFFFFFFFFFF
+
+# A negative zero keeps its sign with a negative to_base
+query T
+SELECT conv(CAST('-0' AS string), CAST(10 AS int), CAST(-10 AS int));
+----
+-0
+
+query T
+SELECT conv(CAST('-0' AS string), CAST(10 AS int), CAST(10 AS int));
+----
+0
+
+# Non-string input is cast to a string first (ImplicitCastInputTypes)
+query T
+SELECT conv(CAST(1.5 AS double), CAST(10 AS int), CAST(2 AS int));
+----
+1
+
+# Implicit casts: other atomic values are cast to a string first
+query T
+SELECT conv(true, 36, 10);
+----
+1389110
+
+query T
+SELECT conv(DATE '2024-01-02', 10, 10);
+----
+2024
+
+query T
+SELECT conv(X'3130', 10, 2);
+----
+1010
+
+# xfail spark: double-to-string casting differs (https://github.com/apache/datafusion-spark/issues/88).
+query T
+SELECT conv(CAST(123456789.0 AS DOUBLE), 10, 10);
+----
+123456789
+
+# xfail spark: binary-to-string casting differs (https://github.com/apache/datafusion-spark/issues/88).
+statement error Encountered non UTF-8 data
+SELECT conv(X'FF', 10, 10);
+
+# Types that cannot be cast to the declared input types are rejected
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `conv` requires the "STRING" type, however it has the type "ARRAY<STRING>"\. SQLSTATE: 42K09
+SELECT conv(make_array('1'), 10, 10);
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The second parameter of `conv` requires the "INT" type, however it has the type "BOOLEAN"\. SQLSTATE: 42K09
+SELECT conv('10', true, 10);
+
+# LargeUtf8 and Utf8View inputs keep their type
+query T
+SELECT conv(arrow_cast('ff', 'LargeUtf8'), CAST(16 AS int), CAST(10 AS int));
+----
+255
+
+query T
+SELECT arrow_typeof(conv(arrow_cast('ff', 'LargeUtf8'), CAST(16 AS int), CAST(10 AS int)));
+----
+LargeUtf8
+
+query T
+SELECT conv(arrow_cast('ff', 'Utf8View'), CAST(16 AS int), CAST(10 AS int));
+----
+255
+
+query T
+SELECT arrow_typeof(conv(arrow_cast('ff', 'Utf8View'), CAST(16 AS int), CAST(10 AS int)));
+----
+Utf8View
+
+# Overflow with ANSI on raises ARITHMETIC_OVERFLOW
+statement ok
+SET datafusion.execution.enable_ansi_mode = true;
+
+query error \[ARITHMETIC_OVERFLOW\] Overflow in function conv\(\)
+SELECT conv(CAST('92233720368547758070' AS string), CAST(10 AS int), CAST(16 AS int));
+
+query error \[ARITHMETIC_OVERFLOW\] Overflow in function conv\(\)
+SELECT conv(CAST('-92233720368547758070' AS string), CAST(10 AS int), CAST(16 AS int));
+
+# The same overflow through columns errors the whole query
+statement ok
+CREATE TABLE conv_overflow(id INT, num STRING) AS VALUES
+    (1, '100'),
+    (2, '92233720368547758070');
+
+query error \[ARITHMETIC_OVERFLOW\] Overflow in function conv\(\)
+SELECT conv(num, 10, 16) FROM conv_overflow ORDER BY id;
+
+statement ok
+DROP TABLE conv_overflow;
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = false;
+
+# Array input: a mix of values, invalid digits and NULL rows; bases are columns
+statement ok
+CREATE TABLE conv_rows(id INT, num STRING, from_base INT, to_base INT) AS VALUES
+    (1, '100', 2, 10),
+    (2, 'ff', 16, 10),
+    (3, 'big', 36, 16),
+    (4, 'zz', 10, 10),
+    (5, CAST(NULL AS string), 10, 16),
+    (6, '11abc', 10, 16);
+
+query ITIIT
+SELECT id, num, from_base, to_base, conv(num, from_base, to_base) FROM conv_rows ORDER BY id;
+----
+1 100 2 10 4
+2 ff 16 10 255
+3 big 36 16 3A48
+4 zz 10 10 0
+5 NULL 10 16 NULL
+6 11abc 10 16 B
+
+statement ok
+DROP TABLE conv_rows;
+
+# Column shapes: the number comes from a column while the bases are literals,
+# so the bases are scalars broadcast over the array in `invoke_with_args`
+statement ok
+CREATE TABLE conv_nums(id INT, num STRING) AS VALUES
+    (1, '100'),
+    (2, 'ff'),
+    (3, 'big'),
+    (4, CAST(NULL AS string));
+
+query IT
+SELECT id, conv(num, 16, 10) FROM conv_nums ORDER BY id;
+----
+1 256
+2 255
+3 11
+4 NULL
+
+statement ok
+DROP TABLE conv_nums;
+
+# Column shapes: the number is a literal while the bases come from columns
+statement ok
+CREATE TABLE conv_bases(id INT, from_base INT, to_base INT) AS VALUES
+    (1, 2, 10),
+    (2, 16, 10),
+    (3, 10, 16),
+    (4, 37, 10),
+    (5, CAST(NULL AS int), 10);
+
+query IT
+SELECT id, conv('ff', from_base, to_base) FROM conv_bases ORDER BY id;
+----
+1 0
+2 255
+3 0
+4 NULL
+5 NULL
+
+statement ok
+DROP TABLE conv_bases;
+
+# Column shapes: all three arguments are columns, with NULLs and out-of-range
+# bases in the base columns as well as in `num`
+statement ok
+CREATE TABLE conv_mixed(id INT, num STRING, from_base INT, to_base INT) AS VALUES
+    (1, 'ff', 16, 10),
+    (2, '100', 2, 10),
+    (3, '100', CAST(NULL AS int), 10),
+    (4, '100', 10, CAST(NULL AS int)),
+    (5, '1234', 1, 10),
+    (6, '1234', 10, 37),
+    (7, CAST(NULL AS string), 10, 16),
+    (8, 'zz', 10, 10);
+
+query IT
+SELECT id, conv(num, from_base, to_base) FROM conv_mixed ORDER BY id;
+----
+1 255
+2 4
+3 NULL
+4 NULL
+5 NULL
+6 NULL
+7 NULL
+8 0
+
+statement ok
+DROP TABLE conv_mixed;
