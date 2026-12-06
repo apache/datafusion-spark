@@ -8,12 +8,205 @@
 # For more information, please see:
 #   https://github.com/apache/datafusion/issues/15914
 
+# Expected values below come from apache/datafusion-spark#201, which took them from
+# Spark's StringExpressionsSuite. They were not re-verified against a running Spark
+# here (no JDK/PySpark on this machine); the NULL-`pos`, empty-substring and Unicode
+# cases follow the issue's derivation from the Spark source.
+
 ## Original Query: SELECT locate('bar', 'foobarbar');
 ## PySpark 3.5.5 Result: {'locate(bar, foobarbar, 1)': 4, 'typeof(locate(bar, foobarbar, 1))': 'int', 'typeof(bar)': 'string', 'typeof(foobarbar)': 'string'}
-#query
-#SELECT locate('bar'::string, 'foobarbar'::string);
+query I
+SELECT locate(CAST('bar' AS string), CAST('foobarbar' AS string));
+----
+4
 
 ## Original Query: SELECT locate('bar', 'foobarbar', 5);
-## PySpark 3.5.5 Result: {'locate(bar, foobarbar, 5)': 7, 'typeof(locate(bar, foobarbar, 5))': 'int', 'typeof(bar)': 'string', 'typeof(foobarbar)': 'string', 'typeof(5)': 'int'}
-#query
-#SELECT locate('bar'::string, 'foobarbar'::string, 5::int);
+## PySpark 3.5.5 Result: {'locate(bar, foobarbar, 5)': 7, 'typeof(locate(bar, foobarbar, 5))': 'int', 'typeof(foobarbar)': 'string', 'typeof(5)': 'int'}
+query I
+SELECT locate(CAST('bar' AS string), CAST('foobarbar' AS string), CAST(5 AS int));
+----
+7
+
+# The StringExpressionsSuite table
+query I
+SELECT locate(CAST('aa' AS string), CAST('aaads' AS string));
+----
+1
+
+query I
+SELECT locate(CAST('aa' AS string), CAST('aaads' AS string), CAST(0 AS int));
+----
+0
+
+query I
+SELECT locate(CAST('aa' AS string), CAST('aaads' AS string), CAST(1 AS int));
+----
+1
+
+query I
+SELECT locate(CAST('aa' AS string), CAST('aaads' AS string), CAST(2 AS int));
+----
+2
+
+query I
+SELECT locate(CAST('aa' AS string), CAST('aaads' AS string), CAST(3 AS int));
+----
+0
+
+query I
+SELECT locate(CAST('de' AS string), CAST('aaads' AS string), CAST(2 AS int));
+----
+0
+
+# A NULL `pos` returns 0, even when the other arguments are NULL
+query I
+SELECT locate(CAST('zz' AS string), CAST('aaads' AS string), CAST(NULL AS int));
+----
+0
+
+query I
+SELECT locate(CAST(NULL AS string), CAST(NULL AS string), CAST(NULL AS int));
+----
+0
+
+query I
+SELECT locate(CAST(NULL AS string), CAST('aaads' AS string), CAST(NULL AS int));
+----
+0
+
+query I
+SELECT locate(CAST('aa' AS string), CAST(NULL AS string), CAST(NULL AS int));
+----
+0
+
+# Otherwise a NULL `substr` or `str` returns NULL
+query I
+SELECT locate(CAST('aa' AS string), CAST(NULL AS string));
+----
+NULL
+
+query I
+SELECT locate(CAST(NULL AS string), CAST('aaads' AS string));
+----
+NULL
+
+# `pos <= 0` returns 0, but only after the NULL checks on `substr` and `str`
+query I
+SELECT locate(CAST('a' AS string), CAST(NULL AS string), CAST(0 AS int));
+----
+NULL
+
+query I
+SELECT locate(CAST(NULL AS string), CAST('aaads' AS string), CAST(0 AS int));
+----
+NULL
+
+# An empty `substr` returns 1 for any `pos >= 1`, even past the end of `str`
+query I
+SELECT locate(CAST('' AS string), CAST('abc' AS string), CAST(10 AS int));
+----
+1
+
+query I
+SELECT locate(CAST('' AS string), CAST('' AS string));
+----
+1
+
+query I
+SELECT locate(CAST('' AS string), CAST('abc' AS string));
+----
+1
+
+# `pos` past the end returns 0 for a non-empty `substr`
+query I
+SELECT locate(CAST('a' AS string), CAST('abc' AS string), CAST(10 AS int));
+----
+0
+
+# No match returns 0
+query I
+SELECT locate(CAST('z' AS string), CAST('abc' AS string));
+----
+0
+
+# Positions count characters (UTF-8 code points), not bytes: 'b' is the 3rd
+# character of 'aéb' but the 4th byte, and '头' is the 4th character of '数据砖头'
+query I
+SELECT locate(CAST('b' AS string), CAST('aéb' AS string));
+----
+3
+
+query I
+SELECT locate(CAST('é' AS string), CAST('aéb' AS string));
+----
+2
+
+query I
+SELECT locate(CAST('头' AS string), CAST('数据砖头' AS string));
+----
+4
+
+# An astral-plane character counts as one character
+query I
+SELECT locate(CAST('𝔸' AS string), CAST('a𝔸b' AS string));
+----
+2
+
+query I
+SELECT locate(CAST('b' AS string), CAST('a𝔸b' AS string));
+----
+3
+
+# Non-string inputs are cast first (ImplicitCastInputTypes)
+query I
+SELECT locate(CAST(2 AS int), CAST(12345 AS int));
+----
+2
+
+query I
+SELECT locate(CAST('2' AS string), CAST(12345 AS int));
+----
+2
+
+query I
+SELECT locate(CAST('a' AS string), CAST(123 AS int));
+----
+0
+
+query I
+SELECT locate(CAST('b' AS string), CAST('abc' AS string), CAST(2 AS smallint));
+----
+2
+
+# The result is always INT
+query T
+SELECT arrow_typeof(locate(CAST('bar' AS string), CAST('foobarbar' AS string)));
+----
+Int32
+
+# Array input: a mix of matches, NULLs and a NULL `pos` column
+statement ok
+CREATE TABLE locate_rows(id INT, s STRING, h STRING, p INT) AS VALUES
+    (1, 'aa', 'aaads', 1),
+    (2, 'aa', 'aaads', 2),
+    (3, 'aa', 'aaads', CAST(NULL AS int)),
+    (4, CAST(NULL AS string), 'aaads', 1),
+    (5, 'aa', CAST(NULL AS string), 1),
+    (6, 'aa', 'aaads', 0),
+    (7, '', 'abc', 10),
+    (8, '头', '数据砖头', 1);
+
+query II
+SELECT id, locate(s, h, p) FROM locate_rows ORDER BY id;
+----
+1 1
+2 2
+3 0
+4 NULL
+5 NULL
+6 0
+7 1
+8 4
+
+statement ok
+DROP TABLE locate_rows;
