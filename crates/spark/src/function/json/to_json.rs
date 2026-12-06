@@ -1135,6 +1135,16 @@ mod tests {
         field: FieldRef,
         options: &[(&str, Option<&str>)],
     ) -> Result<ArrayRef> {
+        run_with_options_and_config(input, field, options, ConfigOptions::default())
+    }
+
+    /// Like `run_with_options`, with the session configuration as well.
+    fn run_with_options_and_config(
+        input: ColumnarValue,
+        field: FieldRef,
+        options: &[(&str, Option<&str>)],
+        config: ConfigOptions,
+    ) -> Result<ArrayRef> {
         let number_rows = match &input {
             ColumnarValue::Array(a) => a.len(),
             ColumnarValue::Scalar(_) => 1,
@@ -1146,11 +1156,25 @@ mod tests {
             arg_fields: vec![field, options_field],
             number_rows,
             return_field: Field::new("to_json", DataType::Utf8, true).into(),
-            config_options: Arc::new(ConfigOptions::default()),
+            config_options: Arc::new(config),
         };
         SparkToJson::new()
             .invoke_with_args(args)?
             .to_array(number_rows)
+    }
+
+    /// One row of {ltz: TIMESTAMP (an instant), ntz: TIMESTAMP_NTZ (a wall-clock
+    /// time)}, both holding `TS_MICROS`
+    fn sample_timestamps() -> StructArray {
+        let ltz = Arc::new(
+            TimestampMicrosecondArray::from(vec![TS_MICROS]).with_timezone("UTC"),
+        ) as ArrayRef;
+        let ntz = Arc::new(TimestampMicrosecondArray::from(vec![TS_MICROS])) as ArrayRef;
+        let fields = Fields::from(vec![
+            Field::new("ltz", ltz.data_type().clone(), true),
+            Field::new("ntz", ntz.data_type().clone(), true),
+        ]);
+        StructArray::new(fields, vec![ltz, ntz], None)
     }
 
     /// List<Struct<a: Int32>> with one row: [{a: 1}, {a: NULL}, NULL]
@@ -1469,7 +1493,7 @@ mod tests {
             let option = ToJsonOption::parse(name);
             assert_eq!(option, Some(ToJsonOption::IgnoreNullFields));
         }
-        assert_eq!(ToJsonOption::parse("pretty"), None);
+        assert_eq!(ToJsonOption::parse("noSuchOption"), None);
 
         // every option has its own name
         for option in ToJsonOption::ALL {
@@ -1478,15 +1502,14 @@ mod tests {
     }
 
     #[test]
-    fn test_other_options_are_rejected() {
-        // options of Spark's to_json that are not supported, and a name that
-        // Spark does not know; the error lists what is supported
-        for key in ["pretty", "timeZone", "dateFormat", "noSuchOption"] {
-            let err = parse_options(&[(key, Some("x"))]).unwrap_err();
-            let err = err.to_string();
-            let needle = format!("unsupported option '{key}'");
-            assert!(err.contains(&needle), "{err}");
-            assert!(err.contains("options: ignoreNullFields"), "{err}");
+    fn test_unknown_option_is_rejected() {
+        // a name that is not in `ToJsonOption` is an error; the error names it
+        // and lists every supported option
+        let err = parse_options(&[("noSuchOption", Some("x"))]).unwrap_err();
+        let err = err.to_string();
+        assert!(err.contains("unsupported option 'noSuchOption'"), "{err}");
+        for option in ToJsonOption::ALL {
+            assert!(err.contains(option.name()), "{err}");
         }
     }
 
@@ -1513,11 +1536,11 @@ mod tests {
 
     #[test]
     fn test_constant_options_are_checked_at_planning() {
-        // `to_json(array(1), map('pretty', 'true'))` has to fail when it is
+        // `to_json(array(1), map('noSuchOption', 'x'))` has to fail when it is
         // planned, whether or not there is a row to serialize
-        let options = options_literal(&[("pretty", Some("true"))]);
+        let options = options_literal(&[("noSuchOption", Some("x"))]);
         let err = plan_with_options(Some(&options)).unwrap_err();
-        assert!(err.to_string().contains("option 'pretty'"), "{err}");
+        assert!(err.to_string().contains("option 'noSuchOption'"), "{err}");
 
         // the same for a value that is not valid
         let options = options_literal(&[("ignoreNullFields", Some("maybe"))]);
@@ -1544,9 +1567,118 @@ mod tests {
         let input = sample_list();
         let field = field_of(&input);
         let input = ColumnarValue::Array(Arc::new(input));
-        let options = [("pretty", Some("true"))];
+        let options = [("noSuchOption", Some("x"))];
         let err = run_with_options(input, field, &options).unwrap_err();
-        assert!(err.to_string().contains("option 'pretty'"), "{err}");
+        assert!(err.to_string().contains("option 'noSuchOption'"), "{err}");
+    }
+
+    #[test]
+    fn test_time_zone_option_sets_the_zone_of_timestamps() {
+        // the wall-clock value `ntz` has no zone, so it never changes
+        let ntz = "2024-01-01T01:02:03.123";
+        // (option name, zone, the instant `ltz` as Spark writes it in that zone)
+        for (name, zone, ltz) in [
+            ("timeZone", "Europe/Madrid", "2024-01-01T02:02:03.123+01:00"),
+            ("timeZone", "+05:30", "2024-01-01T06:32:03.123+05:30"),
+            ("timeZone", "-08:00", "2023-12-31T17:02:03.123-08:00"),
+            ("timeZone", "UTC", "2024-01-01T01:02:03.123Z"),
+            ("timeZone", "Z", "2024-01-01T01:02:03.123Z"),
+            // option names are case-insensitive
+            ("TIMEZONE", "+05:30", "2024-01-01T06:32:03.123+05:30"),
+        ] {
+            let input = sample_timestamps();
+            let field = field_of(&input);
+            let input = ColumnarValue::Array(Arc::new(input));
+            let out = run_with_options(input, field, &[(name, Some(zone))]).unwrap();
+            let out = as_string_array(&out).unwrap();
+            let expected = format!(r#"{{"ltz":"{ltz}","ntz":"{ntz}"}}"#);
+            assert_eq!(out.value(0), expected, "{name}={zone}");
+        }
+    }
+
+    #[test]
+    fn test_time_zone_option_follows_daylight_saving() {
+        // the same time of day in winter and in summer: a region has a
+        // different offset for each, unlike a fixed offset
+        let summer = TS_MICROS + 182 * 86_400 * 1_000_000;
+        let t = Arc::new(
+            TimestampMicrosecondArray::from(vec![TS_MICROS, summer]).with_timezone("UTC"),
+        ) as ArrayRef;
+        let fields = Fields::from(vec![Field::new("t", t.data_type().clone(), true)]);
+        let input = StructArray::new(fields, vec![t], None);
+        let field = field_of(&input);
+        let input = ColumnarValue::Array(Arc::new(input));
+        let options = [("timeZone", Some("Europe/Madrid"))];
+        let out = run_with_options(input, field, &options).unwrap();
+        let out = as_string_array(&out).unwrap();
+
+        assert_eq!(out.value(0), r#"{"t":"2024-01-01T02:02:03.123+01:00"}"#);
+        assert_eq!(out.value(1), r#"{"t":"2024-07-01T03:02:03.123+02:00"}"#);
+    }
+
+    #[test]
+    fn test_time_zone_option_overrides_the_session_time_zone() {
+        let input = sample_timestamps();
+        let field = field_of(&input);
+        let input = ColumnarValue::Array(Arc::new(input));
+        let mut config = ConfigOptions::default();
+        config
+            .set("datafusion.execution.time_zone", "+02:00")
+            .unwrap();
+        let options = [("timeZone", Some("-08:00"))];
+        let out = run_with_options_and_config(input, field, &options, config).unwrap();
+        let out = as_string_array(&out).unwrap();
+
+        assert_eq!(
+            out.value(0),
+            r#"{"ltz":"2023-12-31T17:02:03.123-08:00","ntz":"2024-01-01T01:02:03.123"}"#
+        );
+    }
+
+    #[test]
+    fn test_time_zone_and_ignore_null_fields_options_together() {
+        // {t: TIMESTAMP, n: NULL}
+        let t = Arc::new(
+            TimestampMicrosecondArray::from(vec![TS_MICROS]).with_timezone("UTC"),
+        ) as ArrayRef;
+        let n = Arc::new(Int32Array::from(vec![None::<i32>])) as ArrayRef;
+        let fields = Fields::from(vec![
+            Field::new("t", t.data_type().clone(), true),
+            Field::new("n", DataType::Int32, true),
+        ]);
+        let input = StructArray::new(fields, vec![t, n], None);
+        let field = field_of(&input);
+        let input = ColumnarValue::Array(Arc::new(input));
+        let options = [
+            ("timeZone", Some("+05:30")),
+            ("ignoreNullFields", Some("false")),
+        ];
+        let out = run_with_options(input, field, &options).unwrap();
+        let out = as_string_array(&out).unwrap();
+
+        assert_eq!(
+            out.value(0),
+            r#"{"t":"2024-01-01T06:32:03.123+05:30","n":null}"#
+        );
+    }
+
+    #[test]
+    fn test_invalid_time_zone_option_errors() {
+        // not a zone, an empty string, and a NULL value (read as "null")
+        for zone in [Some("Mars/Phobos"), Some(""), None] {
+            let err = parse_options(&[("timeZone", zone)]).unwrap_err();
+            assert!(err.to_string().contains("valid time zone"), "{err}");
+        }
+    }
+
+    #[test]
+    fn test_time_zone_option_is_checked_at_planning() {
+        let options = options_literal(&[("timeZone", Some("Mars/Phobos"))]);
+        let err = plan_with_options(Some(&options)).unwrap_err();
+        assert!(err.to_string().contains("valid time zone"), "{err}");
+
+        let options = options_literal(&[("timeZone", Some("Europe/Madrid"))]);
+        assert!(plan_with_options(Some(&options)).is_ok());
     }
 
     #[test]
