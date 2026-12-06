@@ -4,11 +4,14 @@
 
 use std::sync::Arc;
 
+use crate::function::conversion::cast::{SparkCastOptions, spark_cast};
 use crate::function::nullability::{SparkNullability, spark_nullability};
+use crate::{EvalMode, SparkTimeZone};
 use arrow::array::{Array, ArrayRef, BooleanArray, Scalar};
 use arrow::compute::kernels::cast::cast;
 use arrow::compute::kernels::comparison::contains as arrow_contains;
-use arrow::datatypes::DataType;
+use arrow::datatypes::{DataType, TimeUnit};
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::utils::take_function_args;
 use datafusion_common::{Result, ScalarValue, exec_err, plan_err};
 use datafusion_expr::{
@@ -28,9 +31,13 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
     description = "Returns true if `right` is found inside `left`. DataFusion's own `contains` takes only \
         strings; this one also accepts binary. When both arguments are binary the match is on bytes. \
         When one argument is a string and the other is binary, both are compared as bytes, which is \
-        the same as Spark casting the binary to a string. Integer, boolean and date arguments are \
-        cast to a string first. Other types are rejected at planning, including floating-point, \
-        decimal and timestamp arguments, which Spark casts to a string \
+        the same as Spark casting the binary to a string. Integer, boolean, date, timestamp and \
+        decimal arguments are cast to a string first. A timestamp is written as \
+        `yyyy-MM-dd HH:mm:ss[.fraction]` in the session time zone (`datafusion.execution.time_zone`, \
+        UTC when unset). A decimal is written as Spark does with ANSI mode on \
+        (`datafusion.execution.enable_ansi_mode`); with ANSI mode off the cast is not implemented \
+        yet and the query fails. Other types are rejected at planning, including floating-point \
+        arguments, which Spark casts to a string \
         (see https://github.com/apache/datafusion-spark/issues/347). The match is case-sensitive, and an empty `right` is found in every \
         value, including an empty `left`. Returns NULL if either input is NULL.",
     syntax_example = "contains(left, right)",
@@ -65,7 +72,8 @@ impl Default for SparkContains {
 impl SparkContains {
     pub fn new() -> Self {
         Self {
-            signature: Signature::user_defined(Volatility::Immutable),
+            // A timestamp is cast to a string in `datafusion.execution.time_zone`.
+            signature: Signature::user_defined(Volatility::Stable),
         }
     }
 }
@@ -79,8 +87,9 @@ enum Kind {
 }
 
 /// Classifies an argument type, returning the type it is coerced to before
-/// unification. Types Spark implicitly casts to a string and whose Arrow string
-/// form matches Spark's become `Utf8`.
+/// unification. Types Spark implicitly casts to a string become `Utf8`, either
+/// because Arrow's string form matches Spark's or because `invoke_with_args`
+/// casts them with Spark's CAST (see [`string_cast_source`]).
 fn classify(name: &str, dt: &DataType) -> Result<(Kind, DataType)> {
     match dt {
         DataType::Null => Ok((Kind::Null, DataType::Null)),
@@ -101,11 +110,35 @@ fn classify(name: &str, dt: &DataType) -> Result<(Kind, DataType)> {
         | DataType::UInt32
         | DataType::UInt64
         | DataType::Boolean
-        | DataType::Date32 => Ok((Kind::String, DataType::Utf8)),
+        | DataType::Date32
+        | DataType::Timestamp(_, _)
+        | DataType::Decimal128(_, _) => Ok((Kind::String, DataType::Utf8)),
         other => plan_err!(
             "Unsupported Data Type: Spark `{name}` function expects STRING or BINARY arguments, got {other}"
         ),
     }
+}
+
+/// The type an argument keeps through `coerce_types` when `invoke_with_args`
+/// casts it to a string with Spark's CAST, because Arrow's string form of it
+/// differs from Spark's.
+///
+/// A timestamp is kept as microseconds, the only unit `spark_cast` takes and
+/// Spark's own.
+fn string_cast_source(dt: &DataType) -> Option<DataType> {
+    match dt {
+        DataType::Dictionary(_, value) => string_cast_source(value),
+        DataType::Timestamp(_, tz) => {
+            Some(DataType::Timestamp(TimeUnit::Microsecond, tz.clone()))
+        }
+        DataType::Decimal128(_, _) => Some(dt.clone()),
+        _ => None,
+    }
+}
+
+/// Whether `invoke_with_args` casts an argument of this type to a string.
+fn needs_string_cast(dt: &DataType) -> bool {
+    matches!(dt, DataType::Timestamp(_, _) | DataType::Decimal128(_, _))
 }
 
 /// The widest of two string (or two binary) types, so both sides of the Arrow
@@ -153,7 +186,11 @@ impl ScalarUDFImpl for SparkContains {
         } else {
             unify(&l_type, &r_type, false)
         };
-        Ok(vec![target.clone(), target])
+        // An argument that is cast to a string later keeps its own type, and
+        // `invoke_with_args` brings the string to the other side's type.
+        let coerced =
+            |arg: &DataType| string_cast_source(arg).unwrap_or_else(|| target.clone());
+        Ok(vec![coerced(left), coerced(right)])
     }
 
     fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
@@ -167,8 +204,68 @@ impl ScalarUDFImpl for SparkContains {
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        let [haystack, needle] = take_function_args(self.name(), &args.args)?;
-        spark_contains(haystack, needle)
+        let [haystack, needle] = take_function_args(self.name(), args.args)?;
+        let (haystack, needle) = cast_to_strings(haystack, needle, &args.config_options)?;
+        spark_contains(&haystack, &needle)
+    }
+}
+
+/// Casts a timestamp or decimal argument to a string with Spark's CAST rather
+/// than Arrow's, whose output differs. The string is then cast to the type of
+/// the other argument, which `coerce_types` chose for both sides, so that a
+/// string compared with binary is compared as binary.
+fn cast_to_strings(
+    haystack: ColumnarValue,
+    needle: ColumnarValue,
+    config: &ConfigOptions,
+) -> Result<(ColumnarValue, ColumnarValue)> {
+    let haystack_cast = needs_string_cast(&haystack.data_type());
+    let needle_cast = needs_string_cast(&needle.data_type());
+    if !haystack_cast && !needle_cast {
+        return Ok((haystack, needle));
+    }
+
+    let options = spark_cast_options(config);
+    let to_string = |arg: ColumnarValue| spark_cast(arg, &DataType::Utf8, &options);
+    match (haystack_cast, needle_cast) {
+        (true, true) => Ok((to_string(haystack)?, to_string(needle)?)),
+        (true, false) => {
+            let haystack = match_type(to_string(haystack)?, &needle.data_type())?;
+            Ok((haystack, needle))
+        }
+        _ => {
+            let needle = match_type(to_string(needle)?, &haystack.data_type())?;
+            Ok((haystack, needle))
+        }
+    }
+}
+
+/// The options of Spark's CAST for the session: its ANSI mode and, as
+/// `spark_cast` writes a timestamp in it, its time zone
+/// (`datafusion.execution.time_zone`, UTC when unset).
+fn spark_cast_options(config: &ConfigOptions) -> SparkCastOptions {
+    let timezone = config
+        .execution
+        .time_zone
+        .as_ref()
+        .map_or("UTC", |tz| tz.as_str());
+    let options = SparkCastOptions::new(EvalMode::from_config(config));
+    match SparkTimeZone::parse(timezone) {
+        Ok(timezone) => options.with_timezone(timezone),
+        Err(e) => options.without_timezone_because(e.to_string()),
+    }
+}
+
+/// Casts a string to `target` when `target` is another string or binary type.
+fn match_type(value: ColumnarValue, target: &DataType) -> Result<ColumnarValue> {
+    match target {
+        DataType::Utf8
+        | DataType::LargeUtf8
+        | DataType::Utf8View
+        | DataType::Binary
+        | DataType::LargeBinary
+        | DataType::BinaryView => value.cast_to(target, None),
+        _ => Ok(value),
     }
 }
 
@@ -256,13 +353,20 @@ fn align(array: &ArrayRef, target: &DataType) -> Result<ArrayRef> {
 mod tests {
     use super::*;
     use arrow::array::{
-        BinaryArray, BinaryViewArray, DictionaryArray, LargeBinaryArray,
-        LargeStringArray, StringArray, StringViewArray,
+        BinaryArray, BinaryViewArray, Decimal128Array, DictionaryArray, LargeBinaryArray,
+        LargeStringArray, StringArray, StringViewArray, TimestampMicrosecondArray,
     };
     use arrow::datatypes::{Field, Int32Type};
-    use datafusion_common::config::ConfigOptions;
 
     fn invoke(args: Vec<ColumnarValue>, number_rows: usize) -> Result<ColumnarValue> {
+        invoke_with_config(args, number_rows, ConfigOptions::default())
+    }
+
+    fn invoke_with_config(
+        args: Vec<ColumnarValue>,
+        number_rows: usize,
+        config: ConfigOptions,
+    ) -> Result<ColumnarValue> {
         let arg_fields = args
             .iter()
             .enumerate()
@@ -273,7 +377,7 @@ mod tests {
             arg_fields,
             number_rows,
             return_field: Arc::new(Field::new("r", DataType::Boolean, true)),
-            config_options: Arc::new(ConfigOptions::default()),
+            config_options: Arc::new(config),
         })
     }
 
@@ -639,6 +743,192 @@ mod tests {
                 .is_err()
         );
         assert!(f.coerce_types(&[DataType::Utf8]).is_err());
+    }
+
+    #[test]
+    fn test_coerce_types_keeps_timestamp_and_decimal() {
+        let f = SparkContains::new();
+        let c = |l: DataType, r: DataType| f.coerce_types(&[l, r]).unwrap();
+        let micros = |tz: Option<&str>| {
+            DataType::Timestamp(TimeUnit::Microsecond, tz.map(Into::into))
+        };
+        let decimal = DataType::Decimal128(10, 8);
+
+        // A timestamp is kept, in microseconds, to be cast with Spark's CAST.
+        assert_eq!(
+            c(
+                DataType::Timestamp(TimeUnit::Nanosecond, None),
+                DataType::Utf8
+            ),
+            vec![micros(None), DataType::Utf8]
+        );
+        assert_eq!(
+            c(DataType::Utf8, micros(Some("UTC"))),
+            vec![DataType::Utf8, micros(Some("UTC"))]
+        );
+        assert_eq!(
+            c(micros(Some("UTC")), micros(None)),
+            vec![micros(Some("UTC")), micros(None)]
+        );
+        // The other side takes the type the string meets: binary here, and the
+        // wider string type there.
+        assert_eq!(
+            c(micros(None), DataType::Binary),
+            vec![micros(None), DataType::Binary]
+        );
+        assert_eq!(
+            c(decimal.clone(), DataType::LargeUtf8),
+            vec![decimal.clone(), DataType::LargeUtf8]
+        );
+        assert_eq!(
+            c(DataType::Null, decimal.clone()),
+            vec![DataType::Utf8, decimal.clone()]
+        );
+        assert_eq!(
+            c(decimal.clone(), DataType::Int32),
+            vec![decimal, DataType::Utf8]
+        );
+
+        // Floating-point arguments are still rejected.
+        assert!(f.coerce_types(&[micros(None), DataType::Float64]).is_err());
+        assert!(
+            f.coerce_types(&[DataType::Float32, DataType::Utf8])
+                .is_err()
+        );
+    }
+
+    /// 2024-01-15 12:30:45.12 UTC, in microseconds since the epoch.
+    const MICROS: i64 = 1_705_321_845_120_000;
+
+    #[test]
+    fn test_contains_timestamp_ntz() {
+        let haystack = || arr(TimestampMicrosecondArray::from(vec![Some(MICROS), None]));
+        // A timestamp is written with a space and without trailing zeros of
+        // its fraction.
+        for (needle, expected) in [
+            ("2024-01-15 12:30:45.12", Some(true)),
+            (" ", Some(true)),
+            (".120", Some(false)),
+            ("T", Some(false)),
+        ] {
+            let res = invoke_array(vec![haystack(), utf8(Some(needle))], 2);
+            assert_eq!(
+                res,
+                BooleanArray::from(vec![expected, None]),
+                "needle {needle:?}"
+            );
+        }
+
+        // A timestamp needle, and a column of needles
+        let res = invoke_array(
+            vec![
+                utf8(Some("on 2024-01-15 12:30:45.12 UTC")),
+                arr(TimestampMicrosecondArray::from(vec![Some(MICROS), None])),
+            ],
+            2,
+        );
+        assert_eq!(res, BooleanArray::from(vec![Some(true), None]));
+
+        // Both arguments are timestamps
+        let res = invoke(
+            vec![
+                ColumnarValue::Scalar(ScalarValue::TimestampMicrosecond(
+                    Some(MICROS),
+                    None,
+                )),
+                ColumnarValue::Scalar(ScalarValue::TimestampMicrosecond(
+                    Some(MICROS),
+                    None,
+                )),
+            ],
+            3,
+        )
+        .unwrap();
+        assert!(matches!(
+            res,
+            ColumnarValue::Scalar(ScalarValue::Boolean(Some(true)))
+        ));
+    }
+
+    #[test]
+    fn test_contains_timestamp_in_session_timezone() {
+        let haystack = || {
+            arr(TimestampMicrosecondArray::from(vec![Some(MICROS)]).with_timezone("UTC"))
+        };
+        let in_timezone = |timezone: &str, needle: &str| {
+            let mut config = ConfigOptions::default();
+            config.execution.time_zone = Some(timezone.parse().unwrap());
+            match invoke_with_config(vec![haystack(), utf8(Some(needle))], 1, config)
+                .unwrap()
+            {
+                ColumnarValue::Array(a) => {
+                    a.as_any().downcast_ref::<BooleanArray>().unwrap().value(0)
+                }
+                ColumnarValue::Scalar(s) => panic!("expected array, got {s:?}"),
+            }
+        };
+        assert!(in_timezone("UTC", "12:30:45.12"));
+        assert!(in_timezone("Asia/Tokyo", "21:30:45.12"));
+        assert!(!in_timezone("Asia/Tokyo", "12:30"));
+        assert!(in_timezone("America/New_York", "2024-01-15 07:30:45.12"));
+    }
+
+    #[test]
+    fn test_contains_timestamp_with_binary() {
+        // A timestamp and binary are compared as bytes, so the string form of
+        // the timestamp is cast to binary.
+        let res = invoke_array(
+            vec![
+                arr(TimestampMicrosecondArray::from(vec![Some(MICROS)])),
+                ColumnarValue::Scalar(ScalarValue::Binary(Some(b"45.12".to_vec()))),
+            ],
+            1,
+        );
+        assert_eq!(res, BooleanArray::from(vec![true]));
+
+        let res = invoke_array(
+            vec![
+                ColumnarValue::Scalar(ScalarValue::LargeBinary(Some(b"45.12".to_vec()))),
+                arr(TimestampMicrosecondArray::from(vec![Some(MICROS)])),
+            ],
+            1,
+        );
+        assert_eq!(res, BooleanArray::from(vec![false]));
+    }
+
+    #[test]
+    fn test_contains_decimal() {
+        // 0.0000001 as DECIMAL(10,8). Spark writes it as '0.00000010' with ANSI
+        // mode on, and as '1.0E-7' with it off.
+        let haystack = || {
+            arr(Decimal128Array::from(vec![Some(10), None])
+                .with_precision_and_scale(10, 8)
+                .unwrap())
+        };
+        let mut ansi = ConfigOptions::default();
+        ansi.execution.enable_ansi_mode = true;
+        for (needle, expected) in [("0.00000010", true), ("E", false), (".0000001", true)]
+        {
+            let res =
+                invoke_with_config(vec![haystack(), utf8(Some(needle))], 2, ansi.clone())
+                    .unwrap();
+            let ColumnarValue::Array(res) = res else {
+                panic!("expected array")
+            };
+            assert_eq!(
+                res.as_any().downcast_ref::<BooleanArray>().unwrap(),
+                &BooleanArray::from(vec![Some(expected), None]),
+                "needle {needle:?}"
+            );
+        }
+
+        // With ANSI mode off the cast is not ported yet. It fails rather than
+        // fall back on Arrow's different text.
+        let err = invoke(vec![haystack(), utf8(Some("E"))], 2).unwrap_err();
+        assert!(
+            err.to_string().contains("not implemented yet"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
