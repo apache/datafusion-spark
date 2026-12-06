@@ -17,7 +17,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 
 ## Scalar Functions
 
-- [Math Functions](scalar/math.md) (28)
+- [Math Functions](scalar/math.md) (29)
 - [Conditional Functions](scalar/conditional.md) (2)
 - [String Functions](scalar/string.md) (18)
 - [Binary String Functions](scalar/binary_string.md) (5)
@@ -138,6 +138,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [soundex](scalar/string.md#soundex)
 - [space](scalar/string.md#space)
 - [spark_cast](scalar/other.md#spark_cast)
+- [sqrt](scalar/math.md#sqrt)
 - [stack](scalar/other.md#stack)
 - [substr](scalar/string.md#substr)
 - [substring](scalar/string.md#substring)
