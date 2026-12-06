@@ -27,7 +27,9 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant_always_n
     description = "Returns the sign of `expr` as a DOUBLE: `-1.0` if it is negative, `1.0` if it \
         is positive, and `expr` itself if it is zero, so `-0.0` stays `-0.0`. DataFusion's own \
         `signum` returns `0.0` for both zeros. Returns NaN if `expr` is NaN. Numeric arguments \
-        are cast to DOUBLE. Returns NULL if the input is NULL.",
+        are cast to DOUBLE, so a FLOAT argument returns a DOUBLE, where DataFusion's `signum` \
+        returns a FLOAT. Returns NULL if the input is NULL. Interval arguments, which Spark \
+        accepts, are not supported yet: https://github.com/apache/datafusion-spark/issues/471",
     syntax_example = "signum(expr)",
     sql_example = r#"```sql
 > SELECT signum(40);
