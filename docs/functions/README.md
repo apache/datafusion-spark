@@ -125,6 +125,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [quote](scalar/string.md#quote)
 - [rint](scalar/math.md#rint)
 - [round](scalar/math.md#round)
+- [rpad](scalar/string.md#rpad)
 - [sec](scalar/math.md#sec)
 - [second](scalar/time_and_date.md#second)
 - [sha](scalar/hashing.md#sha)

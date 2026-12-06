@@ -33,6 +33,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [make_valid_utf8](#make_valid_utf8)
 - [printf](#printf)
 - [quote](#quote)
+- [rpad](#rpad)
 - [soundex](#soundex)
 - [space](#space)
 - [substr](#substr)
@@ -437,6 +438,38 @@ quote(str)
 NULL
 ```
 
+## `rpad`
+
+Returns `str` right-padded with `pad` to a length of `len`. If `str` is longer than `len`, it is truncated to its first `len` characters (or bytes for binary input). Lengths count UTF-8 code points for strings, so a surrogate pair is one character and combining marks count separately; they count bytes for binary input. A `len` of 0 or less returns an empty string, and an empty `pad` never pads. NULL in any argument returns NULL. Unlike DataFusion's `rpad`, `len` is INT, binary input is accepted with a default pad of X'00', and other atomic values are cast to STRING. A negative `len` raises an error for binary input, mirroring Spark's `NegativeArraySizeException`.
+
+```sql
+rpad(str, len[, pad])
+```
+
+### Arguments
+
+- **str**: String or binary expression. Other atomic values are cast to STRING. NULL returns NULL.
+- **len**: Integer length to pad or truncate to. A value of 0 or less returns an empty string, except that a negative value raises an error for binary input. NULL returns NULL.
+- **pad**: Optional string or binary pad. Defaults to a single space for strings and X'00' for binary input. An empty pad never pads. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT rpad('hi', 5, '??');
+hi???
+> SELECT rpad('hi', 1, '??');
+h
+> SELECT concat('[', rpad('hi', 5), ']');
+[hi   ]
+> SELECT rpad('hi', 5, 'xy');
+hixyx
+> SELECT hex(rpad(unhex('aabb'), 5));
+AABB000000
+> SELECT rpad('hi', -5, 'xy');
+-- empty string
+> SELECT rpad('hi', NULL);
+NULL
+```
 ## `soundex`
 
 Returns the four-character Soundex code of `str`: its first letter in upper case followed by three digits, padded with `0`. Letters are matched case-insensitively. A string that does not start with an ASCII letter (for example a digit, space, symbol or `Ñ`) is returned unchanged, as is the empty string. NULL returns NULL. DataFusion has no built-in equivalent.
