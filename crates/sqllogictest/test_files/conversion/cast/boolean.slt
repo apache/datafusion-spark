@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# Casts from BOOLEAN with spark_cast
+
+## Numeric types: true is 1 and false is 0
+
+query IIII
+SELECT spark_cast(true, 'tinyint'), spark_cast(true, 'smallint'),
+       spark_cast(true, 'int'), spark_cast(true, 'bigint');
+----
+1 1 1 1
+
+query RR
+SELECT spark_cast(true, 'float'), spark_cast(false, 'double');
+----
+1 0
+
+query IIRR
+SELECT spark_cast(a, 'tinyint'), spark_cast(a, 'bigint'), spark_cast(a, 'float'), spark_cast(a, 'double')
+FROM (VALUES (true), (false), (CAST(NULL AS BOOLEAN))) AS t(a);
+----
+1 1 1 1
+0 0 0 0
+NULL NULL NULL NULL
+
+## STRING
+
+query T
+SELECT spark_cast(a, 'string') FROM (VALUES (true), (false), (CAST(NULL AS BOOLEAN))) AS t(a);
+----
+true
+false
+NULL
+
+## TIMESTAMP: true is 1 microsecond after the epoch, not 1 second. Spark only
+## allows this cast in LEGACY mode (see the ANSI section below).
+
+query P
+SELECT spark_cast(a, 'timestamp') FROM (VALUES (true), (false), (CAST(NULL AS BOOLEAN))) AS t(a);
+----
+1970-01-01T00:00:00.000001Z
+1970-01-01T00:00:00Z
+NULL
+
+## DECIMAL
+
+query RR
+SELECT spark_cast(true, 'decimal(10, 2)'), spark_cast(false, 'decimal(10, 2)');
+----
+1.00 0.00
+
+# 1 needs one integral digit, so true does not fit DECIMAL(1, 1) and is NULL
+# outside ANSI mode. false is 0, which always fits.
+query R
+SELECT spark_cast(a, 'decimal(1, 1)') FROM (VALUES (true), (false), (CAST(NULL AS BOOLEAN))) AS t(a);
+----
+NULL
+0.0
+NULL
+
+# The widest boundary of the rule: DECIMAL(38, 37) has one integral digit and
+# DECIMAL(38, 38) has none.
+query RR
+SELECT spark_cast(true, 'decimal(38, 37)'), spark_cast(true, 'decimal(38, 38)');
+----
+1.0000000000000000000000000000000000000 NULL
+
+## Casts Spark does not support from BOOLEAN
+
+statement error Spark-compatible cast from BOOLEAN to TIMESTAMP_NTZ is not supported
+SELECT spark_cast(true, 'timestamp_ntz');
+
+statement error Spark-compatible cast from BOOLEAN to DATE is not supported
+SELECT spark_cast(true, 'date');
+
+statement error Spark-compatible cast from BOOLEAN to BINARY is not supported
+SELECT spark_cast(true, 'binary');
+
+## ANSI mode
+
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query IRT
+SELECT spark_cast(a, 'int'), spark_cast(a, 'decimal(10, 2)'), spark_cast(a, 'string')
+FROM (VALUES (true), (false), (CAST(NULL AS BOOLEAN))) AS t(a);
+----
+1 1.00 true
+0 0.00 false
+NULL NULL NULL
+
+statement error \[NUMERIC_VALUE_OUT_OF_RANGE\.WITH_SUGGESTION\]\s+1 cannot be represented as Decimal\(1, 1\)
+SELECT spark_cast(a, 'decimal(1, 1)') FROM (VALUES (true), (false)) AS t(a);
+
+query R
+SELECT spark_cast(true, 'decimal(38, 37)');
+----
+1.0000000000000000000000000000000000000
+
+statement error \[NUMERIC_VALUE_OUT_OF_RANGE\.WITH_SUGGESTION\]\s+1 cannot be represented as Decimal\(38, 38\)
+SELECT spark_cast(true, 'decimal(38, 38)');
+
+# Spark rejects BOOLEAN to TIMESTAMP outside LEGACY mode
+statement error Spark-compatible cast from BOOLEAN to TIMESTAMP is not supported
+SELECT spark_cast(true, 'timestamp');
+
+# Only true is out of range
+query R
+SELECT spark_cast(a, 'decimal(1, 1)') FROM (VALUES (false), (CAST(NULL AS BOOLEAN))) AS t(a);
+----
+0.0
+NULL
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;

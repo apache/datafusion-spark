@@ -61,7 +61,8 @@ impl ParseUrl {
     ///   - `"AUTHORITY"` - The authority component (host:port)
     ///   - `"USERINFO"` - The user information (username:password)
     /// * `key` - Optional parameter used only with `"QUERY"`. When provided, extracts
-    ///   the value of the specific query parameter with this key name.
+    ///   the value of the specific query parameter with this key name. With any
+    ///   other part, the result is `None`, as in Spark.
     ///
     /// # Returns
     ///
@@ -69,6 +70,12 @@ impl ParseUrl {
     /// * `Ok(None)` - If the requested component doesn't exist
     /// * `Err(DataFusionError)` - If the URL is malformed and cannot be parsed
     fn parse(value: &str, part: &str, key: Option<&str>) -> Result<Option<String>> {
+        // Spark returns NULL for a key with any part other than QUERY. It checks
+        // this before parsing the URL, so an invalid URL also gives NULL here,
+        // even in ANSI mode.
+        if key.is_some() && part != "QUERY" {
+            return Ok(None);
+        }
         let url: std::result::Result<Url, ParseError> = Url::parse(value);
         if url == Err(ParseError::RelativeUrlWithoutBase) {
             return if !value.contains("://") {
@@ -379,6 +386,9 @@ mod tests {
 
         let got_c = ParseUrl::parse("https://ex.com/p?a=1&b=2", "QUERY", Some("c"))?;
         assert_eq!(got_c, None);
+
+        let got_host = ParseUrl::parse("https://ex.com/p?a=1&b=2", "HOST", Some("a"))?;
+        assert_eq!(got_host, None);
         Ok(())
     }
 

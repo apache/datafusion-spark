@@ -19,7 +19,7 @@ Part of the [datafusion-spark function reference](../README.md).
 
 ## `if`
 
-Returns `expr1` if `cond` is true, and `expr2` otherwise. A NULL condition counts as false. It is rewritten to `CASE WHEN cond THEN expr1 ELSE expr2 END`, so an error such as division by zero in the branch that isn't taken is not raised. `expr1` and `expr2` are coerced to a common type (`if(true, 10, 20.5)` returns a DOUBLE). It is an error if `cond` is not a boolean or NULL. DataFusion has no built-in `if`.
+Returns `expr1` if `cond` is true, and `expr2` otherwise. A NULL condition counts as false. It is rewritten to `CASE WHEN cond THEN expr1 ELSE expr2 END`, so an error such as division by zero in the branch that isn't taken is not raised. `expr1` and `expr2` are coerced to a common type (`if(true, 10, 20.5)` returns a DOUBLE). When one of them is a string, it is cast to the type of the other with `datafusion.execution.enable_ansi_mode` on (`if(true, 1, '2')` returns a BIGINT), and the other is cast to a string with it off. With it off, mixing a BOOLEAN or BINARY with a string is an error, as is any other pair with no common type. It is an error if `cond` is not a boolean or NULL. DataFusion has no built-in `if`.
 
 ```sql
 if(cond, expr1, expr2)

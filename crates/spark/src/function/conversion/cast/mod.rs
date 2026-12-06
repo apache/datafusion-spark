@@ -15,6 +15,7 @@
 //! than falling through to Arrow's cast and producing a result that differs
 //! from Spark's.
 
+mod boolean;
 mod data_type;
 mod numeric;
 mod udf;
@@ -35,6 +36,7 @@ use datafusion_expr::ColumnarValue;
 use crate::function::timezone_utils::{local_to_timestamp, timestamp_to_local};
 use crate::function::type_coercion::spark_sql_type;
 use crate::{EvalMode, SparkTimeZone};
+use boolean::cast_boolean;
 use numeric::{cast_float_to_timestamp, cast_int_to_timestamp};
 use utils::remove_trailing_zeroes;
 
@@ -185,6 +187,19 @@ pub(crate) fn cast_array(
         // A NULL array has no values, so Arrow's cast only changes the type.
         (Null, _) => arrow_cast(&array),
 
+        // Every cast Spark supports from BOOLEAN. Spark has no cast from BOOLEAN
+        // to TIMESTAMP_NTZ, BINARY or DATE.
+        (
+            Boolean,
+            Int8 | Int16 | Int32 | Int64 | Float32 | Float64 | Utf8 | Decimal128(_, _),
+        ) => cast_boolean(&array, to_type, eval_mode),
+        // BOOLEAN to TIMESTAMP is in Spark's `Cast.canCast` but not in
+        // `canAnsiCast`, which `canTryCast` uses for scalar types, so Spark
+        // only allows it in LEGACY mode.
+        (Boolean, Timestamp(_, Some(_))) if eval_mode == Legacy => {
+            cast_boolean(&array, to_type, eval_mode)
+        }
+
         // Numbers are seconds since the epoch. Spark has no cast from a number
         // to TIMESTAMP_NTZ.
         (Int8 | Int16 | Int32 | Int64, Timestamp(_, tz @ Some(_))) => {
@@ -262,8 +277,8 @@ pub(crate) fn cast_array(
             | Date32
             | Timestamp(_, _),
         )
-        | (Boolean | Decimal128(_, _), Timestamp(_, Some(_)))
-        | (Boolean | Int8 | Int16 | Int32 | Int64, Decimal128(_, _))
+        | (Decimal128(_, _), Timestamp(_, Some(_)))
+        | (Int8 | Int16 | Int32 | Int64, Decimal128(_, _))
         | (Int8 | Int16 | Int32 | Int64, Binary)
         | (Float32 | Float64, Decimal128(_, _) | Utf8)
         | (Decimal128(_, _), Boolean | Float32 | Float64)
@@ -314,11 +329,8 @@ fn not_yet_ported(
 /// this.
 fn is_datafusion_spark_compatible(from_type: &DataType, to_type: &DataType) -> bool {
     use DataType::*;
+    // BOOLEAN is absent: `cast_array` handles every cast Spark supports from it.
     match from_type {
-        Boolean => matches!(
-            to_type,
-            Int8 | Int16 | Int32 | Int64 | Float32 | Float64 | Utf8
-        ),
         Int8 | Int16 | Int32 | Int64 => matches!(
             to_type,
             Boolean | Int8 | Int16 | Int32 | Int64 | Float32 | Float64 | Utf8

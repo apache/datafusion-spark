@@ -2,13 +2,413 @@
 # SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 # SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
-# This file was originally created by a porting script from:
-#   https://github.com/lakehq/sail/tree/43b6ed8221de5c4c4adbedbb267ae1351158b43c/crates/sail-spark-connect/tests/gold_data/function
-# This file is part of the implementation of the datafusion-spark function library.
-# For more information, please see:
-#   https://github.com/apache/datafusion/issues/15914
+# Expected results were checked against Spark 4.2.0. `StringTranslate` has the same code for the
+# UTF8_BINARY collation from Spark 3.5 to 4.2 (4.0 only added the collation-aware variants), but
+# these results were not run on Spark 3.5, 4.0 or 4.1.
 
-## Original Query: SELECT translate('AaBbCc', 'abc', '123');
-## PySpark 3.5.5 Result: {'translate(AaBbCc, abc, 123)': 'A1B2C3', 'typeof(translate(AaBbCc, abc, 123))': 'string', 'typeof(AaBbCc)': 'string', 'typeof(abc)': 'string', 'typeof(123)': 'string'}
-#query
-#SELECT translate('AaBbCc'::string, 'abc'::string, '123'::string);
+query T
+SELECT translate(CAST('AaBbCc' AS string), CAST('abc' AS string), CAST('123' AS string));
+----
+A1B2C3
+
+query T
+SELECT translate(CAST('12345' AS string), CAST('14' AS string), CAST('ax' AS string));
+----
+a23x5
+
+query T
+SELECT translate(CAST('' AS string), CAST('14' AS string), CAST('ax' AS string));
+----
+(empty)
+
+query T
+SELECT translate(CAST('translate' AS string), CAST('rnlt' AS string), CAST('123' AS string));
+----
+1a2s3ae
+
+query T
+SELECT translate(CAST('translate' AS string), CAST('rnlt' AS string), CAST('12' AS string));
+----
+1a2sae
+
+# An empty `from` changes nothing, and an empty `to` deletes every character of `from`.
+query TTT
+SELECT translate(CAST('translate' AS string), CAST('' AS string), CAST('123' AS string)), translate(CAST('translate' AS string), CAST('rnlt' AS string), CAST('' AS string)), translate(CAST('hello' AS string), CAST('' AS string), CAST('' AS string));
+----
+translate asae hello
+
+# Characters of `from` past the end of `to` are deleted, and extra `to` characters are ignored.
+query TT
+SELECT translate(CAST('abc' AS string), CAST('abc' AS string), CAST('x' AS string)), translate(CAST('abc' AS string), CAST('abc' AS string), CAST('xyzw' AS string));
+----
+x xyz
+
+# The first position of a repeated character decides its mapping.
+query TT
+SELECT translate(CAST('abcd' AS string), CAST('aba' AS string), CAST('123' AS string)), translate(CAST('abcd' AS string), CAST('aba' AS string), CAST('12' AS string));
+----
+12cd 12cd
+
+# Matching is case-sensitive.
+query T
+SELECT translate(CAST('ABCabc' AS string), CAST('abc' AS string), CAST('123' AS string));
+----
+ABC123
+
+query T
+SELECT translate(CAST('花花世界' AS string), CAST('花界' AS string), CAST('ab' AS string));
+----
+aa世b
+
+# Characters are code points, so a supplementary character (a surrogate pair in Java) is one character.
+query T
+SELECT translate(CAST('𠀋xyza𩹉c123b𠮷𩸽' AS string), CAST('𩸽a𠮷b𠀋c𩹉c' AS string), CAST('1🌻2🌷🐕🐈🌸' AS string));
+----
+🐕xyz🌻🌸🐈123🌷21
+
+# A combining mark is a separate code point: the input below is 'cafe' followed by U+0301.
+query TI
+SELECT translate(CAST('café' AS string), CAST('e' AS string), CAST('E' AS string)), length(translate(CAST('café' AS string), CAST('e' AS string), CAST('E' AS string)));
+----
+cafÉ 5
+
+query T
+SELECT translate(CAST('café' AS string), CAST('́' AS string), CAST('' AS string));
+----
+cafe
+
+# A ligature is one code point and is not decomposed.
+query T
+SELECT translate(CAST('ﬁ' AS string), CAST('f' AS string), CAST('x' AS string));
+----
+ﬁ
+
+# Spark marks a deletion with U+0000, so a character mapped to U+0000 is deleted rather than
+# replaced with U+0000.
+query TI
+SELECT translate(CAST('abc' AS string), CAST('b' AS string), char(CAST(0 AS int))), length(translate(CAST('abc' AS string), CAST('b' AS string), char(CAST(0 AS int))));
+----
+ac 2
+
+query TTT
+SELECT translate(CAST('hello' AS string), CAST('l' AS string), char(CAST(0 AS int))), translate(CAST('abc' AS string), CAST('ab' AS string), concat(char(CAST(0 AS int)), CAST('x' AS string))), translate(CAST('abca' AS string), CAST('aa' AS string), concat(CAST('x' AS string), char(CAST(0 AS int))));
+----
+heo xc xbcx
+
+# The first mapping of a character wins even when it is a deletion.
+query T
+SELECT translate(CAST('aXa' AS string), CAST('aa' AS string), concat(char(CAST(0 AS int)), CAST('x' AS string)));
+----
+X
+
+# U+0000 in `from` or in the input is an ordinary character.
+query TT
+SELECT translate(concat(CAST('a' AS string), char(CAST(0 AS int)), CAST('b' AS string)), char(CAST(0 AS int)), CAST('x' AS string)), translate(concat(CAST('a' AS string), char(CAST(0 AS int)), CAST('b' AS string)), concat(CAST('a' AS string), char(CAST(0 AS int))), CAST('y' AS string));
+----
+axb yb
+
+query TI
+SELECT replace(translate(concat(CAST('a' AS string), char(CAST(0 AS int)), CAST('b' AS string)), CAST('a' AS string), CAST('y' AS string)), char(CAST(0 AS int)), CAST('#' AS string)), length(translate(concat(CAST('a' AS string), char(CAST(0 AS int)), CAST('b' AS string)), CAST('a' AS string), CAST('y' AS string)));
+----
+y#b 3
+
+query TTTT
+SELECT translate(CAST(NULL AS string), CAST('a' AS string), CAST('b' AS string)), translate(CAST('abc' AS string), CAST(NULL AS string), CAST('b' AS string)), translate(CAST('abc' AS string), CAST('a' AS string), CAST(NULL AS string)), translate(NULL, NULL, NULL);
+----
+NULL NULL NULL NULL
+
+query T
+SELECT translate(s, CAST('el' AS string), CAST('ip' AS string)) FROM (VALUES (CAST('hello' AS string)), (CAST('' AS string)), (CAST(NULL AS string)), (CAST('yellow' AS string))) AS t(s);
+----
+hippo
+(empty)
+NULL
+yippow
+
+query T
+SELECT translate(CAST('hello' AS string), f, t) FROM (VALUES (CAST('el' AS string), CAST('ip' AS string)), (CAST('aeiou' AS string), CAST('12345' AS string)), (CAST(NULL AS string), CAST('b' AS string)), (CAST('l' AS string), CAST(NULL AS string)), (CAST('' AS string), CAST('' AS string))) AS t(f, t);
+----
+hippo
+h2ll4
+NULL
+NULL
+hello
+
+# The mapping can change from row to row, and the result does not depend on the order of the rows.
+query T
+SELECT translate(s, f, t) FROM (VALUES (CAST('hello' AS string), CAST('el' AS string), CAST('ip' AS string)), (CAST('hello' AS string), CAST('aeiou' AS string), CAST('12345' AS string)), (CAST('' AS string), CAST('a' AS string), CAST('b' AS string)), (CAST(NULL AS string), CAST('a' AS string), CAST('b' AS string)), (CAST('hello' AS string), CAST(NULL AS string), CAST('b' AS string)), (CAST('hello' AS string), CAST('l' AS string), CAST(NULL AS string)), (CAST('hello' AS string), CAST('' AS string), CAST('' AS string)), (CAST('abc' AS string), CAST('abc' AS string), CAST('x' AS string)), (CAST('abcd' AS string), CAST('aba' AS string), CAST('123' AS string)), (CAST('hello' AS string), CAST('el' AS string), CAST('ip' AS string))) AS t(s, f, t);
+----
+hippo
+h2ll4
+(empty)
+NULL
+NULL
+NULL
+hello
+x
+12cd
+hippo
+
+query T
+SELECT translate(s, f, CAST('xy' AS string)) FROM (VALUES (CAST('abc' AS string), CAST('ab' AS string)), (CAST('abc' AS string), CAST('ba' AS string)), (CAST(NULL AS string), CAST('a' AS string)), (CAST('abc' AS string), CAST(NULL AS string))) AS t(s, f);
+----
+xyc
+yxc
+NULL
+NULL
+
+query T
+SELECT translate(s, CAST('ab' AS string), t) FROM (VALUES (CAST('abc' AS string), CAST('xy' AS string)), (CAST('abc' AS string), CAST('x' AS string)), (CAST('abc' AS string), CAST(NULL AS string)), (CAST(NULL AS string), CAST('z' AS string))) AS t(s, t);
+----
+xyc
+xc
+NULL
+NULL
+
+# U+0000 in `to` for each combination of scalar and column arguments. The all-scalar case is above.
+query T
+SELECT translate(s, CAST('abc' AS string), concat(CAST('x' AS string), char(CAST(0 AS int)), CAST('y' AS string))) FROM (VALUES (CAST('aabbcc' AS string)), (CAST('' AS string)), (CAST(NULL AS string))) AS t(s);
+----
+xxyy
+(empty)
+NULL
+
+query T
+SELECT translate(CAST('abcabc' AS string), f, concat(CAST('x' AS string), char(CAST(0 AS int)))) FROM (VALUES (CAST('ab' AS string)), (CAST('ba' AS string)), (CAST('aa' AS string)), (CAST(NULL AS string))) AS t(f);
+----
+xcxc
+xcxc
+xbcxbc
+NULL
+
+query T
+SELECT translate(CAST('abcabc' AS string), CAST('ab' AS string), t) FROM (VALUES (concat(CAST('x' AS string), char(CAST(0 AS int)))), (concat(char(CAST(0 AS int)), CAST('y' AS string))), (CAST('xy' AS string)), (CAST(NULL AS string))) AS t(t);
+----
+xcxc
+ycyc
+xycxyc
+NULL
+
+query T
+SELECT translate(s, f, t) FROM (VALUES (CAST('abc' AS string), CAST('abc' AS string), concat(CAST('x' AS string), char(CAST(0 AS int)), CAST('z' AS string))), (CAST('abc' AS string), CAST('abc' AS string), CAST('xyz' AS string)), (CAST('hello' AS string), CAST('l' AS string), char(CAST(0 AS int))), (CAST(NULL AS string), CAST('a' AS string), char(CAST(0 AS int))), (CAST('abc' AS string), CAST(NULL AS string), char(CAST(0 AS int))), (CAST('aXa' AS string), CAST('aa' AS string), concat(char(CAST(0 AS int)), CAST('x' AS string)))) AS t(s, f, t);
+----
+xz
+xyz
+heo
+NULL
+NULL
+X
+
+query T
+SELECT translate(s, f, concat(CAST('x' AS string), char(CAST(0 AS int)))) FROM (VALUES (CAST('abcab' AS string), CAST('ab' AS string)), (CAST('abcab' AS string), CAST('ba' AS string)), (CAST('abc' AS string), CAST(NULL AS string)), (CAST(NULL AS string), CAST('a' AS string))) AS t(s, f);
+----
+xcx
+xcx
+NULL
+NULL
+
+query T
+SELECT translate(s, CAST('ab' AS string), t) FROM (VALUES (CAST('abcab' AS string), concat(CAST('x' AS string), char(CAST(0 AS int)))), (CAST('abcab' AS string), concat(char(CAST(0 AS int)), CAST('y' AS string))), (CAST('abc' AS string), CAST(NULL AS string)), (CAST(NULL AS string), char(CAST(0 AS int)))) AS t(s, t);
+----
+xcx
+ycy
+NULL
+NULL
+
+query T
+SELECT translate(CAST('abcab' AS string), f, t) FROM (VALUES (CAST('ab' AS string), concat(CAST('x' AS string), char(CAST(0 AS int)))), (CAST('ba' AS string), concat(CAST('x' AS string), char(CAST(0 AS int)))), (CAST('aa' AS string), concat(char(CAST(0 AS int)), CAST('x' AS string))), (CAST('ab' AS string), CAST(NULL AS string))) AS t(f, t);
+----
+xcx
+xcx
+bcb
+NULL
+
+# U+0000 in `from` or in the input, as columns.
+query T
+SELECT replace(translate(s, f, t), char(CAST(0 AS int)), CAST('#' AS string)) FROM (VALUES (concat(CAST('a' AS string), char(CAST(0 AS int)), CAST('b' AS string)), char(CAST(0 AS int)), CAST('x' AS string)), (concat(CAST('a' AS string), char(CAST(0 AS int)), CAST('b' AS string)), concat(CAST('a' AS string), char(CAST(0 AS int))), CAST('y' AS string)), (concat(CAST('a' AS string), char(CAST(0 AS int)), CAST('b' AS string)), concat(char(CAST(0 AS int)), CAST('b' AS string)), concat(char(CAST(0 AS int)), CAST('z' AS string))), (concat(CAST('a' AS string), char(CAST(0 AS int)), CAST('b' AS string)), CAST('q' AS string), CAST('r' AS string))) AS t(s, f, t);
+----
+axb
+yb
+az
+a#b
+
+# A sliced column whose values buffer has U+0000 outside the slice, and one with U+0000 inside it.
+query T
+SELECT translate(s, f, t) FROM (VALUES (CAST('abc' AS string), CAST('b' AS string), char(CAST(0 AS int))), (CAST('abc' AS string), CAST('ab' AS string), CAST('x' AS string)), (CAST('hello' AS string), CAST('l' AS string), CAST('L' AS string)), (CAST('zzz' AS string), CAST('z' AS string), CAST('y' AS string))) AS t(s, f, t) LIMIT 2 OFFSET 1;
+----
+xc
+heLLo
+
+query T
+SELECT translate(s, f, t) FROM (VALUES (CAST('zzz' AS string), CAST('z' AS string), CAST('y' AS string)), (CAST('abc' AS string), CAST('b' AS string), char(CAST(0 AS int))), (CAST('hello' AS string), CAST('l' AS string), CAST('L' AS string)), (CAST('zzz' AS string), CAST('z' AS string), char(CAST(0 AS int)))) AS t(s, f, t) LIMIT 2 OFFSET 1;
+----
+ac
+heLLo
+
+# Non-ASCII characters on both sides of a deletion, so DataFusion uses its `char` map rather than its
+# byte table, for scalar `from` and `to` and for columns.
+query T
+SELECT translate(CAST('𩸽a花x' AS string), CAST('𩸽a花' AS string), concat(CAST('🐕' AS string), char(CAST(0 AS int)), CAST('界' AS string)));
+----
+🐕界x
+
+query T
+SELECT translate(s, CAST('花a' AS string), concat(CAST('世' AS string), char(CAST(0 AS int)))) FROM (VALUES (CAST('花a花b' AS string)), (CAST('aaa' AS string)), (CAST('x' AS string))) AS t(s);
+----
+世世b
+(empty)
+x
+
+query T
+SELECT translate(s, f, t) FROM (VALUES (CAST('𩸽a花x' AS string), CAST('𩸽a花' AS string), concat(CAST('🐕' AS string), char(CAST(0 AS int)), CAST('界' AS string))), (CAST('花花a世' AS string), CAST('a花' AS string), concat(char(CAST(0 AS int)), CAST('界' AS string))), (CAST('жжx' AS string), CAST('ж' AS string), char(CAST(0 AS int))), (CAST('世界' AS string), CAST('界世界' AS string), concat(CAST('🌸' AS string), char(CAST(0 AS int)), CAST('🐈' AS string)))) AS t(s, f, t);
+----
+🐕界x
+界界世
+x
+🌸
+
+# Every `to` is NULL.
+query T
+SELECT translate(s, CAST('a' AS string), t) FROM (VALUES (CAST('abc' AS string), CAST(NULL AS string)), (CAST('a' AS string), CAST(NULL AS string))) AS t(s, t);
+----
+NULL
+NULL
+
+# Spark casts numbers, booleans, dates, timestamps and binary values to strings.
+query TTTT
+SELECT translate(CAST(12345 AS int), CAST('14' AS string), CAST('ax' AS string)), translate(CAST(12345 AS int), CAST(14 AS int), CAST(98 AS int)), translate(CAST(12345 AS bigint), CAST('5' AS string), CAST('9' AS string)), translate(CAST(1.50 AS DECIMAL(4,2)), CAST('.' AS string), CAST(',' AS string));
+----
+a23x5 92385 12349 1,50
+
+query TTT
+SELECT translate(CAST(1.5 AS double), CAST('.' AS string), CAST(',' AS string)), translate(true, CAST('tr' AS string), CAST('TR' AS string)), translate(DATE '2024-01-02', CAST('-' AS string), CAST('/' AS string));
+----
+1,5 TRue 2024/01/02
+
+query TT
+SELECT translate(X'616263', CAST('a' AS string), CAST('x' AS string)), translate(CAST('abc' AS string), X'61', CAST('x' AS string));
+----
+xbc xbc
+
+query T
+SELECT translate(a, CAST('01' AS string), CAST('ab' AS string)) FROM (VALUES (CAST(101 AS int)), (CAST(NULL AS int))) AS t(a);
+----
+bab
+NULL
+
+# xfail spark: timestamp-to-string casting differs, Spark returns 2024-01-02_03:04:05 (https://github.com/apache/datafusion-spark/issues/88).
+query T
+SELECT translate(TIMESTAMP '2024-01-02 03:04:05', CAST(' T' AS string), CAST('_-' AS string));
+----
+2024-01-02-03:04:05
+
+# xfail spark: double-to-string casting differs, Spark returns 1.0e20 (https://github.com/apache/datafusion-spark/issues/88).
+query T
+SELECT translate(CAST(1e20 AS double), CAST('E' AS string), CAST('e' AS string));
+----
+1e20
+
+# xfail spark: float-to-string casting differs, Spark returns 1.0e-7 (https://github.com/apache/datafusion-spark/issues/88).
+query T
+SELECT translate(CAST(1e-7 AS float), CAST('E' AS string), CAST('e' AS string));
+----
+1e-7
+
+# xfail spark: decimal-to-string casting with ANSI mode off differs, Spark returns zE-18 (https://github.com/apache/datafusion-spark/issues/88).
+query T
+SELECT translate(CAST(0 AS DECIMAL(38,18)), CAST('0' AS string), CAST('z' AS string));
+----
+z.zzzzzzzzzzzzzzzzzz
+
+# xfail spark: binary-to-string casting of invalid UTF-8 differs, Spark replaces it with U+FFFD (https://github.com/apache/datafusion-spark/issues/88).
+statement error Encountered non UTF-8 data
+SELECT translate(X'FF61', CAST('a' AS string), CAST('b' AS string));
+
+# xfail spark: binary-to-string casting of invalid UTF-8 differs, Spark replaces it with U+FFFD (https://github.com/apache/datafusion-spark/issues/88).
+statement error Encountered non UTF-8 data
+SELECT translate(CAST('a' AS string), CAST('a' AS string), X'FF');
+
+# ANSI mode changes Spark's implicit-cast rules, but these types are still cast to strings, and a
+# decimal is written without an exponent.
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query TTTTT
+SELECT translate(CAST('AaBbCc' AS string), CAST('abc' AS string), CAST('123' AS string)), translate(CAST(12345 AS int), CAST(14 AS int), CAST(98 AS int)), translate(CAST(1.50 AS DECIMAL(4,2)), CAST('.' AS string), CAST(',' AS string)), translate(true, CAST('tr' AS string), CAST('TR' AS string)), translate(X'616263', CAST('a' AS string), CAST('x' AS string));
+----
+A1B2C3 92385 1,50 TRue xbc
+
+query T
+SELECT translate(a, CAST('01' AS string), CAST('ab' AS string)) FROM (VALUES (CAST(101 AS int)), (CAST(NULL AS int))) AS t(a);
+----
+bab
+NULL
+
+query TTT
+SELECT translate(CAST(12345 AS bigint), CAST('5' AS string), CAST('9' AS string)), translate(DATE '2024-01-02', CAST('-' AS string), CAST('/' AS string)), translate(CAST(0 AS DECIMAL(38,18)), CAST('0' AS string), CAST('z' AS string));
+----
+12349 2024/01/02 z.zzzzzzzzzzzzzzzzzz
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+
+# Spark rejects arrays, maps and structs in any argument.
+statement error DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE
+SELECT translate(array(CAST('a' AS string)), CAST('a' AS string), CAST('x' AS string));
+
+statement error DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE
+SELECT translate(CAST('abc' AS string), array(CAST('a' AS string)), CAST('x' AS string));
+
+statement error DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE
+SELECT translate(CAST('abc' AS string), CAST('a' AS string), array(CAST('x' AS string)));
+
+statement error DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE
+SELECT translate(struct(CAST('a' AS string)), CAST('a' AS string), CAST('x' AS string));
+
+statement error DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE
+SELECT translate(map(CAST('a' AS string), CAST('b' AS string)), CAST('a' AS string), CAST('x' AS string));
+
+statement error WRONG_NUM_ARGS
+SELECT translate(CAST('abc' AS string), CAST('a' AS string));
+
+# The result has the layout of `input`. `from` and `to` may use any string layout.
+query TTT
+SELECT translate(arrow_cast(CAST('abc' AS string), 'LargeUtf8'), CAST('a' AS string), CAST('x' AS string)), translate(arrow_cast(CAST('abc' AS string), 'Utf8View'), CAST('a' AS string), CAST('x' AS string)), translate(CAST('abc' AS string), arrow_cast(CAST('ab' AS string), 'LargeUtf8'), arrow_cast(CAST('xy' AS string), 'Utf8View'));
+----
+xbc xbc xyc
+
+query T
+SELECT translate(arrow_cast(s, 'Utf8View'), arrow_cast(f, 'LargeUtf8'), arrow_cast(t, 'Utf8View')) FROM (VALUES (CAST('hello' AS string), CAST('el' AS string), CAST('ip' AS string)), (CAST('abc' AS string), CAST('b' AS string), char(CAST(0 AS int))), (CAST(NULL AS string), CAST('a' AS string), CAST('b' AS string))) AS t(s, f, t);
+----
+hippo
+ac
+NULL
+
+query T
+SELECT translate(arrow_cast(s, 'Dictionary(Int32, Utf8)'), CAST('el' AS string), CAST('ip' AS string)) FROM (VALUES (CAST('hello' AS string)), (CAST('yellow' AS string)), (CAST(NULL AS string))) AS t(s);
+----
+hippo
+yippow
+NULL
+
+query T
+SELECT translate(CAST('abc' AS string), arrow_cast(f, 'Dictionary(Int32, Utf8)'), arrow_cast(t, 'Dictionary(Int32, Utf8)')) FROM (VALUES (CAST('b' AS string), char(CAST(0 AS int))), (CAST('ab' AS string), CAST('xy' AS string)), (CAST(NULL AS string), CAST('z' AS string))) AS t(f, t);
+----
+ac
+xyc
+NULL
+
+query TTT
+SELECT arrow_typeof(translate(arrow_cast(CAST('abc' AS string), 'Utf8'), CAST('a' AS string), CAST('x' AS string))), arrow_typeof(translate(arrow_cast(CAST('abc' AS string), 'LargeUtf8'), CAST('a' AS string), CAST('x' AS string))), arrow_typeof(translate(arrow_cast(CAST('abc' AS string), 'Utf8View'), CAST('a' AS string), CAST('x' AS string)));
+----
+Utf8 LargeUtf8 Utf8View
+
+query T rowsort
+SELECT arrow_typeof(translate(arrow_cast(s, 'LargeUtf8'), f, t)) FROM (VALUES (CAST('abc' AS string), CAST('a' AS string), CAST('x' AS string)), (CAST(NULL AS string), CAST('a' AS string), CAST('x' AS string))) AS t(s, f, t);
+----
+LargeUtf8
+LargeUtf8
+
+# xfail spark: collations are not supported yet (https://github.com/apache/datafusion-spark/issues/299).
+statement error Unsupported ast node in sqltorel: Collate
+SELECT translate(CAST('ABC' AS string) COLLATE UTF8_LCASE, CAST('b' AS string), CAST('x' AS string));

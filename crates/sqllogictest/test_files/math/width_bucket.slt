@@ -91,7 +91,48 @@ SELECT width_bucket(5.0, 0.0, CAST('NaN' AS DOUBLE), 5)
 ----
 NULL
 
+# an infinite value is outside the bounds, as in Spark
+query II
+SELECT width_bucket(CAST('Infinity' AS DOUBLE), 0.0, 10.0, 5), width_bucket(CAST('-Infinity' AS DOUBLE), 0.0, 10.0, 5)
+----
+6 0
+
+query II
+SELECT width_bucket(CAST('Infinity' AS DOUBLE), 10.0, 0.0, 5), width_bucket(CAST('-Infinity' AS DOUBLE), 10.0, 0.0, 5)
+----
+0 6
+
+# the bounds must be finite
+query I
+SELECT width_bucket(5.0, CAST('-Infinity' AS DOUBLE), 10.0, 5)
+----
+NULL
+
+query I
+SELECT width_bucket(5.0, 0.0, CAST('Infinity' AS DOUBLE), 5)
+----
+NULL
+
 query I
 SELECT width_bucket(INTERVAL '1' YEAR, INTERVAL '5' YEAR, INTERVAL '5' YEAR, 10)
 ----
+NULL
+
+# Spark treats numBucket == Long.MaxValue as null (WidthBucket.isNull)
+query I
+SELECT width_bucket(5.0, 0.0, 10.0, 9223372036854775807);
+----
+NULL
+
+# Interval literals plan as MonthDayNano and reach the bucket_from_f64 guard
+query II
+SELECT width_bucket(INTERVAL '1' YEAR, INTERVAL '0' YEAR, INTERVAL '5' YEAR, CAST(9223372036854775807 AS BIGINT)), width_bucket(INTERVAL '1' DAY, INTERVAL '0' DAY, INTERVAL '5' DAY, CAST(9223372036854775807 AS BIGINT));
+----
+NULL NULL
+
+query I
+SELECT width_bucket(v, CAST(0.0 AS DOUBLE), CAST(10.0 AS DOUBLE), n) FROM (VALUES (CAST(5.0 AS DOUBLE), CAST(9223372036854775807 AS BIGINT)), (CAST(5.0 AS DOUBLE), CAST(3 AS BIGINT)), (CAST(NULL AS DOUBLE), CAST(9223372036854775807 AS BIGINT))) t(v, n);
+----
+NULL
+2
 NULL

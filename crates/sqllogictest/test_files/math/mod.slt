@@ -146,6 +146,131 @@ SELECT MOD(CAST(10.0 AS decimal(3,1)), CAST(3.0 AS decimal(2,1))) as mod_decimal
 ----
 1.0
 
+# The decimal result type follows Spark's Remainder.resultDecimalType, which
+# applies to the declared argument types:
+#   scale     = max(s1, s2)
+#   precision = min(p1 - s1, p2 - s2) + scale
+query T
+SELECT arrow_typeof(MOD(CAST(2.5 AS decimal(3,1)), CAST(1.2 AS decimal(2,1))));
+----
+Decimal128(2, 1)
+
+query T
+SELECT arrow_typeof(MOD(CAST(10.0 AS decimal(5,2)), CAST(3.0 AS decimal(4,1))));
+----
+Decimal128(5, 2)
+
+query R
+SELECT MOD(CAST(10.0 AS decimal(5,2)), CAST(3.0 AS decimal(4,1)));
+----
+1.00
+
+# Differing scales: the wider scale wins
+query T
+SELECT arrow_typeof(MOD(CAST(1.234 AS decimal(6,3)), CAST(2.1 AS decimal(4,1))));
+----
+Decimal128(6, 3)
+
+query R
+SELECT MOD(CAST(1.234 AS decimal(6,3)), CAST(2.1 AS decimal(4,1)));
+----
+1.234
+
+# The narrower argument decides the integer digits, and the sign follows the dividend
+query T
+SELECT arrow_typeof(MOD(-CAST(7 AS decimal(3,0)), CAST(2.5 AS decimal(10,2))));
+----
+Decimal128(5, 2)
+
+query R
+SELECT MOD(-CAST(7 AS decimal(3,0)), CAST(2.5 AS decimal(10,2)));
+----
+-2.00
+
+# A remainder is no larger than either argument, so it fits the result type even
+# when the divisor is much wider than the dividend
+query T
+SELECT arrow_typeof(MOD(-CAST(1 AS decimal(3,0)), CAST(50000000.00 AS decimal(10,2))));
+----
+Decimal128(5, 2)
+
+query R
+SELECT MOD(-CAST(1 AS decimal(3,0)), CAST(50000000.00 AS decimal(10,2)));
+----
+-1.00
+
+# The dividend does not fit the result type, so it must not be narrowed before
+# the remainder is taken
+query T
+SELECT arrow_typeof(MOD(CAST(99.9 AS decimal(3,1)), CAST(2.5 AS decimal(2,1))));
+----
+Decimal128(2, 1)
+
+query R
+SELECT MOD(CAST(99.9 AS decimal(3,1)), CAST(2.5 AS decimal(2,1)));
+----
+2.4
+
+query T
+SELECT arrow_typeof(MOD(CAST(7.5 AS decimal(3,1)), -CAST(2.0 AS decimal(2,1))));
+----
+Decimal128(2, 1)
+
+query R
+SELECT MOD(CAST(7.5 AS decimal(3,1)), -CAST(2.0 AS decimal(2,1)));
+----
+1.5
+
+# A NULL takes the other argument's decimal type
+query T
+SELECT arrow_typeof(MOD(NULL, CAST(2.5 AS decimal(10,2))));
+----
+Decimal128(10, 2)
+
+query R
+SELECT MOD(NULL, CAST(2.5 AS decimal(10,2)));
+----
+NULL
+
+query T
+SELECT arrow_typeof(MOD(CAST(2.5 AS decimal(3,1)), NULL));
+----
+Decimal128(3, 1)
+
+query R
+SELECT MOD(CAST(2.5 AS decimal(3,1)), NULL);
+----
+NULL
+
+# Array arguments, with NULLs and a zero divisor
+query T
+SELECT arrow_typeof(MOD(a, b)) FROM (VALUES (CAST(-7 AS decimal(3,0)), CAST(2.5 AS decimal(10,2)))) AS t(a, b);
+----
+Decimal128(5, 2)
+
+query R
+SELECT MOD(a, b) FROM (VALUES (CAST(-7 AS decimal(3,0)), CAST(2.5 AS decimal(10,2))), (CAST(99 AS decimal(3,0)), CAST(0.25 AS decimal(10,2))), (CAST(NULL AS decimal(3,0)), CAST(2.5 AS decimal(10,2))), (CAST(5 AS decimal(3,0)), CAST(NULL AS decimal(10,2))), (CAST(5 AS decimal(3,0)), CAST(0 AS decimal(10,2)))) AS t(a, b);
+----
+-2.00
+0.00
+NULL
+NULL
+NULL
+
+query R
+SELECT MOD(a, CAST(2.5 AS decimal(10,2))) FROM (VALUES (CAST(-7 AS decimal(3,0))), (CAST(8 AS decimal(3,0))), (CAST(NULL AS decimal(3,0)))) AS t(a);
+----
+-2.00
+0.50
+NULL
+
+query R
+SELECT MOD(CAST(-7 AS decimal(3,0)), b) FROM (VALUES (CAST(2.5 AS decimal(10,2))), (CAST(4 AS decimal(10,2))), (CAST(0 AS decimal(10,2)))) AS t(b);
+----
+-2.00
+-3.00
+NULL
+
 # Division by zero returns NULL in legacy mode (ANSI off)
 query I
 SELECT MOD(CAST(10 AS int), CAST(0 AS int)) as mod_div_zero_1;
@@ -159,6 +284,11 @@ NULL
 
 query R
 SELECT MOD(CAST(10.5 AS float8), CAST(0.0 AS float8)) as mod_div_zero_float;
+----
+NULL
+
+query R
+SELECT MOD(CAST(5 AS decimal(3,0)), CAST(0 AS decimal(10,2))) as mod_div_zero_decimal;
 ----
 NULL
 
@@ -192,6 +322,15 @@ SELECT MOD(CAST(10.5 AS float8), CAST(0.0 AS float8));
 statement error DataFusion error: Arrow error: Divide by zero error
 SELECT MOD(CAST(10.5 AS float8), -CAST(0.0 AS float8));
 
+statement error DataFusion error: Arrow error: Divide by zero error
+SELECT MOD(CAST(5 AS decimal(3,0)), CAST(0 AS decimal(10,2)));
+
+# A decimal remainder always fits its result type, so ANSI mode does not raise
+query R
+SELECT MOD(-CAST(7 AS decimal(3,0)), CAST(2.5 AS decimal(10,2)));
+----
+-2.00
+
 # A NULL dividend short-circuits to NULL before the divisor is validated
 query I
 SELECT MOD(CAST(NULL AS int), CAST(0 AS int)) as mod_null_dividend_ansi;
@@ -200,6 +339,11 @@ NULL
 
 query R
 SELECT MOD(CAST(NULL AS float8), CAST(0.0 AS float8)) as mod_null_dividend_ansi_float;
+----
+NULL
+
+query R
+SELECT MOD(CAST(NULL AS decimal(3,0)), CAST(0 AS decimal(10,2))) as mod_null_dividend_ansi_decimal;
 ----
 NULL
 

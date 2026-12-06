@@ -2,6 +2,8 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use crate::function::decimal_utils::java_big_decimal_text;
+use crate::function::float_utils::java_float_text;
 use datafusion_macros::user_doc;
 use std::fmt::Write;
 use std::sync::Arc;
@@ -1181,7 +1183,10 @@ impl ConversionSpecifier {
                     (
                         ConversionType::StringLower | ConversionType::StringUpper,
                         Some(value),
-                    ) => self.format_string(string, &value.to_string()),
+                    ) => self.format_string(
+                        string,
+                        &java_big_decimal_text(&value.to_string(), *scale),
+                    ),
                     (t, None) if t.supports_decimal() => {
                         self.format_string(string, "null")
                     }
@@ -1207,7 +1212,10 @@ impl ConversionSpecifier {
                     (
                         ConversionType::StringLower | ConversionType::StringUpper,
                         Some(value),
-                    ) => self.format_string(string, &value.to_string()),
+                    ) => self.format_string(
+                        string,
+                        &java_big_decimal_text(&value.to_string(), *scale),
+                    ),
                     (t, None) if t.supports_decimal() => {
                         self.format_string(string, "null")
                     }
@@ -1739,7 +1747,13 @@ impl ConversionSpecifier {
         if value.is_finite() {
             let mut use_scientific = false;
             let mut abs = value.abs();
-            let mut exponent = abs.log10().floor() as i32;
+            // log10(0) is -inf and the cast below would saturate to i32::MIN;
+            // Java's Formatter prints zero with exponent 0 instead.
+            let mut exponent = if abs == 0.0 {
+                0
+            } else {
+                abs.log10().floor() as i32
+            };
             let mut precision = match self.precision {
                 NumericParam::Literal(p) => p,
                 _ => 6,
@@ -1764,7 +1778,11 @@ impl ConversionSpecifier {
                         10.0_f64.powf((precision - 1 - exponent) as f64);
                     let rounded_fixed = (abs * rounding_factor).round();
                     abs = rounded_fixed / rounding_factor;
-                    exponent = abs.log10().floor() as i32;
+                    exponent = if abs == 0.0 {
+                        0
+                    } else {
+                        abs.log10().floor() as i32
+                    };
                     if exponent < -4 || exponent >= precision {
                         use_scientific = true;
                         precision -= 1;
@@ -1783,9 +1801,15 @@ impl ConversionSpecifier {
 
             if use_scientific {
                 // Manual scientific notation formatting for uppercase E
-                let mantissa = abs / 10.0_f64.powf(exponent as f64);
+                let (mantissa, exponent) =
+                    scientific_digits(abs, usize::try_from(precision).unwrap_or(0));
                 let exp_char = if upper { 'E' } else { 'e' };
-                number = format!("{mantissa:.prec$}", prec = precision as usize);
+                number = mantissa;
+                // The `#` flag forces a decimal point after the mantissa, i.e.
+                // before the exponent: `5.e+00`, not `5e+00.`.
+                if self.alt_form && !number.contains('.') {
+                    number.push('.');
+                }
                 number = format!("{number}{exp_char}{exponent:+03}");
             } else {
                 number = format!("{abs:.prec$}", prec = precision as usize);
@@ -2247,7 +2271,7 @@ impl ConversionSpecifier {
     }
 }
 
-trait FloatFormattable: std::fmt::Display {
+trait FloatFormattable: std::fmt::Display + std::fmt::LowerExp + Copy {
     fn category(&self) -> FpCategory;
 
     fn spark_string(&self) -> String {
@@ -2260,7 +2284,7 @@ trait FloatFormattable: std::fmt::Display {
                     "Infinity".to_string()
                 }
             }
-            _ => self.to_string(),
+            _ => java_float_text(*self),
         }
     }
     fn negative(&self) -> bool;
@@ -2308,6 +2332,56 @@ impl FloatBits for f64 {
         let mantissa = bits & 0x000F_FFFF_FFFF_FFFF;
         (sign, exponent, mantissa)
     }
+}
+
+/// Splits a finite, non-negative `abs` into the mantissa text and the decimal
+/// exponent that scientific notation prints, with `precision` digits after the
+/// decimal point (none, and no `.`, when `precision` is 0).
+///
+/// Like Java's `Formatter`, this rounds the shortest decimal digits that identify
+/// the `f64` (what `Double.toString` prints) half-up. Rounding `abs / 10^exp` in
+/// floating point instead rounds the binary value half-even, which differs from
+/// Java at decimal ties (`%.0e` of `8.5`), prints binary noise at large precisions
+/// (`%.20e` of `9.9999999`) and breaks for subnormals, where `10^exp` underflows to
+/// zero. Rounding digits also carries into the exponent: `9.9999999` with 6 digits
+/// is `1.000000e+01`.
+fn scientific_digits(abs: f64, precision: usize) -> (String, i32) {
+    // `{:e}` prints the shortest round-trip digits as `d[.ddd]e<exp>`, `0e0` for zero.
+    let formatted = format!("{abs:e}");
+    let (mantissa, exponent) = formatted.split_once('e').unwrap_or((&formatted, "0"));
+    let mut exponent: i32 = exponent.parse().unwrap_or(0);
+    let mut digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
+
+    let wanted = precision + 1;
+    if digits.len() > wanted {
+        let round_up = digits[wanted] >= b'5';
+        digits.truncate(wanted);
+        if round_up {
+            // Add one in the last kept digit and carry through any run of 9s.
+            match digits.iter().rposition(|d| *d != b'9') {
+                Some(i) => {
+                    digits[i] += 1;
+                    digits[i + 1..].fill(b'0');
+                }
+                None => {
+                    // Every kept digit was a 9: the value became 10^(exponent + 1).
+                    digits.fill(b'0');
+                    digits[0] = b'1';
+                    exponent += 1;
+                }
+            }
+        }
+    } else {
+        digits.resize(wanted, b'0');
+    }
+
+    let mut text = String::with_capacity(wanted + 1);
+    text.push(char::from(digits[0]));
+    if precision > 0 {
+        text.push('.');
+        text.extend(digits[1..].iter().map(|d| char::from(*d)));
+    }
+    (text, exponent)
 }
 
 /// Inserts thousands separators (`,`) into the integer part of a numeric string.
