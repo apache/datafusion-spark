@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# This file is part of the implementation of the datafusion-spark function library.
+# For more information, please see:
+#   https://github.com/apache/datafusion/issues/15914
+
+# Expected values below come from apache/datafusion-spark#192. The error is the
+# Spark 4.0+ form `[USER_RAISED_EXCEPTION] <message> SQLSTATE: P0001`; the
+# expected patterns are unanchored regexes, so they match both the DataFusion
+# rendering (`DataFusion error: Execution error: ...`) and Spark's bare rendering.
+
+# A plain message
+query error \[USER_RAISED_EXCEPTION\] custom error message SQLSTATE: P0001
+SELECT raise_error('custom error message');
+
+# NULL raises with message `null` (Spark 4.x formats the parameter as the string `null`)
+query error \[USER_RAISED_EXCEPTION\] null SQLSTATE: P0001
+SELECT raise_error(NULL);
+
+# Non-string input is cast to STRING first (ImplicitCastInputTypes)
+query error \[USER_RAISED_EXCEPTION\] 1 SQLSTATE: P0001
+SELECT raise_error(1);
+
+query error \[USER_RAISED_EXCEPTION\] 1\.5 SQLSTATE: P0001
+SELECT raise_error(1.5);
+
+query error \[USER_RAISED_EXCEPTION\] 2024-01-02 SQLSTATE: P0001
+SELECT raise_error(CAST('2024-01-02' AS DATE));
+
+# Empty string message (the runner collapses repeated spaces in `query error`
+# patterns, so the gap between the class and SQLSTATE is written as `\s+`)
+query error \[USER_RAISED_EXCEPTION\]\s+SQLSTATE: P0001
+SELECT raise_error('');
+
+# Message from a column: the first row that evaluates the expression raises
+statement ok
+CREATE TABLE raise_rows(id INT, msg STRING) AS VALUES
+    (1, 'too big: 8'),
+    (2, 'too big: 9');
+
+query error \[USER_RAISED_EXCEPTION\] too big: 8 SQLSTATE: P0001
+SELECT raise_error(msg) FROM raise_rows ORDER BY id;
+
+# NULL message from a column raises with `null`
+statement ok
+CREATE TABLE raise_null(id INT, msg STRING) AS VALUES
+    (1, CAST(NULL AS STRING)),
+    (2, 'too big: 9');
+
+query error \[USER_RAISED_EXCEPTION\] null SQLSTATE: P0001
+SELECT raise_error(msg) FROM raise_null ORDER BY id;
+
+statement ok
+DROP TABLE raise_rows;
+
+statement ok
+DROP TABLE raise_null;
+
+# Laziness: only the row that takes the branch raises; the others return normally.
+# `if` rewrites to CASE, and the CASE only evaluates the branch it takes.
+query I
+SELECT if(v > 5, raise_error('too big'), v + 1) AS r FROM (VALUES (1), (2)) AS t(v) ORDER BY v;
+----
+2
+3
+
+# The same, written as CASE directly
+query I
+SELECT CASE WHEN v > 5 THEN raise_error('too big') ELSE v + 1 END AS r FROM (VALUES (1), (2)) AS t(v) ORDER BY v;
+----
+2
+3
+
+# ... and the row that does take the branch raises
+query error \[USER_RAISED_EXCEPTION\] too big SQLSTATE: P0001
+SELECT CASE WHEN v > 5 THEN raise_error('too big') ELSE v + 1 END AS r FROM (VALUES (1), (8), (2)) AS t(v) ORDER BY v;
+
+# Zero input rows: no error
+query ?
+SELECT raise_error('x') FROM (VALUES (1)) AS t(v) WHERE false;
+----
+
+# Wrong arity raises WRONG_NUM_ARGS (analysis time, not runtime)
+query error \[WRONG_NUM_ARGS\.WITHOUT_SUGGESTION\] The \`raise_error\` requires 1 parameters but the actual number is 0\.
+SELECT raise_error();
+
+query error \[WRONG_NUM_ARGS\.WITHOUT_SUGGESTION\] The \`raise_error\` requires 1 parameters but the actual number is 2\.
+SELECT raise_error('a', 'b');
