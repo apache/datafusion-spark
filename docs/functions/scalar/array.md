@@ -27,7 +27,7 @@ Part of the [datafusion-spark function reference](../README.md).
 
 ## `array`
 
-Returns an array of the given elements, coerced to a common type. NULL elements are kept, and with no arguments the result is an empty array. Unlike DataFusion's `make_array`, the list's element field is named `element`, as in Spark, rather than `item`.
+Returns an array of the given elements, coerced to a common type. NULL elements are kept, and with no arguments the result is an empty array. A string element is cast to the type of the other elements with `datafusion.execution.enable_ansi_mode` on (`array(1, '2')` is an array of BIGINT), and the other elements are cast to a string with it off. With it off, mixing a BOOLEAN or BINARY with a string is an error, as is any other set of types with no common type. Unlike DataFusion's `make_array`, the list's element field is named `element`, as in Spark, rather than `item`.
 
 ```sql
 array(expr, ...)

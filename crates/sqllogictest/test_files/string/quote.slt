@@ -122,11 +122,126 @@ SELECT quote(CAST('2024-01-15' AS DATE));
 ----
 '2024-01-15'
 
-# xfail spark: quote of a TIMESTAMP uses 'T' between date and time, Spark uses a space (https://github.com/apache/datafusion-spark/issues/96)
+# A timestamp is cast to a string as Spark's CAST does: a space between date and
+# time, and the fraction of a second without trailing zeros (Spark 4.2.0
+# ToStringBase and TimestampFormatter.getFractionFormatter).
 query T
 SELECT quote(arrow_cast('2024-01-15T12:30:45', 'Timestamp(µs)'));
 ----
-'2024-01-15T12:30:45'
+'2024-01-15 12:30:45'
+
+query T
+SELECT quote(arrow_cast('2024-01-15T12:30:45.120', 'Timestamp(µs)'));
+----
+'2024-01-15 12:30:45.12'
+
+query T
+SELECT quote(CAST('2024-01-15T12:30:45.120' AS TIMESTAMP));
+----
+'2024-01-15 12:30:45.12'
+
+query T
+SELECT quote(arrow_cast('2024-01-15T12:30:45.123456', 'Timestamp(µs)'));
+----
+'2024-01-15 12:30:45.123456'
+
+query T
+SELECT quote(arrow_cast('1969-12-31T23:59:59.9', 'Timestamp(µs)'));
+----
+'1969-12-31 23:59:59.9'
+
+query T
+SELECT quote(arrow_cast('2024-01-15T12:30:45.5', 'Timestamp(ms)'));
+----
+'2024-01-15 12:30:45.5'
+
+query T
+SELECT quote(arrow_cast('2024-01-15T12:30:45.5', 'Timestamp(ns)'));
+----
+'2024-01-15 12:30:45.5'
+
+# Nanosecond timestamps are cast to microseconds first, dropping digits below a
+# microsecond. Spark has no nanosecond timestamp type.
+skipif spark
+query T
+SELECT quote(arrow_cast('2024-01-15T12:30:45.123456789', 'Timestamp(ns)'));
+----
+'2024-01-15 12:30:45.123456'
+
+query T
+SELECT quote(arrow_cast('2024-01-15T12:30:45.5Z', 'Timestamp(µs, "UTC")'));
+----
+'2024-01-15 12:30:45.5'
+
+query T
+SELECT quote(arrow_cast(NULL, 'Timestamp(µs)'));
+----
+NULL
+
+query T
+SELECT quote(c) FROM VALUES
+  (arrow_cast('2024-01-15T12:30:45', 'Timestamp(µs)')),
+  (arrow_cast('2024-01-15T12:30:45.010', 'Timestamp(µs)')),
+  (NULL) AS t(c);
+----
+'2024-01-15 12:30:45'
+'2024-01-15 12:30:45.01'
+NULL
+
+# A TIMESTAMP is written in the session time zone. A timestamp without a time
+# zone (Spark's TIMESTAMP_NTZ) is written as it is.
+statement ok
+SET datafusion.execution.time_zone = 'America/Los_Angeles';
+
+query T
+SELECT quote(arrow_cast('2024-01-15T12:30:45Z', 'Timestamp(µs, "America/Los_Angeles")'));
+----
+'2024-01-15 04:30:45'
+
+query T
+SELECT quote(arrow_cast('2024-01-15T12:30:45', 'Timestamp(µs)'));
+----
+'2024-01-15 12:30:45'
+
+# The type's time zone is UTC, which differs from the session time zone.
+# The instant is still written in the session time zone. Spark's TIMESTAMP has no
+# per-column time zone, so the PySpark runner skips this cast.
+skipif spark
+query T
+SELECT quote(arrow_cast('2024-01-15T12:30:45Z', 'Timestamp(µs, "UTC")'));
+----
+'2024-01-15 04:30:45'
+
+# Dictionary-encoded zoned timestamp keeps its time zone and formats in the
+# session time zone. Spark has no dictionary type.
+skipif spark
+query T
+SELECT quote(arrow_cast(arrow_cast('2024-01-15T12:30:45Z', 'Timestamp(µs, "America/Los_Angeles")'), 'Dictionary(Int32, Timestamp(µs, "America/Los_Angeles"))'));
+----
+'2024-01-15 04:30:45'
+
+statement ok
+RESET datafusion.execution.time_zone;
+
+# Dictionary-encoded timestamps unwrap to their value type and still use Spark's
+# format (issue 96). Spark has no dictionary type and the PySpark runner skips
+# arrow_cast to a nested timestamp.
+skipif spark
+query T
+SELECT quote(arrow_cast(arrow_cast('2024-01-15T12:30:45.120', 'Timestamp(µs)'), 'Dictionary(Int32, Timestamp(µs))'));
+----
+'2024-01-15 12:30:45.12'
+
+skipif spark
+query T
+SELECT quote(arrow_cast(c, 'Dictionary(Int32, Timestamp(µs))')) FROM VALUES
+  (arrow_cast('2024-01-15T12:30:45', 'Timestamp(µs)')),
+  (arrow_cast('2024-01-15T12:30:45.010', 'Timestamp(µs)')),
+  (NULL) AS t(c);
+----
+'2024-01-15 12:30:45'
+'2024-01-15 12:30:45.01'
+NULL
 
 query T
 SELECT quote('special\n\t\r');
@@ -208,3 +323,22 @@ FROM VALUES ('a'), ('it''s'), (NULL), ('a value that is longer than twelve bytes
 'it\'s'
 NULL
 'a value that is longer than twelve bytes and has an \' embedded quote'
+
+# Dictionary-encoded strings are accepted and quoted.
+
+query T
+SELECT quote(arrow_cast('it''s', 'Dictionary(Int32, Utf8)'));
+----
+'it\'s'
+
+query T
+SELECT quote(arrow_cast('it''s', 'Dictionary(Int32, LargeUtf8)'));
+----
+'it\'s'
+
+query T
+SELECT quote(arrow_cast(c, 'Dictionary(Int32, Utf8)')) FROM VALUES ('a'), ('it''s'), (NULL) AS t(c);
+----
+'a'
+'it\'s'
+NULL

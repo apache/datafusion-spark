@@ -142,6 +142,100 @@ SELECT format_string('Scientific: %E', 1234.5);
 ----
 Scientific: 1.234500E+03
 
+## Scientific notation: a mantissa that rounds up to 10 carries into the exponent
+query T
+SELECT format_string('%e', CAST(9.9999999 AS DOUBLE));
+----
+1.000000e+01
+
+query T
+SELECT format_string('%E', CAST(9.9999999 AS DOUBLE));
+----
+1.000000E+01
+
+query T
+SELECT format_string('%e', CAST(-9.9999999 AS DOUBLE));
+----
+-1.000000e+01
+
+query T
+SELECT format_string('%.2e', CAST(9.999 AS DOUBLE));
+----
+1.00e+01
+
+query T
+SELECT format_string('%.0e', CAST(9.9999999 AS DOUBLE));
+----
+1e+01
+
+query T
+SELECT format_string('%.0e', CAST(99999.0 AS DOUBLE));
+----
+1e+05
+
+## the carry crosses zero: 0.99999 is 9.9999e-01
+query T
+SELECT format_string('%.1e', CAST(0.99999 AS DOUBLE));
+----
+1.0e+00
+
+## the carry and the # flag combine: the decimal point follows the carried mantissa
+query T
+SELECT format_string('[%#.0e|%#.0e]', CAST(9.9999999 AS DOUBLE), CAST(9.5 AS DOUBLE));
+----
+[1.e+01|1.e+01]
+
+## values that do not round up to 10 keep their exponent
+query T
+SELECT format_string('[%.0e|%.2e|%e]', CAST(9.4 AS DOUBLE), CAST(9.994 AS DOUBLE), CAST(9.5 AS DOUBLE));
+----
+[9e+00|9.99e+00|9.500000e+00]
+
+## Java rounds the decimal digits of the value half up, so a tie rounds up even when
+## the binary value sits just below it (1.005 is 1.00499999999999989...)
+query T
+SELECT format_string('[%.2e|%.3e|%.0e|%.0e|%.0e]', CAST(1.005 AS DOUBLE), CAST(1.0005 AS DOUBLE), CAST(8.5 AS DOUBLE), CAST(2.5 AS DOUBLE), CAST(1.5 AS DOUBLE));
+----
+[1.01e+00|1.001e+00|9e+00|3e+00|2e+00]
+
+## a tie that rounds up to 10 carries into the exponent as well
+query T
+SELECT format_string('[%e|%.1e|%.1e|%.3e|%.0e|%.0e]', CAST(9.9999995 AS DOUBLE), CAST(9.95 AS DOUBLE), CAST(99.5 AS DOUBLE), CAST(9999.5 AS DOUBLE), CAST(0.95 AS DOUBLE), CAST(99.5 AS DOUBLE));
+----
+[1.000000e+01|1.0e+01|1.0e+02|1.000e+04|1e+00|1e+02]
+
+## negative exponents carry too (9.999e-10 is 1.00e-09), and the sign flags still apply
+query T
+SELECT format_string('[%.2e|%.0e|%+.0e|%(.0e]', CAST(9.999e-10 AS DOUBLE), CAST(9.5e-10 AS DOUBLE), CAST(9.9999999 AS DOUBLE), CAST(-9.9999999 AS DOUBLE));
+----
+[1.00e-09|1e-09|+1e+01|(1e+01)]
+
+## the digits are not padded with binary noise: 9.9999999 has 8 digits, not 9.99999990000000060775
+query T
+SELECT format_string('%.20e', CAST(9.9999999 AS DOUBLE));
+----
+9.99999990000000000000e+00
+
+## extremes: the smallest normal range, a subnormal and the largest double
+query T
+SELECT format_string('[%e|%e|%e|%e]', CAST('1e-310' AS DOUBLE), CAST('9.9999999e307' AS DOUBLE), CAST('1.7976931348623157e308' AS DOUBLE), CAST('2.2250738585072014e-308' AS DOUBLE));
+----
+[1.000000e-310|1.000000e+308|1.797693e+308|2.225074e-308]
+
+## the array path gives the same results as the constant path
+query T
+SELECT format_string('%.0e', a) FROM (VALUES (CAST(9.9999999 AS DOUBLE)), (CAST(1.4 AS DOUBLE)), (CAST(99999.0 AS DOUBLE))) t(a);
+----
+1e+01
+1e+00
+1e+05
+
+## %g rounds before it picks the exponent, so it was never affected
+query T
+SELECT format_string('[%g|%G]', CAST(9.9999999 AS DOUBLE), CAST(999999.5 AS DOUBLE));
+----
+[10.0000|1.00000E+06]
+
 ## Compact float (lowercase)
 # xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
@@ -1669,6 +1763,11 @@ SELECT format_string('String: %s', CAST(3.14159 AS FLOAT));
 String: 3.14159
 
 query T
+SELECT format_string('%s|%S', CAST(1.0 AS FLOAT), CAST(1.0E10 AS FLOAT));
+----
+1.0|1.0E10
+
+query T
 SELECT format_string('Hex float: %a', CAST(3.14 AS FLOAT));
 ----
 Hex float: 0x1.91eb86p1
@@ -1689,6 +1788,18 @@ query T
 SELECT format_string('String: %S', CAST(3.14159 AS DOUBLE));
 ----
 String: 3.14159
+
+query T
+SELECT format_string('%s|%s|%s|%s|%s', CAST(1.0 AS DOUBLE), CAST('-0.0' AS DOUBLE), CAST(1.0E7 AS DOUBLE), CAST(0.0001 AS DOUBLE), CAST(12345678.9 AS DOUBLE));
+----
+1.0|-0.0|1.0E7|1.0E-4|1.23456789E7
+
+query T rowsort
+SELECT format_string('%s', a) FROM (VALUES (CAST(1.0 AS DOUBLE)), (CAST(1.0E7 AS DOUBLE)), (NULL)) AS t(a);
+----
+1.0
+1.0E7
+null
 
 query T
 SELECT format_string('Compact: %g', CAST(500 AS DOUBLE));
@@ -1726,17 +1837,33 @@ SELECT format_string('Compact: %G', CAST(1234.5 AS DECIMAL(10, 2)));
 ----
 Compact: 1234.50
 
-# xfail spark: %s of a DECIMAL prints the unscaled value, Spark prints it with its scale (https://github.com/apache/datafusion-spark/issues/39)
 query T
 SELECT format_string('String: %s', CAST(123.456 AS DECIMAL(10, 3)));
 ----
-String: 123456
+String: 123.456
 
-# xfail spark: %s of a DECIMAL prints the unscaled value, Spark prints it with its scale (https://github.com/apache/datafusion-spark/issues/39)
 query T
 SELECT format_string('String: %S', CAST(123.456 AS DECIMAL(10, 3)));
 ----
-String: 123456
+String: 123.456
+
+query T
+SELECT format_string('%s|%s|%s|%s|%s', CAST(123 AS DECIMAL(10, 0)), CAST(0.05 AS DECIMAL(10, 2)), CAST((-0.05) AS DECIMAL(10, 2)), CAST(0 AS DECIMAL(10, 2)), CAST(0.000001 AS DECIMAL(38, 6)));
+----
+123|0.05|-0.05|0.00|0.000001
+
+query T
+SELECT format_string('%s|%s|%s|%s', CAST(0.0000001 AS DECIMAL(38, 7)), CAST(0 AS DECIMAL(38, 10)), CAST(0.000000123 AS DECIMAL(38, 10)), CAST((-0.000000123) AS DECIMAL(38, 10)));
+----
+1E-7|0E-10|1.230E-7|-1.230E-7
+
+query T rowsort
+SELECT format_string('%s', a) FROM (VALUES (CAST(0 AS DECIMAL(38, 10))), (CAST(0.000000123 AS DECIMAL(38, 10))), (CAST(123.456 AS DECIMAL(38, 10))), (NULL)) AS t(a);
+----
+0E-10
+1.230E-7
+123.4560000000
+null
 
 ## Decimal256 with various formats
 # xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
@@ -1757,11 +1884,10 @@ SELECT format_string('Compact: %g', arrow_cast(1234.5, 'Decimal256(20, 2)'));
 ----
 Compact: 1234.50
 
-# xfail spark: %s of a DECIMAL prints the unscaled value, Spark prints it with its scale (https://github.com/apache/datafusion-spark/issues/39)
 query T
 SELECT format_string('String: %s', arrow_cast(123.456, 'Decimal256(20, 3)'));
 ----
-String: 123456
+String: 123.456
 
 ## Time32Second with time formats
 query T
@@ -2201,6 +2327,25 @@ SELECT format_string('Always decimal: %#.0f', 40.0);
 ----
 Always decimal: 40.
 
+## Combine # flag with scientific notation: the decimal point goes after the mantissa
+# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
+query T
+SELECT format_string('Alt sci: %#.0e', 5.0);
+----
+Alt sci: 5.e+00
+
+# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
+query T
+SELECT format_string('Alt sci: %#.0E', 12345.0);
+----
+Alt sci: 1.E+04
+
+# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
+query T
+SELECT format_string('Alt sci: %#.2e', 5.0);
+----
+Alt sci: 5.00e+00
+
 ## Combine multiple flags with hex
 query T
 SELECT format_string('Hex: %#08x', 255);
@@ -2549,3 +2694,32 @@ query T
 SELECT format_string('Large octal: %o', CAST(9223372036854775807 AS BIGINT));
 ----
 Large octal: 777777777777777777777
+
+# ================================
+# Zero with %e and %g
+# ================================
+
+## Java's Formatter prints zero with exponent 0: 0.000000e+00 for %e
+query T
+SELECT format_string('%e', CAST(0.0 AS DOUBLE));
+----
+0.000000e+00
+
+## and 0.00000 for %g with the default precision
+query T
+SELECT format_string('%g', CAST(0.0 AS DOUBLE));
+----
+0.00000
+
+# Negative zero and the array-input path
+query T
+SELECT format_string('[%e|%g|%G]', CAST('-0.0' AS DOUBLE), CAST('-0.0' AS DOUBLE), CAST('-0.0' AS DOUBLE));
+----
+[-0.000000e+00|-0.00000|-0.00000]
+
+query T
+SELECT format_string('%g', a) FROM (VALUES (CAST(0.0 AS DOUBLE)), (CAST(1.5 AS DOUBLE)), (CAST(NULL AS DOUBLE))) t(a);
+----
+0.00000
+1.50000
+null

@@ -4,6 +4,7 @@
 
 //! Spark predicate functions.
 
+pub mod at_least_n_non_nulls;
 pub mod isnan;
 
 use datafusion_expr::ScalarUDF;

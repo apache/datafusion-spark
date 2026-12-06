@@ -325,3 +325,42 @@ query T
 SELECT try_parse_url(NULL, NULL, NULL);
 ----
 NULL
+
+# A key with any part other than QUERY returns NULL, as in Spark
+query TTTT
+SELECT try_parse_url(CAST('http://spark.apache.org/path?query=1' AS string), CAST('HOST' AS string), CAST('query' AS string)),
+       try_parse_url(CAST('http://spark.apache.org/path?query=1' AS string), CAST('PATH' AS string), CAST('query' AS string)),
+       try_parse_url(CAST('http://spark.apache.org/path?query=1' AS string), CAST('PROTOCOL' AS string), CAST('query' AS string)),
+       try_parse_url(CAST('http://spark.apache.org/path?query=1' AS string), CAST('QUERY' AS string), CAST('query' AS string));
+----
+NULL NULL NULL 1
+
+query TTTT
+SELECT try_parse_url(CAST('http://user:pw@spark.apache.org:8080/path?query=1#Ref' AS string), CAST('REF' AS string), CAST('query' AS string)),
+       try_parse_url(CAST('http://user:pw@spark.apache.org:8080/path?query=1#Ref' AS string), CAST('FILE' AS string), CAST('query' AS string)),
+       try_parse_url(CAST('http://user:pw@spark.apache.org:8080/path?query=1#Ref' AS string), CAST('AUTHORITY' AS string), CAST('query' AS string)),
+       try_parse_url(CAST('http://user:pw@spark.apache.org:8080/path?query=1#Ref' AS string), CAST('USERINFO' AS string), CAST('query' AS string));
+----
+NULL NULL NULL NULL
+
+# The same for a schemeless URL
+query TTT
+SELECT try_parse_url(CAST('/path?query=1#Ref' AS string), CAST('PATH' AS string), CAST('query' AS string)),
+       try_parse_url(CAST('/path?query=1#Ref' AS string), CAST('REF' AS string), CAST('query' AS string)),
+       try_parse_url(CAST('/path?query=1#Ref' AS string), CAST('QUERY' AS string), CAST('query' AS string));
+----
+NULL NULL 1
+
+# Array input: the check applies per row
+query T
+SELECT try_parse_url(column1, column2, column3)
+FROM VALUES
+(CAST('http://spark.apache.org/path?query=1' AS string), CAST('HOST' AS string), CAST('query' AS string)),
+(CAST('http://spark.apache.org/path?query=1' AS string), CAST('QUERY' AS string), CAST('query' AS string)),
+(CAST('/path?query=1' AS string), CAST('PATH' AS string), CAST('query' AS string)),
+(CAST('/path?query=1' AS string), CAST('QUERY' AS string), CAST('query' AS string));
+----
+NULL
+1
+NULL
+1

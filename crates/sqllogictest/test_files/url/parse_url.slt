@@ -327,6 +327,45 @@ SELECT parse_url('https://ex.com/?Tag=ok', 'query', 'tag');
 ----
 NULL
 
+# A key with any part other than QUERY returns NULL, as in Spark
+query TTTT
+SELECT parse_url(CAST('http://spark.apache.org/path?query=1' AS string), CAST('HOST' AS string), CAST('query' AS string)),
+       parse_url(CAST('http://spark.apache.org/path?query=1' AS string), CAST('PATH' AS string), CAST('query' AS string)),
+       parse_url(CAST('http://spark.apache.org/path?query=1' AS string), CAST('PROTOCOL' AS string), CAST('query' AS string)),
+       parse_url(CAST('http://spark.apache.org/path?query=1' AS string), CAST('QUERY' AS string), CAST('query' AS string));
+----
+NULL NULL NULL 1
+
+query TTTT
+SELECT parse_url(CAST('http://user:pw@spark.apache.org:8080/path?query=1#Ref' AS string), CAST('REF' AS string), CAST('query' AS string)),
+       parse_url(CAST('http://user:pw@spark.apache.org:8080/path?query=1#Ref' AS string), CAST('FILE' AS string), CAST('query' AS string)),
+       parse_url(CAST('http://user:pw@spark.apache.org:8080/path?query=1#Ref' AS string), CAST('AUTHORITY' AS string), CAST('query' AS string)),
+       parse_url(CAST('http://user:pw@spark.apache.org:8080/path?query=1#Ref' AS string), CAST('USERINFO' AS string), CAST('query' AS string));
+----
+NULL NULL NULL NULL
+
+# The same for a schemeless URL
+query TTT
+SELECT parse_url(CAST('/path?query=1#Ref' AS string), CAST('PATH' AS string), CAST('query' AS string)),
+       parse_url(CAST('/path?query=1#Ref' AS string), CAST('REF' AS string), CAST('query' AS string)),
+       parse_url(CAST('/path?query=1#Ref' AS string), CAST('QUERY' AS string), CAST('query' AS string));
+----
+NULL NULL 1
+
+# Array input: the check applies per row
+query T
+SELECT parse_url(column1, column2, column3)
+FROM VALUES
+(CAST('http://spark.apache.org/path?query=1' AS string), CAST('HOST' AS string), CAST('query' AS string)),
+(CAST('http://spark.apache.org/path?query=1' AS string), CAST('QUERY' AS string), CAST('query' AS string)),
+(CAST('/path?query=1' AS string), CAST('PATH' AS string), CAST('query' AS string)),
+(CAST('/path?query=1' AS string), CAST('QUERY' AS string), CAST('query' AS string));
+----
+NULL
+1
+NULL
+1
+
 statement error 'parse_url' does not support zero arguments
 SELECT parse_url();
 
@@ -372,6 +411,16 @@ SELECT parse_url('http://[::1/path', 'HOST');
 # xfail spark: Spark does not range-check the port, so it returns the host for a port above 65535 (https://github.com/apache/datafusion-spark/issues/365)
 query error DataFusion error: Execution error: The url is invalid: http://spark\.apache\.org:99999/path\. Use `try_parse_url` to tolerate invalid URL and return NULL instead\. SQLSTATE: 22P02
 SELECT parse_url('http://spark.apache.org:99999/path', 'HOST');
+
+# Spark checks the part before parsing the URL, so a key with a part other
+# than QUERY returns NULL for an invalid URL even when ANSI mode is on
+query T
+SELECT parse_url(CAST('inva lid://spark.apache.org/path?query=1' AS string), CAST('HOST' AS string), CAST('query' AS string));
+----
+NULL
+
+query error DataFusion error: Execution error: The url is invalid: inva lid://spark\.apache\.org/path\?query=1\. Use `try_parse_url` to tolerate invalid URL and return NULL instead\. SQLSTATE: 22P02
+SELECT parse_url(CAST('inva lid://spark.apache.org/path?query=1' AS string), CAST('QUERY' AS string), CAST('query' AS string));
 
 # try_parse_url still returns NULL when ANSI mode is on
 query T
