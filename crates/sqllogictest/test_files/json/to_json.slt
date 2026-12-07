@@ -645,23 +645,23 @@ SELECT to_json(named_struct('a', CAST(1 AS INT)), map('ignoreNullFields', NULL))
 
 # Spark 4.2 does not fail on a NULL option value as such: it returns {"a":1} here
 # xfail spark>=4.0: intended: to_json rejects every option it does not support, Spark ignores the names it does not know
-query error to_json: unsupported option 'noSuchOption', supported options: ignoreNullFields
+query error to_json: unsupported option 'noSuchOption', supported options: ignoreNullFields, timeZone
 SELECT to_json(named_struct('a', CAST(1 AS INT)), map('noSuchOption', CAST(NULL AS STRING)));
 
 # an option that is not supported is an error rather than ignored
 # xfail spark: intended: the pretty option is not supported yet (https://github.com/apache/datafusion-spark/issues/338)
-query error to_json: unsupported option 'pretty', supported options: ignoreNullFields
+query error to_json: unsupported option 'pretty', supported options: ignoreNullFields, timeZone
 SELECT to_json(named_struct('a', CAST(1 AS INT)), map('pretty', 'true'));
 
 # xfail spark: intended: to_json rejects every option it does not support, Spark ignores the names it does not know
-query error to_json: unsupported option 'noSuchOption', supported options: ignoreNullFields
+query error to_json: unsupported option 'noSuchOption', supported options: ignoreNullFields, timeZone
 SELECT to_json(named_struct('a', CAST(1 AS INT)), map('noSuchOption', 'x'));
 
 # Constant options are checked at planning, so a bad option is an error even with no rows.
 # Without constant folding the options are not a literal yet, so this is skipped in evaluate mode.
 # xfail spark: intended: the pretty option is not supported yet
 skipif evaluate
-query error to_json: unsupported option 'pretty', supported options: ignoreNullFields
+query error to_json: unsupported option 'pretty', supported options: ignoreNullFields, timeZone
 SELECT to_json(named_struct('a', x), map('pretty', 'true'))
 FROM (VALUES (CAST(1 AS INT))) AS t(x) WHERE x > 1;
 
