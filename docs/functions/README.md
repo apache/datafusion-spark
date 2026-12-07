@@ -17,7 +17,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 
 ## Scalar Functions
 
-- [Math Functions](scalar/math.md) (28)
+- [Math Functions](scalar/math.md) (29)
 - [Conditional Functions](scalar/conditional.md) (2)
 - [String Functions](scalar/string.md) (19)
 - [Binary String Functions](scalar/binary_string.md) (5)
@@ -79,6 +79,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [datepart](scalar/time_and_date.md#datepart)
 - [dayname](scalar/time_and_date.md#dayname)
 - [dayofweek](scalar/time_and_date.md#dayofweek)
+- [div](scalar/math.md#div)
 - [elt](scalar/string.md#elt)
 - [encode](scalar/binary_string.md#encode)
 - [equal_null](scalar/other.md#equal_null)

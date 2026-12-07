@@ -1,0 +1,328 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# Expected results were checked against Spark 4.2.0 and 3.5.9.
+
+# Integral division truncates toward zero.
+query IIIII
+SELECT div(CAST(3 AS int), CAST(2 AS int)), div(CAST(-7 AS int), CAST(2 AS int)), div(CAST(7 AS int), CAST(-2 AS int)), div(CAST(-7 AS int), CAST(-2 AS int)), div(CAST(0 AS int), CAST(5 AS int));
+----
+1 -3 -3 3 0
+
+# TINYINT, SMALLINT and INT are cast to BIGINT, so INT's minimum divided by -1 does not wrap.
+query IIII
+SELECT div(CAST(7 AS tinyint), CAST(2 AS tinyint)), div(CAST(9 AS smallint), CAST(2 AS smallint)), div(CAST(11 AS bigint), CAST(2 AS int)), div(CAST(-2147483648 AS int), CAST(-1 AS int));
+----
+3 4 5 2147483648
+
+query III
+SELECT div(CAST(-9223372036854775808 AS bigint), CAST(1 AS bigint)), div(CAST(9223372036854775807 AS bigint), CAST(-1 AS bigint)), div(CAST(-9223372036854775808 AS bigint), CAST(-1 AS bigint));
+----
+-9223372036854775808 -9223372036854775807 -9223372036854775808
+
+# A zero divisor gives NULL.
+query II
+SELECT div(CAST(5 AS int), CAST(0 AS int)), div(CAST(-9223372036854775808 AS bigint), CAST(0 AS bigint));
+----
+NULL NULL
+
+query III
+SELECT div(NULL, CAST(0 AS int)), div(CAST(0 AS int), NULL), div(NULL, NULL);
+----
+NULL NULL NULL
+
+# DECIMAL division keeps the integral part of the exact quotient.
+query IIIII
+SELECT div(CAST('7.5' AS DECIMAL(2,1)), CAST(2 AS int)), div(CAST('7.9' AS DECIMAL(3,1)), CAST('2.5' AS DECIMAL(2,1))), div(CAST('-7.5' AS DECIMAL(2,1)), CAST(2 AS int)), div(CAST('1' AS DECIMAL(10,0)), CAST('3' AS DECIMAL(10,0))), div(CAST('0.5' AS DECIMAL(2,1)), CAST('0.3' AS DECIMAL(2,1)));
+----
+3 3 -3 0 1
+
+query III
+SELECT div(CAST('-0.5' AS DECIMAL(2,1)), CAST('0.3' AS DECIMAL(2,1))), div(CAST('0.1' AS DECIMAL(2,1)), CAST('3' AS DECIMAL(1,0))), div(CAST('7' AS DECIMAL(5,2)), CAST(2 AS int));
+----
+-1 0 3
+
+query I
+SELECT div(CAST(7 AS int), CAST('2' AS DECIMAL(5,2)));
+----
+3
+
+# A DECIMAL quotient outside the BIGINT range keeps its low 64 bits.
+query III
+SELECT div(CAST('100000000000000000000' AS DECIMAL(38,0)), CAST('1' AS DECIMAL(1,0))), div(CAST('12345678901234567890.12345' AS DECIMAL(25,5)), CAST('0.001' AS DECIMAL(3,3))), div(CAST('18446744073709551616' AS DECIMAL(20,0)), CAST('1' AS DECIMAL(1,0)));
+----
+7766279631452241920 4807115922877859019 0
+
+query III
+SELECT div(CAST('-9223372036854775808' AS DECIMAL(20,0)), CAST('-1' AS DECIMAL(1,0))), div(CAST('-9223372036854775809' AS DECIMAL(20,0)), CAST('1' AS DECIMAL(1,0))), div(CAST(-9223372036854775808 AS bigint), CAST('-1' AS DECIMAL(1,0)));
+----
+-9223372036854775808 9223372036854775807 -9223372036854775808
+
+# Operands that overflow 128 bits once brought to the same scale can still have a quotient that fits.
+query II
+SELECT div(CAST('10000000000000000000000000000000000000' AS DECIMAL(38,0)), CAST('0.5' AS DECIMAL(38,30))), div(CAST('-10000000000000000000000000000000000000' AS DECIMAL(38,0)), CAST('0.5' AS DECIMAL(38,30)));
+----
+137479910280134656 -137479910280134656
+
+# A DECIMAL quotient that overflows DECIMAL(p1 - s1 + s2, 0) gives NULL, as does a zero divisor.
+query IIII
+SELECT div(CAST('99999999999999999999999999999999999999' AS DECIMAL(38,0)), CAST('0.1' AS DECIMAL(1,1))), div(CAST('99999999999999999999999999999999999999' AS DECIMAL(38,0)), CAST('0.00001' AS DECIMAL(5,5))), div(CAST('1' AS DECIMAL(38,0)), CAST('0.00000000000000000000000000000000000001' AS DECIMAL(38,38))), div(CAST('99999999999999999999999999999999999999' AS DECIMAL(38,0)), CAST('0.00000000000000000000000000000000000001' AS DECIMAL(38,38)));
+----
+NULL NULL NULL NULL
+
+query I
+SELECT div(CAST('7.5' AS DECIMAL(2,1)), CAST('0.0' AS DECIMAL(2,1)));
+----
+NULL
+
+# A quotient with more than 39 significant digits cannot be computed, as in Java's
+# `BigDecimal.divideToIntegralValue`, in both modes. One that is a multiple of a power of ten,
+# such as the 43-digit quotients above, only overflows.
+statement error Division impossible
+SELECT div(CAST('10000000000000000000000000000000000000' AS DECIMAL(38,0)), CAST('0.00003' AS DECIMAL(5,5)));
+
+# Year-month intervals divide their months and day-time intervals their microseconds.
+query II
+SELECT div(make_dt_interval(CAST(1 AS int), CAST(0 AS int)), make_dt_interval(CAST(0 AS int), CAST(5 AS int))), div(make_dt_interval(CAST(0 AS int), CAST(-3 AS int)), make_dt_interval(CAST(0 AS int), CAST(2 AS int)));
+----
+4 -1
+
+# Spark has no year-month interval that the PySpark runner can write as an arrow_cast, so it
+# skips these records. Their results were checked by hand on Spark 4.2.0 and 3.5.9.
+query I
+SELECT div(arrow_cast(CAST(13 AS int), 'Interval(YearMonth)'), arrow_cast(CAST(-1 AS int), 'Interval(YearMonth)'));
+----
+-13
+
+query I
+SELECT div(make_dt_interval(CAST(1 AS int), CAST(0 AS int)), make_dt_interval(CAST(0 AS int), CAST(0 AS int)));
+----
+NULL
+
+query I
+SELECT div(arrow_cast(CAST(12 AS int), 'Interval(YearMonth)'), arrow_cast(CAST(0 AS int), 'Interval(YearMonth)'));
+----
+NULL
+
+query I
+SELECT div(make_dt_interval(CAST(1 AS int), CAST(0 AS int)), NULL);
+----
+NULL
+
+query I
+SELECT div(NULL, arrow_cast(CAST(1 AS int), 'Interval(YearMonth)'));
+----
+NULL
+
+query I
+SELECT div(a, b) FROM (VALUES (CAST(7 AS int), CAST(2 AS int)), (CAST(-7 AS int), CAST(2 AS int)), (CAST(5 AS int), CAST(0 AS int)), (CAST(NULL AS int), CAST(1 AS int)), (CAST(1 AS int), CAST(NULL AS int)), (CAST(9 AS int), CAST(3 AS int))) AS t(a, b);
+----
+3
+-3
+NULL
+NULL
+NULL
+3
+
+query I
+SELECT div(a, CAST(2 AS int)) FROM (VALUES (CAST(-9223372036854775808 AS bigint)), (CAST(9223372036854775807 AS bigint)), (CAST(NULL AS bigint))) AS t(a);
+----
+-4611686018427387904
+4611686018427387903
+NULL
+
+query I
+SELECT div(CAST(100 AS int), b) FROM (VALUES (CAST(7 AS int)), (CAST(-3 AS int)), (CAST(0 AS int)), (CAST(NULL AS int))) AS t(b);
+----
+14
+-33
+NULL
+NULL
+
+query I
+SELECT div(a, b) FROM (VALUES (CAST('7' AS DECIMAL(5,1)), CAST('2' AS DECIMAL(3,1))), (CAST('-7.9' AS DECIMAL(5,1)), CAST('2' AS DECIMAL(3,1))), (CAST('1' AS DECIMAL(5,1)), CAST('0' AS DECIMAL(3,1))), (CAST(NULL AS DECIMAL(5,1)), CAST('1' AS DECIMAL(3,1)))) AS t(a, b);
+----
+3
+-3
+NULL
+NULL
+
+# A sliced column: the columns need no cast, so the kernel reads the batch that LIMIT sliced.
+query I
+SELECT div(a, b) FROM (VALUES (CAST(1 AS bigint), CAST(0 AS bigint)), (CAST(9 AS bigint), CAST(2 AS bigint)), (CAST(NULL AS bigint), CAST(4 AS bigint)), (CAST(-9 AS bigint), CAST(4 AS bigint)), (CAST(5 AS bigint), CAST(0 AS bigint))) AS t(a, b) LIMIT 3 OFFSET 1;
+----
+4
+NULL
+-2
+
+query I
+SELECT div(a, b) FROM (VALUES (CAST('1' AS DECIMAL(38,0)), CAST('0' AS DECIMAL(38,30))), (CAST('10000000000000000000000000000000000000' AS DECIMAL(38,0)), CAST('0.5' AS DECIMAL(38,30))), (CAST(NULL AS DECIMAL(38,0)), CAST('1' AS DECIMAL(38,30))), (CAST('7' AS DECIMAL(38,0)), CAST('0.5' AS DECIMAL(38,30)))) AS t(a, b) LIMIT 3 OFFSET 1;
+----
+137479910280134656
+NULL
+14
+
+# A NULL keeps the value under it, which must not raise or change the other rows.
+query I
+SELECT div(nullif(a, CAST('10000000000000000000000000000000000000' AS DECIMAL(38,0))), CAST('0.00003' AS DECIMAL(5,5))) FROM (VALUES (CAST('10000000000000000000000000000000000000' AS DECIMAL(38,0))), (CAST('3' AS DECIMAL(38,0)))) AS t(a);
+----
+NULL
+100000
+
+query I
+SELECT div(arrow_cast(a, 'Dictionary(Int32, Int64)'), CAST(2 AS bigint)) FROM (VALUES (CAST(9 AS bigint)), (CAST(-9 AS bigint)), (CAST(NULL AS bigint))) AS t(a);
+----
+4
+-4
+NULL
+
+query TT
+SELECT arrow_typeof(div(CAST(7 AS int), CAST(2 AS int))), arrow_typeof(div(CAST('7' AS DECIMAL(5,1)), CAST('2' AS DECIMAL(3,1))));
+----
+Int64 Int64
+
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+# With ANSI mode on, a zero divisor raises DIVIDE_BY_ZERO.
+statement error \[DIVIDE_BY_ZERO\] Division by zero\. Use `try_divide` to tolerate divisor being 0 and return NULL instead\. If necessary set "spark\.sql\.ansi\.enabled" to "false" to bypass this error\. SQLSTATE: 22012
+SELECT div(CAST(5 AS int), CAST(0 AS int));
+
+statement error \[DIVIDE_BY_ZERO\]
+SELECT div(CAST('7.5' AS DECIMAL(2,1)), CAST('0.0' AS DECIMAL(2,1)));
+
+statement error \[DIVIDE_BY_ZERO\]
+SELECT div(arrow_cast(CAST(12 AS int), 'Interval(YearMonth)'), arrow_cast(CAST(0 AS int), 'Interval(YearMonth)'));
+
+statement error \[DIVIDE_BY_ZERO\]
+SELECT div(make_dt_interval(CAST(1 AS int), CAST(0 AS int)), make_dt_interval(CAST(0 AS int), CAST(0 AS int)));
+
+statement error \[DIVIDE_BY_ZERO\]
+SELECT div(a, b) FROM (VALUES (CAST(7 AS int), CAST(2 AS int)), (CAST(5 AS int), CAST(0 AS int))) AS t(a, b);
+
+# BIGINT's minimum divided by -1 overflows.
+statement error \[ARITHMETIC_OVERFLOW\] Overflow in integral divide\. Use 'try_divide' to tolerate overflow and return NULL instead\. If necessary set \"spark\.sql\.ansi\.enabled\" to \"false\" to bypass this error\. SQLSTATE: 22003
+SELECT div(CAST(-9223372036854775808 AS bigint), CAST(-1 AS bigint));
+
+# A DECIMAL quotient that overflows raises NUMERIC_VALUE_OUT_OF_RANGE.
+statement error \[NUMERIC_VALUE_OUT_OF_RANGE\.WITH_SUGGESTION\]\s+999999999999999999999999999999999999990 cannot be represented as Decimal\(38, 0\)
+SELECT div(CAST('99999999999999999999999999999999999999' AS DECIMAL(38,0)), CAST('0.1' AS DECIMAL(1,1)));
+
+statement error cannot be represented as Decimal\(38, 0\)
+SELECT div(CAST('99999999999999999999999999999999999999' AS DECIMAL(38,0)), CAST('0.00000000000000000000000000000000000001' AS DECIMAL(38,38)));
+
+# A NULL operand still gives NULL, and only BIGINT checks for overflow.
+query I
+SELECT div(a, b) FROM (VALUES (CAST(NULL AS int), CAST(0 AS int)), (CAST(4 AS int), CAST(2 AS int))) AS t(a, b);
+----
+NULL
+2
+
+query II
+SELECT div(CAST(-9223372036854775808 AS bigint), CAST('-1' AS DECIMAL(1,0))), div(CAST('100000000000000000000' AS DECIMAL(38,0)), CAST('1' AS DECIMAL(1,0)));
+----
+-9223372036854775808 7766279631452241920
+
+query I
+SELECT div(arrow_cast(CAST(-2147483648 AS int), 'Interval(YearMonth)'), arrow_cast(CAST(-1 AS int), 'Interval(YearMonth)'));
+----
+-2147483648
+
+# With ANSI mode on, a string next to an integral operand is cast to BIGINT.
+query II
+SELECT div(CAST('7' AS string), CAST(2 AS int)), div(CAST(2 AS int), CAST('7' AS string));
+----
+3 0
+
+# Spark raises CAST_INVALID_INPUT from its cast; DataFusion's cast raises its own error.
+statement error Cannot cast string '7\.5'
+SELECT div(CAST('7.5' AS string), CAST(2 AS int));
+
+statement error Division impossible
+SELECT div(CAST('10000000000000000000000000000000000000' AS DECIMAL(38,0)), CAST('0.00003' AS DECIMAL(5,5)));
+
+query I
+SELECT div(nullif(a, CAST(-9223372036854775808 AS bigint)), CAST(-1 AS bigint)) FROM (VALUES (CAST(-9223372036854775808 AS bigint)), (CAST(4 AS bigint))) AS t(a);
+----
+NULL
+-4
+
+query I
+SELECT div(nullif(a, CAST('10000000000000000000000000000000000000' AS DECIMAL(38,0))), CAST('0.00003' AS DECIMAL(5,5))) FROM (VALUES (CAST('10000000000000000000000000000000000000' AS DECIMAL(38,0))), (CAST('3' AS DECIMAL(38,0)))) AS t(a);
+----
+NULL
+100000
+
+# Day-time intervals wrap on `MIN div -1` in both modes. The PySpark runner cannot write this
+# cast, so it skips the record; Spark 4.2.0 and 3.5.9 return the same value.
+query I
+SELECT div(arrow_cast(CAST(-9223372036854775808 AS bigint), 'Duration(Microsecond)'), arrow_cast(CAST(-1 AS bigint), 'Duration(Microsecond)'));
+----
+-9223372036854775808
+
+# With ANSI mode on, Spark promotes a string and the other operand to one type before
+# rejecting them.
+statement error DATATYPE_MISMATCH\.BINARY_OP_WRONG_TYPE
+SELECT div(CAST('1' AS string), CAST(1 AS double));
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_WRONG_TYPE
+SELECT div(CAST('1' AS string), true);
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_WRONG_TYPE
+SELECT div(CAST('7' AS string), CAST('2' AS string));
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_WRONG_TYPE
+SELECT div(NULL, CAST('7' AS string));
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+
+# Spark rejects floating-point, string, boolean, date and mixed interval operands.
+statement error DATATYPE_MISMATCH\.BINARY_OP_DIFF_TYPES
+SELECT div(CAST(7.5 AS double), CAST(2 AS int));
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_WRONG_TYPE
+SELECT div(CAST(7.5 AS double), CAST(2.5 AS double));
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_DIFF_TYPES
+SELECT div(CAST(7.5 AS float), CAST(2 AS int));
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_DIFF_TYPES
+SELECT div(CAST('7' AS string), CAST(2 AS int));
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_WRONG_TYPE
+SELECT div(CAST('7' AS string), CAST('2' AS string));
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_DIFF_TYPES
+SELECT div(true, CAST(1 AS int));
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_DIFF_TYPES
+SELECT div(DATE '2024-01-02', CAST(2 AS int));
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_DIFF_TYPES
+SELECT div(make_dt_interval(CAST(1 AS int), CAST(0 AS int)), CAST(2 AS int));
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_DIFF_TYPES
+SELECT div(arrow_cast(CAST(12 AS int), 'Interval(YearMonth)'), CAST(2 AS int));
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_DIFF_TYPES
+SELECT div(arrow_cast(CAST(12 AS int), 'Interval(YearMonth)'), make_dt_interval(CAST(1 AS int), CAST(0 AS int)));
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_WRONG_TYPE
+SELECT div(CAST('7' AS DECIMAL(2,0)), CAST(2 AS double));
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_WRONG_TYPE
+SELECT div(CAST('7' AS DECIMAL(2,0)), CAST('2' AS string));
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_DIFF_TYPES
+SELECT div(NULL, CAST('7' AS string));
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_DIFF_TYPES
+SELECT div(CAST(7 AS double), NULL);
+
+statement error DATATYPE_MISMATCH\.BINARY_OP_DIFF_TYPES
+SELECT div(CAST('1' AS DECIMAL(5,2)), CAST(1 AS float));
+
+statement error WRONG_NUM_ARGS
+SELECT div(CAST(7 AS int), CAST(2 AS int), CAST(3 AS int));

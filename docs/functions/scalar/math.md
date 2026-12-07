@@ -24,6 +24,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [ceil](#ceil)
 - [ceiling](#ceiling)
 - [csc](#csc)
+- [div](#div)
 - [expm1](#expm1)
 - [factorial](#factorial)
 - [floor](#floor)
@@ -274,6 +275,28 @@ csc(expr)
 1.188395105778121
 > SELECT csc(0);
 Infinity
+```
+
+## `div`
+
+Divides `expr1` by `expr2`, truncating toward zero, and returns a BIGINT. Integral operands are cast to BIGINT, and one next to a DECIMAL to the DECIMAL of its type. With ANSI mode on, a string next to an integral operand is cast to BIGINT. Both operands can also be year-month or day-time intervals of the same kind. A zero divisor returns NULL, or a DIVIDE_BY_ZERO error when ANSI mode is enabled. With ANSI mode on, `Long.MinValue div -1` raises ARITHMETIC_OVERFLOW instead of wrapping, and a DECIMAL quotient that overflows DECIMAL(p1 - s1 + s2, 0) raises NUMERIC_VALUE_OUT_OF_RANGE instead of returning NULL. A DECIMAL quotient outside the BIGINT range keeps its low 64 bits in both modes, and one with more than 39 significant digits raises `Division impossible` in both modes, as Java's `BigDecimal.divideToIntegralValue` does. Returns NULL if either operand is NULL.
+
+```sql
+div(expr1, expr2)
+```
+
+### Arguments
+
+- **expr1**: Dividend: an integral, DECIMAL or interval expression.
+- **expr2**: Divisor: an integral or DECIMAL expression, or an interval of the same kind as `expr1`.
+
+### Example
+
+```sql
+> SELECT div(7, 2), div(-7, 2);
+3 -3
+> SELECT div(CAST(7.9 AS DECIMAL(3,1)), CAST(2.5 AS DECIMAL(2,1)));
+3
 ```
 
 ## `expm1`
