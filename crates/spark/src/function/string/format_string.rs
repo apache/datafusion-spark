@@ -1776,17 +1776,16 @@ impl ConversionSpecifier {
                     // to (re)calculate the exponent
                     let rounding_factor =
                         10.0_f64.powf((precision - 1 - exponent) as f64);
-                    // The factor overflows for the smallest values, which print in
-                    // scientific notation and are rounded there.
-                    if rounding_factor.is_finite() {
-                        let rounded_fixed = (abs * rounding_factor).round();
+                    let rounded_fixed = (abs * rounding_factor).round();
+                    // This overflows for tiny values, values near f64::MAX and huge precisions.
+                    if (rounded_fixed / rounding_factor).is_finite() {
                         abs = rounded_fixed / rounding_factor;
-                        exponent = if abs == 0.0 {
-                            0
-                        } else {
-                            abs.log10().floor() as i32
-                        };
                     }
+                    exponent = if abs == 0.0 {
+                        0
+                    } else {
+                        abs.log10().floor() as i32
+                    };
                     if exponent < -4 || exponent >= precision {
                         use_scientific = true;
                         precision -= 1;
@@ -2350,7 +2349,7 @@ impl FloatBits for f64 {
 /// zero. Rounding digits also carries into the exponent: `9.9999999` with 6 digits
 /// is `1.000000e+01`.
 fn scientific_digits(abs: f64, precision: usize) -> (String, i32) {
-    // The shortest round-trip digits as `d[.ddd]e<exp>`, `0e0` for zero.
+    // `java_exp_form` prints the shortest round-trip digits as `d[.ddd]e<exp>`, `0e0` for zero.
     let formatted = java_exp_form(abs);
     let (mantissa, exponent) = formatted.split_once('e').unwrap_or((&formatted, "0"));
     let mut exponent: i32 = exponent.parse().unwrap_or(0);
