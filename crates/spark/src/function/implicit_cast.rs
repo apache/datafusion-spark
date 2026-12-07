@@ -185,6 +185,11 @@ impl SparkInputTypes {
         }
     }
 
+    /// Whether ANSI mode is on, as last set by [`Self::with_config`].
+    pub(crate) fn ansi_mode(&self) -> bool {
+        self.ansi_mode
+    }
+
     /// The function's `Signature`, which leaves coercion to [`Self::coerce`].
     pub(crate) fn signature(&self) -> &Signature {
         &self.signature
@@ -503,7 +508,7 @@ fn can_ansi_store_assign(from: &DataType, to: &DataType) -> bool {
 }
 
 /// Spark's `DecimalType.forType`: the decimal that holds every value of a numeric type.
-fn decimal_for_type(data_type: &DataType) -> Option<DataType> {
+pub(crate) fn decimal_for_type(data_type: &DataType) -> Option<DataType> {
     use DataType::*;
     let (precision, scale) = match data_type {
         Int8 | UInt8 => (3, 0),

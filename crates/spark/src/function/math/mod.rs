@@ -9,6 +9,7 @@ pub mod atan2;
 pub mod bin;
 pub mod bround;
 pub mod ceil;
+pub mod div;
 pub mod divide;
 pub mod expm1;
 pub mod factorial;
@@ -34,6 +35,7 @@ use std::sync::Arc;
 make_udf_function!(abs::SparkAbs, abs);
 make_udf_function!(atan2::SparkAtan2, atan2);
 make_udf_function!(ceil::SparkCeil, ceil);
+make_udf_function!(div::SparkDiv, div);
 make_udf_function!(expm1::SparkExpm1, expm1);
 make_udf_function!(factorial::SparkFactorial, factorial);
 make_udf_function!(floor::SparkFloor, floor);
@@ -120,6 +122,11 @@ pub mod expr_fn {
         arg1 arg2
     ));
     export_functions!((
+        div,
+        "Divides expr1 by expr2, truncating toward zero, and returns a BIGINT. Returns NULL for a zero divisor unless ANSI mode is on.",
+        expr1 expr2
+    ));
+    export_functions!((
         log1p,
         "Returns the natural logarithm of 1 plus the given value, computed accurately for values near zero. Returns NULL when the input is less than or equal to -1.",
         arg1
@@ -131,6 +138,7 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
         abs(),
         atan2(),
         ceil(),
+        div(),
         expm1(),
         factorial(),
         floor(),
