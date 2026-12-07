@@ -1763,9 +1763,9 @@ SELECT format_string('String: %s', CAST(3.14159 AS FLOAT));
 String: 3.14159
 
 query T
-SELECT format_string('%s|%S', CAST(1.0 AS FLOAT), CAST(1.0E10 AS FLOAT));
+SELECT format_string('%s|%S|%s', CAST(1.0 AS FLOAT), CAST(1.0E10 AS FLOAT), CAST('1.4E-45' AS FLOAT));
 ----
-1.0|1.0E10
+1.0|1.0E10|1.4E-45
 
 query T
 SELECT format_string('Hex float: %a', CAST(3.14 AS FLOAT));
@@ -1790,9 +1790,9 @@ SELECT format_string('String: %S', CAST(3.14159 AS DOUBLE));
 String: 3.14159
 
 query T
-SELECT format_string('%s|%s|%s|%s|%s', CAST(1.0 AS DOUBLE), CAST('-0.0' AS DOUBLE), CAST(1.0E7 AS DOUBLE), CAST(0.0001 AS DOUBLE), CAST(12345678.9 AS DOUBLE));
+SELECT format_string('%s|%s|%s|%s|%s|%s', CAST(1.0 AS DOUBLE), CAST('-0.0' AS DOUBLE), CAST(1.0E7 AS DOUBLE), CAST(0.0001 AS DOUBLE), CAST(12345678.9 AS DOUBLE), CAST('4.9E-324' AS DOUBLE));
 ----
-1.0|-0.0|1.0E7|1.0E-4|1.23456789E7
+1.0|-0.0|1.0E7|1.0E-4|1.23456789E7|4.9E-324
 
 query T rowsort
 SELECT format_string('%s', a) FROM (VALUES (CAST(1.0 AS DOUBLE)), (CAST(1.0E7 AS DOUBLE)), (NULL)) AS t(a);

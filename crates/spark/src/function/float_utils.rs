@@ -17,7 +17,14 @@ use std::fmt::LowerExp;
 /// occasionally emit one more digit).
 pub(crate) fn java_float_text<F: LowerExp>(value: F) -> String {
     // e.g. "1.23456789e8", "1e-5", "-0e0"
-    let exp_form = format!("{value:e}");
+    let mut exp_form = format!("{value:e}");
+    // With one shortest digit Java prints the closest two: 4.9E-324, not 5.0E-324.
+    if !exp_form.contains('.') {
+        let two_digits = format!("{value:.1e}");
+        if !two_digits.contains(".0e") {
+            exp_form = two_digits;
+        }
+    }
     let (sign, rest) = match exp_form.strip_prefix('-') {
         Some(rest) => ("-", rest),
         None => ("", exp_form.as_str()),
@@ -70,7 +77,7 @@ mod tests {
     #[test]
     fn test_java_float_text() {
         // Java Double.toString: plain decimal for 1e-3 <= |x| < 1e7, else scientific
-        let cases: [(f64, &str); 14] = [
+        let cases: [(f64, &str); 16] = [
             (0.0, "0.0"),
             (-0.0, "-0.0"),
             (1.0, "1.0"),
@@ -85,16 +92,20 @@ mod tests {
             (1e10, "1.0E10"),
             (-2.5e-8, "-2.5E-8"),
             (f64::MAX, "1.7976931348623157E308"),
+            (f64::from_bits(1), "4.9E-324"),
+            (f64::from_bits(2), "9.9E-324"),
         ];
         for (value, expected) in cases {
             assert_eq!(java_float_text(value), expected, "value {value:?}");
         }
         // Float.toString uses the shortest digits of the f32 value
-        let cases: [(f32, &str); 4] = [
+        let cases: [(f32, &str); 6] = [
             (0.1, "0.1"),
             (1e10, "1.0E10"),
             (3.0, "3.0"),
             (f32::MAX, "3.4028235E38"),
+            (f32::from_bits(1), "1.4E-45"),
+            (f32::from_bits(2), "2.8E-45"),
         ];
         for (value, expected) in cases {
             assert_eq!(java_float_text(value), expected, "value {value:?}");
