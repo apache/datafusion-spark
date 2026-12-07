@@ -614,6 +614,82 @@ SELECT to_json(named_struct('a', x), map('ignoreNullFields', 'false'))
 FROM (VALUES (CAST(1 AS INT))) AS t(x) WHERE x > 1;
 ----
 
+# timeZone: TIMESTAMP values are written in this zone rather than the session time zone.
+# A region follows its daylight saving time
+query T
+SELECT to_json(named_struct('t', arrow_cast('2024-01-01T01:02:03.123456Z', 'Timestamp(Microsecond, Some("UTC"))')), map('timeZone', 'Europe/Madrid'));
+----
+{"t":"2024-01-01T02:02:03.123+01:00"}
+
+query T
+SELECT to_json(named_struct('t', arrow_cast('2024-07-01T01:02:03.123456Z', 'Timestamp(Microsecond, Some("UTC"))')), map('timeZone', 'Europe/Madrid'));
+----
+{"t":"2024-07-01T03:02:03.123+02:00"}
+
+# an offset
+query T
+SELECT to_json(named_struct('t', arrow_cast('2024-01-01T01:02:03.123456Z', 'Timestamp(Microsecond, Some("UTC"))')), map('timeZone', '-08:00'));
+----
+{"t":"2023-12-31T17:02:03.123-08:00"}
+
+# UTC and Z are both written as Z
+query T
+SELECT to_json(named_struct('t', arrow_cast('2024-01-01T01:02:03.123456Z', 'Timestamp(Microsecond, Some("UTC"))')), map('timeZone', 'UTC'));
+----
+{"t":"2024-01-01T01:02:03.123Z"}
+
+query T
+SELECT to_json(named_struct('t', arrow_cast('2024-01-01T01:02:03.123456Z', 'Timestamp(Microsecond, Some("UTC"))')), map('timeZone', 'Z'));
+----
+{"t":"2024-01-01T01:02:03.123Z"}
+
+# Java's short zone names, and offsets with a GMT prefix or a one-digit hour
+query T
+SELECT to_json(named_struct('t', arrow_cast('2024-01-01T01:02:03.123456Z', 'Timestamp(Microsecond, Some("UTC"))')), map('timeZone', 'PST'));
+----
+{"t":"2023-12-31T17:02:03.123-08:00"}
+
+query T
+SELECT to_json(named_struct('t', arrow_cast('2024-01-01T01:02:03.123456Z', 'Timestamp(Microsecond, Some("UTC"))')), map('timeZone', 'GMT+8'));
+----
+{"t":"2024-01-01T09:02:03.123+08:00"}
+
+query T
+SELECT to_json(named_struct('t', arrow_cast('2024-01-01T01:02:03.123456Z', 'Timestamp(Microsecond, Some("UTC"))')), map('timeZone', '+1:00'));
+----
+{"t":"2024-01-01T02:02:03.123+01:00"}
+
+# the option name is case-insensitive
+query T
+SELECT to_json(named_struct('t', arrow_cast('2024-01-01T01:02:03.123456Z', 'Timestamp(Microsecond, Some("UTC"))')), map('TIMEZONE', '+05:30'));
+----
+{"t":"2024-01-01T06:32:03.123+05:30"}
+
+# the option does not apply to TIMESTAMP_NTZ
+# xfail spark: runner: DataFusion's TIMESTAMP literal is TIMESTAMP_NTZ, Spark's is TIMESTAMP (LTZ); the runner does not translate it
+query T
+SELECT to_json(named_struct('t', TIMESTAMP '2024-01-01 01:02:03.123456'), map('timeZone', '+05:30'));
+----
+{"t":"2024-01-01T01:02:03.123"}
+
+# the option takes precedence over the session time zone
+statement ok
+SET datafusion.execution.time_zone = 'America/Los_Angeles';
+
+query T
+SELECT to_json(named_struct('t', arrow_cast('2024-01-01T01:02:03.123456Z', 'Timestamp(Microsecond, Some("America/Los_Angeles"))')), map('timeZone', '+05:30'));
+----
+{"t":"2024-01-01T06:32:03.123+05:30"}
+
+statement ok
+RESET datafusion.execution.time_zone;
+
+# both options in one map. Spark cannot parse the [..] lists, so the PySpark runner skips this record
+query T
+SELECT to_json(named_struct('t', arrow_cast('2024-01-01T01:02:03.123456Z', 'Timestamp(Microsecond, Some("UTC"))'), 'n', CAST(NULL AS INT)), map(['timeZone', 'ignoreNullFields'], ['+05:30', 'false']));
+----
+{"t":"2024-01-01T06:32:03.123+05:30","n":null}
+
 ## Errors
 
 query error Error during planning: to_json expects a struct, map or array argument, got Utf8
@@ -657,6 +733,14 @@ SELECT to_json(named_struct('a', CAST(1 AS INT)), map('pretty', 'true'));
 query error to_json: unsupported option 'noSuchOption', supported options: ignoreNullFields, timeZone
 SELECT to_json(named_struct('a', CAST(1 AS INT)), map('noSuchOption', 'x'));
 
+# the timeZone option is a time zone
+query error to_json: the timeZone option is not a valid time zone: 'Mars/Phobos'
+SELECT to_json(named_struct('a', CAST(1 AS INT)), map('timeZone', 'Mars/Phobos'));
+
+# a NULL value is read as the string "null", which is not a time zone
+query error to_json: the timeZone option is not a valid time zone: 'null'
+SELECT to_json(named_struct('a', CAST(1 AS INT)), map('timeZone', CAST(NULL AS STRING)));
+
 # Constant options are checked at planning, so a bad option is an error even with no rows.
 # Without constant folding the options are not a literal yet, so this is skipped in evaluate mode.
 # xfail spark: intended: the pretty option is not supported yet
@@ -670,6 +754,13 @@ FROM (VALUES (CAST(1 AS INT))) AS t(x) WHERE x > 1;
 skipif evaluate
 query error to_json: the ignoreNullFields option must be true or false, got 'maybe'
 SELECT to_json(named_struct('a', x), map('ignoreNullFields', 'maybe'))
+FROM (VALUES (CAST(1 AS INT))) AS t(x) WHERE x > 1;
+
+# And for a time zone that is not valid.
+# xfail spark: intended: to_json checks constant options at planning, Spark when a row is serialized
+skipif evaluate
+query error to_json: the timeZone option is not a valid time zone: 'Mars/Phobos'
+SELECT to_json(named_struct('a', x), map('timeZone', 'Mars/Phobos'))
 FROM (VALUES (CAST(1 AS INT))) AS t(x) WHERE x > 1;
 
 # options that are not a constant are rejected when the function runs

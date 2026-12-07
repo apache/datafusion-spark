@@ -1609,7 +1609,9 @@ mod tests {
     fn test_time_zone_option_sets_the_zone_of_timestamps() {
         // the wall-clock value `ntz` has no zone, so it never changes
         let ntz = "2024-01-01T01:02:03.123";
-        // (option name, zone, the instant `ltz` as Spark writes it in that zone)
+        // (option name, zone, the instant `ltz` as Spark writes it in that
+        // zone). The timeZone records in json/to_json.slt have the same
+        // zones, and the PySpark runner checks them against Spark.
         for (name, zone, ltz) in [
             ("timeZone", "Europe/Madrid", "2024-01-01T02:02:03.123+01:00"),
             ("timeZone", "+05:30", "2024-01-01T06:32:03.123+05:30"),
