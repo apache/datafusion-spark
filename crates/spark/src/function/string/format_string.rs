@@ -3,7 +3,7 @@
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
 use crate::function::decimal_utils::java_big_decimal_text;
-use crate::function::float_utils::java_float_text;
+use crate::function::float_utils::{java_exp_form, java_float_text};
 use datafusion_macros::user_doc;
 use std::fmt::Write;
 use std::sync::Arc;
@@ -1776,13 +1776,17 @@ impl ConversionSpecifier {
                     // to (re)calculate the exponent
                     let rounding_factor =
                         10.0_f64.powf((precision - 1 - exponent) as f64);
-                    let rounded_fixed = (abs * rounding_factor).round();
-                    abs = rounded_fixed / rounding_factor;
-                    exponent = if abs == 0.0 {
-                        0
-                    } else {
-                        abs.log10().floor() as i32
-                    };
+                    // The factor overflows for the smallest values, which print in
+                    // scientific notation and are rounded there.
+                    if rounding_factor.is_finite() {
+                        let rounded_fixed = (abs * rounding_factor).round();
+                        abs = rounded_fixed / rounding_factor;
+                        exponent = if abs == 0.0 {
+                            0
+                        } else {
+                            abs.log10().floor() as i32
+                        };
+                    }
                     if exponent < -4 || exponent >= precision {
                         use_scientific = true;
                         precision -= 1;
@@ -2346,8 +2350,8 @@ impl FloatBits for f64 {
 /// zero. Rounding digits also carries into the exponent: `9.9999999` with 6 digits
 /// is `1.000000e+01`.
 fn scientific_digits(abs: f64, precision: usize) -> (String, i32) {
-    // `{:e}` prints the shortest round-trip digits as `d[.ddd]e<exp>`, `0e0` for zero.
-    let formatted = format!("{abs:e}");
+    // The shortest round-trip digits as `d[.ddd]e<exp>`, `0e0` for zero.
+    let formatted = java_exp_form(abs);
     let (mantissa, exponent) = formatted.split_once('e').unwrap_or((&formatted, "0"));
     let mut exponent: i32 = exponent.parse().unwrap_or(0);
     let mut digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();

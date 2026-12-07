@@ -4,6 +4,20 @@
 
 use std::fmt::LowerExp;
 
+/// The shortest round-trip digits as `{:e}` prints them, except that Java prints the
+/// closest two digits when the shortest is one digit and they differ: `4.9e-324`, not
+/// `5e-324`.
+pub(crate) fn java_exp_form<F: LowerExp>(value: F) -> String {
+    let exp_form = format!("{value:e}");
+    if !exp_form.contains('.') {
+        let two_digits = format!("{value:.1e}");
+        if !two_digits.contains(".0e") {
+            return two_digits;
+        }
+    }
+    exp_form
+}
+
 /// Formats a finite float as Java's `Double.toString` / `Float.toString` do,
 /// which is what Spark prints for a DOUBLE or FLOAT:
 ///
@@ -17,14 +31,7 @@ use std::fmt::LowerExp;
 /// occasionally emit one more digit).
 pub(crate) fn java_float_text<F: LowerExp>(value: F) -> String {
     // e.g. "1.23456789e8", "1e-5", "-0e0"
-    let mut exp_form = format!("{value:e}");
-    // With one shortest digit Java prints the closest two: 4.9E-324, not 5.0E-324.
-    if !exp_form.contains('.') {
-        let two_digits = format!("{value:.1e}");
-        if !two_digits.contains(".0e") {
-            exp_form = two_digits;
-        }
-    }
+    let exp_form = java_exp_form(value);
     let (sign, rest) = match exp_form.strip_prefix('-') {
         Some(rest) => ("-", rest),
         None => ("", exp_form.as_str()),

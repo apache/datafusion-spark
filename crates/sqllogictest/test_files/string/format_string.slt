@@ -1794,6 +1794,11 @@ SELECT format_string('%s|%s|%s|%s|%s|%s', CAST(1.0 AS DOUBLE), CAST('-0.0' AS DO
 ----
 1.0|-0.0|1.0E7|1.0E-4|1.23456789E7|4.9E-324
 
+query T
+SELECT format_string('%e|%g|%.3g', CAST('4.9E-324' AS DOUBLE), CAST('4.9E-324' AS DOUBLE), CAST('4.9E-324' AS DOUBLE));
+----
+4.900000e-324|4.90000e-324|4.90e-324
+
 query T rowsort
 SELECT format_string('%s', a) FROM (VALUES (CAST(1.0 AS DOUBLE)), (CAST(1.0E7 AS DOUBLE)), (NULL)) AS t(a);
 ----
