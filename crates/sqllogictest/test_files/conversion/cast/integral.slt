@@ -35,6 +35,25 @@ FROM (VALUES (CAST(2147483648 AS BIGINT)), (CAST(65537 AS BIGINT)), (CAST(-1 AS 
 -1 -1 -1
 NULL NULL NULL
 
+## Integral to DECIMAL
+
+query RRR
+SELECT spark_cast(CAST(123 AS INT), 'decimal(10, 2)'), spark_cast(CAST(-128 AS TINYINT), 'decimal(3, 0)'),
+       spark_cast(CAST(9223372036854775807 AS BIGINT), 'decimal(38, 18)');
+----
+123.00 -128 9223372036854775807.000000000000000000
+
+# A value that does not fit is NULL outside ANSI mode. DECIMAL(3, 1) holds up to
+# 99.9, and DECIMAL is DECIMAL(10, 0).
+query RR
+SELECT spark_cast(a, 'decimal(3, 1)'), spark_cast(a, 'decimal')
+FROM (VALUES (CAST(12 AS BIGINT)), (CAST(123 AS BIGINT)), (CAST(12345678901 AS BIGINT)), (CAST(NULL AS BIGINT))) AS t(a);
+----
+12.0 12
+NULL 123
+NULL NULL
+NULL NULL
+
 ## ANSI mode
 
 statement ok
@@ -72,6 +91,21 @@ SELECT spark_cast(CAST(-129 AS INT), 'tinyint');
 
 statement error \[CAST_OVERFLOW\] The value 128S of the type "SMALLINT" cannot be cast to "TINYINT" due to an overflow
 SELECT spark_cast(CAST(128 AS SMALLINT), 'tinyint');
+
+query RR
+SELECT spark_cast(a, 'decimal(3, 1)'), spark_cast(a, 'decimal(10, 2)')
+FROM (VALUES (CAST(99 AS INT)), (CAST(-99 AS INT)), (CAST(NULL AS INT))) AS t(a);
+----
+99.0 99.00
+-99.0 -99.00
+NULL NULL
+
+# Out of range raises NUMERIC_VALUE_OUT_OF_RANGE with the value before scaling
+statement error \[NUMERIC_VALUE_OUT_OF_RANGE\.WITH_SUGGESTION\]\s+123 cannot be represented as Decimal\(3, 1\)
+SELECT spark_cast(a, 'decimal(3, 1)') FROM (VALUES (CAST(12 AS INT)), (CAST(123 AS INT))) AS t(a);
+
+statement error \[NUMERIC_VALUE_OUT_OF_RANGE\.WITH_SUGGESTION\]\s+12345678901 cannot be represented as Decimal\(10, 0\)
+SELECT spark_cast(CAST(12345678901 AS BIGINT), 'decimal');
 
 statement ok
 set datafusion.execution.enable_ansi_mode = false;

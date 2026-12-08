@@ -37,7 +37,9 @@ use crate::function::timezone_utils::{local_to_timestamp, timestamp_to_local};
 use crate::function::type_coercion::spark_sql_type;
 use crate::{EvalMode, SparkTimeZone};
 use boolean::cast_boolean;
-use numeric::{cast_float_to_timestamp, cast_int_to_int, cast_int_to_timestamp};
+use numeric::{
+    cast_float_to_timestamp, cast_int_to_decimal, cast_int_to_int, cast_int_to_timestamp,
+};
 use utils::remove_trailing_zeroes;
 
 pub(crate) use data_type::parse_spark_type;
@@ -214,6 +216,11 @@ pub(crate) fn cast_array(
         (Int64, Int32 | Int16 | Int8) | (Int32, Int16 | Int8) | (Int16, Int8) => {
             cast_int_to_int(&array, to_type, eval_mode)
         }
+        // LEGACY and TRY return NULL for a value that does not fit, and ANSI
+        // raises NUMERIC_VALUE_OUT_OF_RANGE.
+        (Int8 | Int16 | Int32 | Int64, Decimal128(precision, scale)) => {
+            cast_int_to_decimal(&array, *precision, *scale, eval_mode)
+        }
 
         // Timestamps. Arrow's casts ignore the session time zone.
         (Timestamp(_, Some(_)), Int64) => {
@@ -278,7 +285,6 @@ pub(crate) fn cast_array(
             | Timestamp(_, _),
         )
         | (Decimal128(_, _), Timestamp(_, Some(_)))
-        | (Int8 | Int16 | Int32 | Int64, Decimal128(_, _))
         | (Int8 | Int16 | Int32 | Int64, Binary)
         | (Float32 | Float64, Decimal128(_, _) | Utf8)
         | (Decimal128(_, _), Boolean | Float32 | Float64)

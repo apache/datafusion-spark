@@ -12,12 +12,12 @@ use std::sync::Arc;
 use arrow::array::{Array, ArrayRef, ArrowPrimitiveType, AsArray, PrimitiveArray};
 use arrow::buffer::{BooleanBuffer, NullBuffer};
 use arrow::datatypes::{
-    DataType, Float32Type, Float64Type, Int8Type, Int16Type, Int32Type, Int64Type,
-    TimestampMicrosecondType,
+    DataType, Decimal128Type, DecimalType, Float32Type, Float64Type, Int8Type, Int16Type,
+    Int32Type, Int64Type, TimestampMicrosecondType,
 };
 use arrow::temporal_conversions::MICROSECONDS;
 use datafusion_common::{DataFusionError, Result, internal_err};
-use num_traits::AsPrimitive;
+use num_traits::{AsPrimitive, Bounded};
 
 use crate::{EvalMode, SparkError};
 
@@ -260,12 +260,121 @@ where
     Ok(Arc::new(result))
 }
 
+/// Casts an integral type to `DECIMAL(precision, scale)`, as Spark's
+/// `castToDecimal` does with `changePrecision`:
+///
+/// | Mode   | Does not fit                 |
+/// |--------|------------------------------|
+/// | LEGACY | NULL                         |
+/// | ANSI   | `NUMERIC_VALUE_OUT_OF_RANGE` |
+/// | TRY    | NULL                         |
+///
+/// The ANSI error shows the integer before scaling, because Spark's
+/// `Decimal.changePrecision` only updates the value when it succeeds.
+pub(super) fn cast_int_to_decimal(
+    array: &ArrayRef,
+    precision: u8,
+    scale: i8,
+    eval_mode: EvalMode,
+) -> Result<ArrayRef> {
+    match array.data_type() {
+        DataType::Int8 => int_to_decimal::<Int8Type>(array, precision, scale, eval_mode),
+        DataType::Int16 => {
+            int_to_decimal::<Int16Type>(array, precision, scale, eval_mode)
+        }
+        DataType::Int32 => {
+            int_to_decimal::<Int32Type>(array, precision, scale, eval_mode)
+        }
+        DataType::Int64 => {
+            int_to_decimal::<Int64Type>(array, precision, scale, eval_mode)
+        }
+        other => internal_err!("cast_int_to_decimal: unexpected {other}"),
+    }
+}
+
+fn int_to_decimal<T>(
+    array: &ArrayRef,
+    precision: u8,
+    scale: i8,
+    eval_mode: EvalMode,
+) -> Result<ArrayRef>
+where
+    T: ArrowPrimitiveType,
+    T::Native: Into<i128> + Bounded,
+{
+    let array = array.as_primitive::<T>();
+    let fits = |value: i128| {
+        scale_integral(value, scale).filter(|scaled| {
+            Decimal128Type::is_valid_decimal_precision(*scaled, precision)
+        })
+    };
+
+    // When both bounds of the source type fit, every value does, so one pass
+    // without a check is enough. It also scales the slots under nulls, which
+    // hold values of the same type, and keeps the null buffer.
+    let decimals: PrimitiveArray<Decimal128Type> = if fits(T::Native::min_value().into())
+        .is_some()
+        && fits(T::Native::max_value().into()).is_some()
+    {
+        array.unary(|value| fits(value.into()).unwrap_or_default())
+    } else {
+        // `unary_opt` only maps the valid slots, and nulls a value that does
+        // not fit.
+        let decimals = array.unary_opt(|value| fits(value.into()));
+        // A null count above the input's means a value did not fit. Only then
+        // does ANSI mode look for the first one, for Spark's error.
+        if eval_mode == EvalMode::Ansi
+            && decimals.null_count() > array.null_count()
+            && let Some(value) = array
+                .iter()
+                .flatten()
+                .map(Into::<i128>::into)
+                .find(|value| fits(*value).is_none())
+        {
+            return Err(SparkError::NumericValueOutOfRange {
+                value: value.to_string(),
+                precision,
+                scale,
+            }
+            .into());
+        }
+        decimals
+    };
+    Ok(Arc::new(
+        decimals.with_precision_and_scale(precision, scale)?,
+    ))
+}
+
+/// The unscaled value of `value` at `scale`, or `None` if it overflows.
+/// A negative scale, which Spark only allows with
+/// `spark.sql.legacy.allowNegativeScaleOfDecimal`, rounds half up, as Spark's
+/// `Decimal.changePrecision` does.
+fn scale_integral(value: i128, scale: i8) -> Option<i128> {
+    let digits = u32::from(scale.unsigned_abs());
+    if scale >= 0 {
+        return 10_i128
+            .checked_pow(digits)
+            .and_then(|multiplier| value.checked_mul(multiplier));
+    }
+    // An integral value has fewer digits than any divisor that overflows, so it
+    // rounds to 0.
+    let Some(divisor) = 10_i128.checked_pow(digits) else {
+        return Some(0);
+    };
+    let (quotient, dropped) = (value / divisor, value % divisor);
+    if dropped.unsigned_abs() * 2 >= divisor.unsigned_abs() {
+        Some(quotient + dropped.signum())
+    } else {
+        Some(quotient)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use arrow::array::{
-        Float32Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array,
-        TimestampMicrosecondArray,
+        Decimal128Array, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
+        Int64Array, TimestampMicrosecondArray,
     };
 
     fn utc() -> Option<Arc<str>> {
@@ -594,6 +703,114 @@ mod tests {
         assert_eq!(
             result.as_primitive::<Int32Type>(),
             &Int32Array::from(vec![Some(i32::MIN), None, Some(5)])
+        );
+    }
+
+    fn decimals(values: Vec<Option<i128>>, precision: u8, scale: i8) -> Decimal128Array {
+        Decimal128Array::from(values)
+            .with_precision_and_scale(precision, scale)
+            .unwrap()
+    }
+
+    /// Every INT fits `DECIMAL(20, 2)`, so this takes the unchecked pass.
+    #[test]
+    fn test_int_to_decimal_when_every_value_fits() {
+        let ints: ArrayRef = Arc::new(Int32Array::from(vec![
+            Some(i32::MIN),
+            Some(0),
+            Some(i32::MAX),
+            None,
+        ]));
+        for eval_mode in [EvalMode::Legacy, EvalMode::Ansi, EvalMode::Try] {
+            let result = cast_int_to_decimal(&ints, 20, 2, eval_mode).unwrap();
+            assert_eq!(
+                result.as_primitive::<Decimal128Type>(),
+                &decimals(
+                    vec![
+                        Some(i128::from(i32::MIN) * 100),
+                        Some(0),
+                        Some(i128::from(i32::MAX) * 100),
+                        None
+                    ],
+                    20,
+                    2
+                ),
+                "{eval_mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_int_to_decimal_null_when_it_does_not_fit() {
+        let longs: ArrayRef = Arc::new(Int64Array::from(vec![
+            Some(12),
+            Some(123),
+            Some(-100),
+            None,
+        ]));
+        for eval_mode in [EvalMode::Legacy, EvalMode::Try] {
+            // DECIMAL(3, 1) holds values up to 99.9.
+            let result = cast_int_to_decimal(&longs, 3, 1, eval_mode).unwrap();
+            assert_eq!(
+                result.as_primitive::<Decimal128Type>(),
+                &decimals(vec![Some(120), None, None, None], 3, 1),
+                "{eval_mode:?}"
+            );
+        }
+    }
+
+    /// The multiplication by `10^scale` overflows an `i128` before the
+    /// precision check.
+    #[test]
+    fn test_int_to_decimal_scaling_overflow_is_null() {
+        let longs: ArrayRef = Arc::new(Int64Array::from(vec![i64::MAX, 1]));
+        let result = cast_int_to_decimal(&longs, 38, 20, EvalMode::Legacy).unwrap();
+        assert_eq!(
+            result.as_primitive::<Decimal128Type>(),
+            &decimals(vec![None, Some(10_i128.pow(20))], 38, 20)
+        );
+    }
+
+    /// The error shows the integer before scaling, as Spark's does.
+    #[test]
+    fn test_int_to_decimal_ansi_out_of_range() {
+        let ints: ArrayRef = Arc::new(Int32Array::from(vec![Some(5), None, Some(123)]));
+        let error = cast_int_to_decimal(&ints, 3, 1, EvalMode::Ansi).unwrap_err();
+        assert_eq!(
+            SparkError::find(&error).map(SparkError::error_class),
+            Some("NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION"),
+            "{error}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("123 cannot be represented as Decimal(3, 1)."),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn test_int_to_decimal_ansi_ignores_value_under_null() {
+        let longs = Int64Array::new(
+            vec![1_000_000, 7].into(),
+            Some(NullBuffer::from(vec![false, true])),
+        );
+        let array: ArrayRef = Arc::new(longs);
+        let result = cast_int_to_decimal(&array, 2, 0, EvalMode::Ansi).unwrap();
+        assert_eq!(
+            result.as_primitive::<Decimal128Type>(),
+            &decimals(vec![None, Some(7)], 2, 0)
+        );
+    }
+
+    /// A negative scale rounds half up, away from zero.
+    #[test]
+    fn test_int_to_decimal_negative_scale_rounds_half_up() {
+        let ints: ArrayRef = Arc::new(Int32Array::from(vec![149, 150, -150, 151, -49]));
+        let result = cast_int_to_decimal(&ints, 5, -2, EvalMode::Ansi).unwrap();
+        assert_eq!(
+            result.as_primitive::<Decimal128Type>(),
+            &decimals(vec![Some(1), Some(2), Some(-2), Some(2), Some(0)], 5, -2)
         );
     }
 }
