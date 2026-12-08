@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# Casts from TINYINT, SMALLINT, INT and BIGINT with spark_cast
+
+## Integral to integral
+
+# Widening never overflows
+query IIII
+SELECT spark_cast(CAST(-128 AS TINYINT), 'bigint'), spark_cast(CAST(-32768 AS SMALLINT), 'int'),
+       spark_cast(CAST(-2147483648 AS INT), 'bigint'), spark_cast(CAST(127 AS TINYINT), 'smallint');
+----
+-128 -32768 -2147483648 127
+
+# Narrowing keeps the low-order bits outside ANSI mode
+query IIII
+SELECT spark_cast(CAST(2147483648 AS BIGINT), 'int'), spark_cast(CAST(-2147483649 AS BIGINT), 'int'),
+       spark_cast(CAST(4294967296 AS BIGINT), 'int'), spark_cast(CAST(9223372036854775807 AS BIGINT), 'int');
+----
+-2147483648 2147483647 0 -1
+
+query IIII
+SELECT spark_cast(CAST(300 AS BIGINT), 'tinyint'), spark_cast(CAST(32768 AS INT), 'smallint'),
+       spark_cast(CAST(128 AS INT), 'tinyint'), spark_cast(CAST(-129 AS SMALLINT), 'tinyint');
+----
+44 -32768 -128 127
+
+query III
+SELECT spark_cast(a, 'int'), spark_cast(a, 'smallint'), spark_cast(a, 'tinyint')
+FROM (VALUES (CAST(2147483648 AS BIGINT)), (CAST(65537 AS BIGINT)), (CAST(-1 AS BIGINT)), (CAST(NULL AS BIGINT))) AS t(a);
+----
+-2147483648 0 0
+65537 1 1
+-1 -1 -1
+NULL NULL NULL
+
+## ANSI mode
+
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+# Values in range, including the bounds of the target type
+query IIII
+SELECT spark_cast(CAST(2147483647 AS BIGINT), 'int'), spark_cast(CAST(-2147483648 AS BIGINT), 'int'),
+       spark_cast(CAST(-32768 AS INT), 'smallint'), spark_cast(CAST(127 AS SMALLINT), 'tinyint');
+----
+2147483647 -2147483648 -32768 127
+
+query I
+SELECT spark_cast(a, 'tinyint') FROM (VALUES (CAST(-128 AS BIGINT)), (CAST(NULL AS BIGINT))) AS t(a);
+----
+-128
+NULL
+
+# Out of range raises CAST_OVERFLOW. The value has Spark's literal suffix for
+# its type: L for BIGINT and S for SMALLINT.
+statement error \[CAST_OVERFLOW\] The value 2147483648L of the type "BIGINT" cannot be cast to "INT" due to an overflow
+SELECT spark_cast(CAST(2147483648 AS BIGINT), 'int');
+
+statement error \[CAST_OVERFLOW\] The value -129L of the type "BIGINT" cannot be cast to "TINYINT" due to an overflow
+SELECT spark_cast(a, 'tinyint') FROM (VALUES (CAST(1 AS BIGINT)), (CAST(-129 AS BIGINT))) AS t(a);
+
+statement error \[CAST_OVERFLOW\] The value 32768 of the type "INT" cannot be cast to "SMALLINT" due to an overflow
+SELECT spark_cast(CAST(32768 AS INT), 'smallint');
+
+statement error \[CAST_OVERFLOW\] The value 128S of the type "SMALLINT" cannot be cast to "TINYINT" due to an overflow
+SELECT spark_cast(CAST(128 AS SMALLINT), 'tinyint');
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;

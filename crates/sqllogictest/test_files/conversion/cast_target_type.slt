@@ -86,6 +86,8 @@ SELECT spark_cast('1', 'int');
 statement error Spark-compatible cast from DATE to BINARY is not supported
 SELECT spark_cast(date_from_unix_date(1), 'binary');
 
-# xfail spark: spark_cast does not implement this cast yet (https://github.com/apache/datafusion-spark/issues/88)
-statement error Spark-compatible cast from BIGINT to INT in Legacy mode is not implemented yet
+# BIGINT to INT keeps the low-order bits outside ANSI mode
+query I
 SELECT spark_cast(2147483648, 'int');
+----
+-2147483648

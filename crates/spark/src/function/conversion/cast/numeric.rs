@@ -6,6 +6,7 @@
 //!
 //! Ported from Comet's `native/spark-expr/src/conversion_funcs/numeric.rs`.
 
+use std::fmt::Display;
 use std::sync::Arc;
 
 use arrow::array::{Array, ArrayRef, ArrowPrimitiveType, AsArray, PrimitiveArray};
@@ -16,6 +17,7 @@ use arrow::datatypes::{
 };
 use arrow::temporal_conversions::MICROSECONDS;
 use datafusion_common::{DataFusionError, Result, internal_err};
+use num_traits::AsPrimitive;
 
 use crate::{EvalMode, SparkError};
 
@@ -172,11 +174,89 @@ fn java_double_literal(value: f64) -> String {
     }
 }
 
+/// Narrows an integral type, as Spark's `castToInt`, `castToShort` and
+/// `castToByte` do:
+///
+/// | Mode   | Out of range                      |
+/// |--------|-----------------------------------|
+/// | LEGACY | Keeps the low-order bits          |
+/// | ANSI   | `CAST_OVERFLOW`                   |
+/// | TRY    | NULL                              |
+///
+/// In LEGACY mode Spark narrows to `SMALLINT` and `TINYINT` through `INT`, which
+/// keeps the same low-order bits as narrowing directly.
+pub(super) fn cast_int_to_int(
+    array: &ArrayRef,
+    to_type: &DataType,
+    eval_mode: EvalMode,
+) -> Result<ArrayRef> {
+    use DataType::*;
+    // Spark's `toSQLValue` writes a BIGINT with an `L` suffix and a SMALLINT
+    // with an `S` suffix in the error message.
+    match (array.data_type(), to_type) {
+        (Int64, Int32) => {
+            narrow_int::<Int64Type, Int32Type>(array, eval_mode, "BIGINT", "INT", "L")
+        }
+        (Int64, Int16) => narrow_int::<Int64Type, Int16Type>(
+            array, eval_mode, "BIGINT", "SMALLINT", "L",
+        ),
+        (Int64, Int8) => {
+            narrow_int::<Int64Type, Int8Type>(array, eval_mode, "BIGINT", "TINYINT", "L")
+        }
+        (Int32, Int16) => {
+            narrow_int::<Int32Type, Int16Type>(array, eval_mode, "INT", "SMALLINT", "")
+        }
+        (Int32, Int8) => {
+            narrow_int::<Int32Type, Int8Type>(array, eval_mode, "INT", "TINYINT", "")
+        }
+        (Int16, Int8) => narrow_int::<Int16Type, Int8Type>(
+            array, eval_mode, "SMALLINT", "TINYINT", "S",
+        ),
+        (from, to) => {
+            internal_err!("cast_int_to_int: unexpected cast from {from} to {to}")
+        }
+    }
+}
+
+fn narrow_int<F, T>(
+    array: &ArrayRef,
+    eval_mode: EvalMode,
+    from_type: &str,
+    to_type: &str,
+    literal_suffix: &str,
+) -> Result<ArrayRef>
+where
+    F: ArrowPrimitiveType,
+    T: ArrowPrimitiveType,
+    F::Native: AsPrimitive<T::Native> + Display,
+    T::Native: TryFrom<F::Native>,
+{
+    let array = array.as_primitive::<F>();
+    let result: PrimitiveArray<T> = match eval_mode {
+        // A wrapping `as` keeps the low-order bits. It cannot fail, so it maps
+        // the values in one pass and keeps the null buffer.
+        EvalMode::Legacy => array.unary(|value| value.as_()),
+        EvalMode::Try => array.unary_opt(|value| T::Native::try_from(value).ok()),
+        // `try_unary` skips null slots, so a value under a null is not raised.
+        EvalMode::Ansi => array.try_unary(|value| {
+            T::Native::try_from(value).map_err(|_| {
+                DataFusionError::from(SparkError::CastOverflow {
+                    value: format!("{value}{literal_suffix}"),
+                    from_type: from_type.to_string(),
+                    to_type: to_type.to_string(),
+                })
+            })
+        })?,
+    };
+    Ok(Arc::new(result))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use arrow::array::{
-        Float32Array, Float64Array, Int8Array, Int64Array, TimestampMicrosecondArray,
+        Float32Array, Float64Array, Int8Array, Int16Array, Int32Array, Int64Array,
+        TimestampMicrosecondArray,
     };
 
     fn utc() -> Option<Arc<str>> {
@@ -332,5 +412,150 @@ mod tests {
         assert_eq!(java_double_literal(1e25), "1.0E25D");
         assert_eq!(java_double_literal(-1.2345e19), "-1.2345E19D");
         assert_eq!(java_double_literal(f64::INFINITY), "Infinity");
+    }
+
+    #[test]
+    fn test_int_to_int_legacy_keeps_low_order_bits() {
+        let longs: ArrayRef = Arc::new(Int64Array::from(vec![
+            Some(2_147_483_648),
+            Some(-2_147_483_649),
+            Some(4_294_967_296),
+            Some(i64::MAX),
+            Some(300),
+            None,
+        ]));
+        let result = cast_int_to_int(&longs, &DataType::Int32, EvalMode::Legacy).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int32Type>(),
+            &Int32Array::from(vec![
+                Some(i32::MIN),
+                Some(i32::MAX),
+                Some(0),
+                Some(-1),
+                Some(300),
+                None
+            ])
+        );
+        let result = cast_int_to_int(&longs, &DataType::Int8, EvalMode::Legacy).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int8Type>(),
+            &Int8Array::from(vec![Some(0), Some(-1), Some(0), Some(-1), Some(44), None])
+        );
+
+        let ints: ArrayRef = Arc::new(Int32Array::from(vec![32_768, 128]));
+        let result = cast_int_to_int(&ints, &DataType::Int16, EvalMode::Legacy).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int16Type>(),
+            &Int16Array::from(vec![i16::MIN, 128])
+        );
+        let result = cast_int_to_int(&ints, &DataType::Int8, EvalMode::Legacy).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int8Type>(),
+            &Int8Array::from(vec![0, i8::MIN])
+        );
+
+        let shorts: ArrayRef = Arc::new(Int16Array::from(vec![300, -129]));
+        let result = cast_int_to_int(&shorts, &DataType::Int8, EvalMode::Legacy).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int8Type>(),
+            &Int8Array::from(vec![44, 127])
+        );
+    }
+
+    #[test]
+    fn test_int_to_int_in_range_matches_in_every_mode() {
+        let longs: ArrayRef = Arc::new(Int64Array::from(vec![
+            Some(i64::from(i32::MIN)),
+            Some(i64::from(i32::MAX)),
+            Some(0),
+            None,
+        ]));
+        for eval_mode in [EvalMode::Legacy, EvalMode::Ansi, EvalMode::Try] {
+            let result = cast_int_to_int(&longs, &DataType::Int32, eval_mode).unwrap();
+            assert_eq!(
+                result.as_primitive::<Int32Type>(),
+                &Int32Array::from(vec![Some(i32::MIN), Some(i32::MAX), Some(0), None]),
+                "{eval_mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_int_to_int_try_returns_null_on_overflow() {
+        let longs: ArrayRef =
+            Arc::new(Int64Array::from(vec![Some(2_147_483_648), Some(7)]));
+        let result = cast_int_to_int(&longs, &DataType::Int32, EvalMode::Try).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int32Type>(),
+            &Int32Array::from(vec![None, Some(7)])
+        );
+    }
+
+    /// The value in the error has Spark's literal suffix for its source type.
+    #[test]
+    fn test_int_to_int_ansi_overflow() {
+        let cases: [(ArrayRef, DataType, &str); 4] = [
+            (
+                Arc::new(Int64Array::from(vec![2_147_483_648])),
+                DataType::Int32,
+                "The value 2147483648L of the type \"BIGINT\" cannot be cast to \"INT\" \
+                 due to an overflow.",
+            ),
+            (
+                Arc::new(Int64Array::from(vec![-129])),
+                DataType::Int8,
+                "The value -129L of the type \"BIGINT\" cannot be cast to \"TINYINT\"",
+            ),
+            (
+                Arc::new(Int32Array::from(vec![128])),
+                DataType::Int8,
+                "The value 128 of the type \"INT\" cannot be cast to \"TINYINT\"",
+            ),
+            (
+                Arc::new(Int16Array::from(vec![128])),
+                DataType::Int8,
+                "The value 128S of the type \"SMALLINT\" cannot be cast to \"TINYINT\"",
+            ),
+        ];
+        for (array, to_type, message) in cases {
+            let error = cast_int_to_int(&array, &to_type, EvalMode::Ansi).unwrap_err();
+            assert_eq!(
+                SparkError::find(&error).map(SparkError::error_class),
+                Some("CAST_OVERFLOW"),
+                "{error}"
+            );
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn test_int_to_int_ansi_ignores_value_under_null() {
+        let longs = Int64Array::new(
+            vec![i64::MAX, 1].into(),
+            Some(NullBuffer::from(vec![false, true])),
+        );
+        let array: ArrayRef = Arc::new(longs);
+        let result = cast_int_to_int(&array, &DataType::Int32, EvalMode::Ansi).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int32Type>(),
+            &Int32Array::from(vec![None, Some(1)])
+        );
+    }
+
+    #[test]
+    fn test_int_to_int_sliced_input() {
+        let longs: ArrayRef = Arc::new(Int64Array::from(vec![
+            Some(i64::MAX),
+            Some(2_147_483_648),
+            None,
+            Some(5),
+        ]));
+        let sliced = longs.slice(1, 3);
+        let result =
+            cast_int_to_int(&sliced, &DataType::Int32, EvalMode::Legacy).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int32Type>(),
+            &Int32Array::from(vec![Some(i32::MIN), None, Some(5)])
+        );
     }
 }
