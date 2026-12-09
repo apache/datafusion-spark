@@ -232,10 +232,19 @@ where
     T::Native: TryFrom<F::Native>,
 {
     let array = array.as_primitive::<F>();
+    // Whether every slot fits, including the slots under nulls. A `fold` that
+    // does not short-circuit vectorizes, where `all` does not. When everything
+    // fits, ANSI and TRY give the same result as the wrapping cast.
+    let all_fit = || {
+        array.values().iter().fold(true, |fits, value| {
+            fits & T::Native::try_from(*value).is_ok()
+        })
+    };
     let result: PrimitiveArray<T> = match eval_mode {
         // A wrapping `as` keeps the low-order bits. It cannot fail, so it maps
         // the values in one pass and keeps the null buffer.
         EvalMode::Legacy => array.unary(|value| value.as_()),
+        EvalMode::Ansi | EvalMode::Try if all_fit() => array.unary(|value| value.as_()),
         EvalMode::Try => array.unary_opt(|value| T::Native::try_from(value).ok()),
         // `try_unary` skips null slots, so a value under a null is not raised.
         EvalMode::Ansi => array.try_unary(|value| {
@@ -489,6 +498,25 @@ mod tests {
             result.as_primitive::<Int32Type>(),
             &Int32Array::from(vec![None, Some(7)])
         );
+    }
+
+    /// A value under a null that does not fit fails the up-front check, so the
+    /// per-row path runs, and the null stays null in ANSI and TRY mode.
+    #[test]
+    fn test_int_to_int_value_under_null_takes_the_checked_path() {
+        let longs = Int64Array::new(
+            vec![i64::MAX, 7, -8].into(),
+            Some(NullBuffer::from(vec![false, true, true])),
+        );
+        let array: ArrayRef = Arc::new(longs);
+        for eval_mode in [EvalMode::Ansi, EvalMode::Try] {
+            let result = cast_int_to_int(&array, &DataType::Int16, eval_mode).unwrap();
+            assert_eq!(
+                result.as_primitive::<Int16Type>(),
+                &Int16Array::from(vec![None, Some(7), Some(-8)]),
+                "{eval_mode:?}"
+            );
+        }
     }
 
     /// The value in the error has Spark's literal suffix for its source type.

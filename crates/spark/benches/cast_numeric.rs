@@ -96,6 +96,13 @@ fn criterion_benchmark(c: &mut Criterion) {
         &DataType::Int32,
         EvalMode::Ansi,
     );
+    bench_cast(
+        c,
+        "cast_int_to_int: i64 -> i32, TRY",
+        &longs,
+        &DataType::Int32,
+        EvalMode::Try,
+    );
 }
 
 criterion_group!(benches, criterion_benchmark);
