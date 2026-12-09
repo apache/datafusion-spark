@@ -810,11 +810,39 @@ mod tests {
     /// A negative scale rounds half up, away from zero.
     #[test]
     fn test_int_to_decimal_negative_scale_rounds_half_up() {
+        // Not every INT fits DECIMAL(5, -2), so this takes the checked path.
         let ints: ArrayRef = Arc::new(Int32Array::from(vec![149, 150, -150, 151, -49]));
         let result = cast_int_to_decimal(&ints, 5, -2, EvalMode::Ansi).unwrap();
         assert_eq!(
             result.as_primitive::<Decimal128Type>(),
             &decimals(vec![Some(1), Some(2), Some(-2), Some(2), Some(0)], 5, -2)
         );
+    }
+
+    /// Every TINYINT rounds to -1, 0 or 1 at scale -2, which fits DECIMAL(5, -2),
+    /// so this takes the pass without a check.
+    #[test]
+    fn test_int_to_decimal_negative_scale_when_every_value_fits() {
+        let bytes: ArrayRef = Arc::new(Int8Array::from(vec![
+            Some(-128),
+            Some(-50),
+            Some(-49),
+            Some(49),
+            Some(50),
+            Some(127),
+            None,
+        ]));
+        for eval_mode in [EvalMode::Legacy, EvalMode::Ansi, EvalMode::Try] {
+            let result = cast_int_to_decimal(&bytes, 5, -2, eval_mode).unwrap();
+            assert_eq!(
+                result.as_primitive::<Decimal128Type>(),
+                &decimals(
+                    vec![Some(-1), Some(-1), Some(0), Some(0), Some(1), Some(1), None],
+                    5,
+                    -2
+                ),
+                "{eval_mode:?}"
+            );
+        }
     }
 }
