@@ -494,7 +494,7 @@ mod tests {
     /// The value in the error has Spark's literal suffix for its source type.
     #[test]
     fn test_int_to_int_ansi_overflow() {
-        let cases: [(ArrayRef, DataType, &str); 4] = [
+        let cases: [(ArrayRef, DataType, &str); 6] = [
             (
                 Arc::new(Int64Array::from(vec![2_147_483_648])),
                 DataType::Int32,
@@ -502,9 +502,19 @@ mod tests {
                  due to an overflow.",
             ),
             (
+                Arc::new(Int64Array::from(vec![32_768])),
+                DataType::Int16,
+                "The value 32768L of the type \"BIGINT\" cannot be cast to \"SMALLINT\"",
+            ),
+            (
                 Arc::new(Int64Array::from(vec![-129])),
                 DataType::Int8,
                 "The value -129L of the type \"BIGINT\" cannot be cast to \"TINYINT\"",
+            ),
+            (
+                Arc::new(Int32Array::from(vec![-32_769])),
+                DataType::Int16,
+                "The value -32769 of the type \"INT\" cannot be cast to \"SMALLINT\"",
             ),
             (
                 Arc::new(Int32Array::from(vec![128])),
