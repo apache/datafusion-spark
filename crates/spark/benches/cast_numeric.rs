@@ -103,6 +103,32 @@ fn criterion_benchmark(c: &mut Criterion) {
         &DataType::Int32,
         EvalMode::Try,
     );
+
+    // Every INT fits DECIMAL(20, 2), so this takes the pass without a check.
+    bench_cast(
+        c,
+        "cast_int_to_decimal: i32 -> decimal(20, 2)",
+        &ints,
+        &DataType::Decimal128(20, 2),
+        EvalMode::Legacy,
+    );
+    // A BIGINT may not fit DECIMAL(15, 4), so each value is checked. These
+    // all fit, so ANSI mode raises no error.
+    let small_longs = int64_array(-99_999_999_999..99_999_999_999);
+    bench_cast(
+        c,
+        "cast_int_to_decimal: i64 -> decimal(15, 4)",
+        &small_longs,
+        &DataType::Decimal128(15, 4),
+        EvalMode::Legacy,
+    );
+    bench_cast(
+        c,
+        "cast_int_to_decimal: i64 -> decimal(15, 4), ANSI",
+        &small_longs,
+        &DataType::Decimal128(15, 4),
+        EvalMode::Ansi,
+    );
 }
 
 criterion_group!(benches, criterion_benchmark);

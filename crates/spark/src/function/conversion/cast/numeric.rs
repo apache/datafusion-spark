@@ -13,7 +13,7 @@ use arrow::array::{Array, ArrayRef, ArrowPrimitiveType, AsArray, PrimitiveArray}
 use arrow::buffer::{BooleanBuffer, NullBuffer};
 use arrow::datatypes::{
     DataType, Decimal128Type, DecimalType, Float32Type, Float64Type, Int8Type, Int16Type,
-    Int32Type, Int64Type, TimestampMicrosecondType,
+    Int32Type, Int64Type, TimestampMicrosecondType, validate_decimal_precision_and_scale,
 };
 use arrow::temporal_conversions::MICROSECONDS;
 use datafusion_common::{DataFusionError, Result, internal_err};
@@ -302,21 +302,32 @@ where
     T: ArrowPrimitiveType,
     T::Native: Into<i128> + Bounded,
 {
+    // The scale is then at most 38, so `10^scale` fits an `i128`.
+    validate_decimal_precision_and_scale::<Decimal128Type>(precision, scale)?;
     let array = array.as_primitive::<T>();
+
+    // `10^scale`, computed once. A negative scale rounds instead.
+    let multiplier = u32::try_from(scale).ok().map(|scale| 10_i128.pow(scale));
     let fits = |value: i128| {
-        scale_integral(value, scale).filter(|scaled| {
-            Decimal128Type::is_valid_decimal_precision(*scaled, precision)
-        })
+        match multiplier {
+            Some(multiplier) => value.checked_mul(multiplier),
+            None => Some(round_to_negative_scale(value, scale)),
+        }
+        .filter(|scaled| Decimal128Type::is_valid_decimal_precision(*scaled, precision))
     };
 
-    // When both bounds of the source type fit, every value does, so one pass
-    // without a check is enough. It also scales the slots under nulls, which
-    // hold values of the same type, and keeps the null buffer.
+    // When both bounds of the source type fit, every value does, so neither the
+    // multiplication nor the precision check can fail, and one pass without a
+    // check is enough. It also scales the slots under nulls, which hold values
+    // of the same type, and keeps the null buffer.
     let decimals: PrimitiveArray<Decimal128Type> = if fits(T::Native::min_value().into())
         .is_some()
         && fits(T::Native::max_value().into()).is_some()
     {
-        array.unary(|value| fits(value.into()).unwrap_or_default())
+        match multiplier {
+            Some(multiplier) => array.unary(|value| value.into() * multiplier),
+            None => array.unary(|value| round_to_negative_scale(value.into(), scale)),
+        }
     } else {
         // `unary_opt` only maps the valid slots, and nulls a value that does
         // not fit.
@@ -345,27 +356,20 @@ where
     ))
 }
 
-/// The unscaled value of `value` at `scale`, or `None` if it overflows.
-/// A negative scale, which Spark only allows with
-/// `spark.sql.legacy.allowNegativeScaleOfDecimal`, rounds half up, as Spark's
-/// `Decimal.changePrecision` does.
-fn scale_integral(value: i128, scale: i8) -> Option<i128> {
-    let digits = u32::from(scale.unsigned_abs());
-    if scale >= 0 {
-        return 10_i128
-            .checked_pow(digits)
-            .and_then(|multiplier| value.checked_mul(multiplier));
-    }
+/// The unscaled value of `value` at a negative `scale`, which Spark only allows
+/// with `spark.sql.legacy.allowNegativeScaleOfDecimal`. It rounds half up, as
+/// Spark's `Decimal.changePrecision` does.
+fn round_to_negative_scale(value: i128, scale: i8) -> i128 {
     // An integral value has fewer digits than any divisor that overflows, so it
     // rounds to 0.
-    let Some(divisor) = 10_i128.checked_pow(digits) else {
-        return Some(0);
+    let Some(divisor) = 10_i128.checked_pow(u32::from(scale.unsigned_abs())) else {
+        return 0;
     };
     let (quotient, dropped) = (value / divisor, value % divisor);
     if dropped.unsigned_abs() * 2 >= divisor.unsigned_abs() {
-        Some(quotient + dropped.signum())
+        quotient + dropped.signum()
     } else {
-        Some(quotient)
+        quotient
     }
 }
 
