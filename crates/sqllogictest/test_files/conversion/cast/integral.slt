@@ -54,6 +54,22 @@ NULL 123
 NULL NULL
 NULL NULL
 
+## Integral to BINARY: the big-endian bytes at the width of the type. Spark
+## only allows this cast in LEGACY mode (see the ANSI section below).
+
+query ????
+SELECT spark_cast(CAST(1 AS TINYINT), 'binary'), spark_cast(CAST(258 AS SMALLINT), 'binary'),
+       spark_cast(CAST(-1 AS INT), 'binary'), spark_cast(CAST(72623859790382856 AS BIGINT), 'binary');
+----
+01 0102 ffffffff 0102030405060708
+
+query ?
+SELECT spark_cast(a, 'binary') FROM (VALUES (CAST(1 AS INT)), (CAST(-2147483648 AS INT)), (CAST(NULL AS INT))) AS t(a);
+----
+00000001
+80000000
+NULL
+
 ## ANSI mode
 
 statement ok
@@ -106,6 +122,13 @@ SELECT spark_cast(a, 'decimal(3, 1)') FROM (VALUES (CAST(12 AS INT)), (CAST(123 
 
 statement error \[NUMERIC_VALUE_OUT_OF_RANGE\.WITH_SUGGESTION\]\s+12345678901 cannot be represented as Decimal\(10, 0\)
 SELECT spark_cast(CAST(12345678901 AS BIGINT), 'decimal');
+
+# Spark rejects integral to BINARY outside LEGACY mode
+statement error Spark-compatible cast from INT to BINARY is not supported
+SELECT spark_cast(CAST(1 AS INT), 'binary');
+
+statement error Spark-compatible cast from BIGINT to BINARY is not supported
+SELECT spark_cast(CAST(1 AS BIGINT), 'binary');
 
 statement ok
 set datafusion.execution.enable_ansi_mode = false;

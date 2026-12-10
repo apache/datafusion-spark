@@ -129,6 +129,22 @@ fn criterion_benchmark(c: &mut Criterion) {
         &DataType::Decimal128(15, 4),
         EvalMode::Ansi,
     );
+
+    // Every value has a fixed width, so the bytes are written in one pass.
+    bench_cast(
+        c,
+        "cast_int_to_binary: i32 -> binary",
+        &ints,
+        &DataType::Binary,
+        EvalMode::Legacy,
+    );
+    bench_cast(
+        c,
+        "cast_int_to_binary: i64 -> binary",
+        &longs,
+        &DataType::Binary,
+        EvalMode::Legacy,
+    );
 }
 
 criterion_group!(benches, criterion_benchmark);

@@ -9,8 +9,10 @@
 use std::fmt::Display;
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, ArrowPrimitiveType, AsArray, PrimitiveArray};
-use arrow::buffer::{BooleanBuffer, NullBuffer};
+use arrow::array::{
+    Array, ArrayRef, ArrowPrimitiveType, AsArray, BinaryArray, PrimitiveArray,
+};
+use arrow::buffer::{BooleanBuffer, NullBuffer, OffsetBuffer};
 use arrow::datatypes::{
     DataType, Decimal128Type, DecimalType, Float32Type, Float64Type, Int8Type, Int16Type,
     Int32Type, Int64Type, TimestampMicrosecondType, validate_decimal_precision_and_scale,
@@ -373,12 +375,60 @@ fn round_to_negative_scale(value: i128, scale: i8) -> i128 {
     }
 }
 
+/// Casts an integral type to `BINARY`, as Spark's `NumberConverter.toBinary`
+/// does: the big-endian bytes of the value, at the width of its type, so a
+/// `TINYINT` is 1 byte and a `BIGINT` is 8.
+///
+/// Spark only allows this cast in LEGACY mode: it is in `Cast.canCast`, but
+/// not in `canAnsiCast`, which `canTryCast` also uses for scalar types.
+pub(super) fn cast_int_to_binary(array: &ArrayRef) -> Result<ArrayRef> {
+    Ok(match array.data_type() {
+        DataType::Int8 => {
+            int_to_binary(array.as_primitive::<Int8Type>(), i8::to_be_bytes)
+        }
+        DataType::Int16 => {
+            int_to_binary(array.as_primitive::<Int16Type>(), i16::to_be_bytes)
+        }
+        DataType::Int32 => {
+            int_to_binary(array.as_primitive::<Int32Type>(), i32::to_be_bytes)
+        }
+        DataType::Int64 => {
+            int_to_binary(array.as_primitive::<Int64Type>(), i64::to_be_bytes)
+        }
+        other => return internal_err!("cast_int_to_binary: unexpected {other}"),
+    })
+}
+
+/// Every value has the same width, so the bytes are written in one pass and
+/// the offsets step by `N`, where Comet appends each row to a builder. A slot
+/// under a null keeps its bytes, which Arrow allows, and the null buffer is
+/// reused.
+fn int_to_binary<T, const N: usize>(
+    array: &PrimitiveArray<T>,
+    to_be_bytes: impl Fn(T::Native) -> [u8; N],
+) -> ArrayRef
+where
+    T: ArrowPrimitiveType,
+{
+    let values: Vec<u8> = array
+        .values()
+        .iter()
+        .flat_map(|value| to_be_bytes(*value))
+        .collect();
+    let offsets = OffsetBuffer::from_lengths(std::iter::repeat_n(N, array.len()));
+    Arc::new(BinaryArray::new(
+        offsets,
+        values.into(),
+        array.nulls().cloned(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use arrow::array::{
-        Decimal128Array, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
-        Int64Array, TimestampMicrosecondArray,
+        BinaryArray, Decimal128Array, Float32Array, Float64Array, Int8Array, Int16Array,
+        Int32Array, Int64Array, TimestampMicrosecondArray,
     };
 
     fn utc() -> Option<Arc<str>> {
@@ -842,6 +892,91 @@ mod tests {
                     -2
                 ),
                 "{eval_mode:?}"
+            );
+        }
+    }
+    fn binaries(values: Vec<Option<&[u8]>>) -> BinaryArray {
+        BinaryArray::from(values)
+    }
+
+    /// The big-endian bytes at the width of the source type, as Spark's
+    /// `NumberConverter.toBinary`.
+    #[test]
+    fn test_int_to_binary() {
+        let bytes: ArrayRef = Arc::new(Int8Array::from(vec![Some(1), Some(-1), None]));
+        assert_eq!(
+            cast_int_to_binary(&bytes).unwrap().as_binary::<i32>(),
+            &binaries(vec![Some(&[0x01]), Some(&[0xff]), None])
+        );
+
+        let shorts: ArrayRef = Arc::new(Int16Array::from(vec![258, -2]));
+        assert_eq!(
+            cast_int_to_binary(&shorts).unwrap().as_binary::<i32>(),
+            &binaries(vec![Some(&[0x01, 0x02]), Some(&[0xff, 0xfe])])
+        );
+
+        let ints: ArrayRef =
+            Arc::new(Int32Array::from(vec![Some(1), None, Some(i32::MIN)]));
+        assert_eq!(
+            cast_int_to_binary(&ints).unwrap().as_binary::<i32>(),
+            &binaries(vec![
+                Some(&[0x00, 0x00, 0x00, 0x01]),
+                None,
+                Some(&[0x80, 0x00, 0x00, 0x00])
+            ])
+        );
+
+        let longs: ArrayRef = Arc::new(Int64Array::from(vec![0x0102_0304_0506_0708, -1]));
+        assert_eq!(
+            cast_int_to_binary(&longs).unwrap().as_binary::<i32>(),
+            &binaries(vec![
+                Some(&[0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]),
+                Some(&[0xff; 8])
+            ])
+        );
+    }
+
+    /// The offsets start at 0 for a sliced input, and the nulls follow the slice.
+    #[test]
+    fn test_int_to_binary_sliced_input() {
+        let ints: ArrayRef =
+            Arc::new(Int32Array::from(vec![Some(7), Some(256), None, Some(-256)]));
+        let sliced = ints.slice(1, 3);
+        let result = cast_int_to_binary(&sliced).unwrap();
+        let result = result.as_binary::<i32>();
+        assert_eq!(result.value_offsets(), &[0, 4, 8, 12]);
+        assert_eq!(
+            result,
+            &binaries(vec![
+                Some(&[0x00, 0x00, 0x01, 0x00]),
+                None,
+                Some(&[0xff, 0xff, 0xff, 0x00])
+            ])
+        );
+    }
+
+    /// Spark rejects integral to BINARY in ANSI and TRY mode, because the cast
+    /// is not in `Cast.canAnsiCast`.
+    #[test]
+    fn test_int_to_binary_is_legacy_only() {
+        use crate::function::conversion::cast::{SparkCastOptions, cast_array};
+        let ints: ArrayRef = Arc::new(Int32Array::from(vec![1]));
+        for eval_mode in [EvalMode::Ansi, EvalMode::Try] {
+            let error = cast_array(
+                Arc::clone(&ints),
+                &DataType::Binary,
+                &SparkCastOptions::new(eval_mode),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, DataFusionError::NotImplemented(_)),
+                "{eval_mode:?}: {error}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains("cast from INT to BINARY is not supported"),
+                "{eval_mode:?}: {error}"
             );
         }
     }
