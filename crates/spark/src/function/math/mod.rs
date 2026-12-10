@@ -9,6 +9,7 @@ pub mod atan2;
 pub mod bin;
 pub mod bround;
 pub mod ceil;
+pub mod conv;
 pub mod divide;
 pub mod expm1;
 pub mod factorial;
@@ -34,6 +35,7 @@ use std::sync::Arc;
 make_udf_function!(abs::SparkAbs, abs);
 make_udf_function!(atan2::SparkAtan2, atan2);
 make_udf_function!(ceil::SparkCeil, ceil);
+make_udf_function!(conv::SparkConv, conv);
 make_udf_function!(expm1::SparkExpm1, expm1);
 make_udf_function!(factorial::SparkFactorial, factorial);
 make_udf_function!(floor::SparkFloor, floor);
@@ -63,6 +65,11 @@ pub mod expr_fn {
     export_functions!((abs, "Returns abs(expr)", arg1));
     export_functions!((atan2, "Returns the angle in radians between the positive x-axis and the point (exprX, exprY).", arg1 arg2));
     export_functions!((ceil, "Returns the ceiling of expr.", arg1));
+    export_functions!((
+        conv,
+        "Converts a number from one base to another, returning a string.",
+        num from_base to_base
+    ));
     export_functions!((expm1, "Returns exp(expr) - 1 as a Float64.", arg1));
     export_functions!((
         factorial,
@@ -131,6 +138,7 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
         abs(),
         atan2(),
         ceil(),
+        conv(),
         expm1(),
         factorial(),
         floor(),
