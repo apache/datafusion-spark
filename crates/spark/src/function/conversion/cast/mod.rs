@@ -38,7 +38,8 @@ use crate::function::type_coercion::spark_sql_type;
 use crate::{EvalMode, SparkTimeZone};
 use boolean::cast_boolean;
 use numeric::{
-    cast_float_to_timestamp, cast_int_to_decimal, cast_int_to_int, cast_int_to_timestamp,
+    cast_float_to_int, cast_float_to_timestamp, cast_int_to_binary, cast_int_to_decimal,
+    cast_int_to_int, cast_int_to_timestamp,
 };
 use utils::remove_trailing_zeroes;
 
@@ -221,6 +222,16 @@ pub(crate) fn cast_array(
         (Int8 | Int16 | Int32 | Int64, Decimal128(precision, scale)) => {
             cast_int_to_decimal(&array, *precision, *scale, eval_mode)
         }
+        // Big-endian bytes. In Spark's `Cast.canCast` but not in `canAnsiCast`,
+        // so ANSI and TRY fall through to `not_supported`.
+        (Int8 | Int16 | Int32 | Int64, Binary) if eval_mode == Legacy => {
+            cast_int_to_binary(&array)
+        }
+        // LEGACY truncates and saturates, ANSI raises CAST_OVERFLOW, and TRY
+        // returns NULL, where Arrow returns NULL in every mode.
+        (Float32 | Float64, Int8 | Int16 | Int32 | Int64) => {
+            cast_float_to_int(&array, to_type, eval_mode)
+        }
 
         // Timestamps. Arrow's casts ignore the session time zone.
         (Timestamp(_, Some(_)), Int64) => {
@@ -255,9 +266,7 @@ pub(crate) fn cast_array(
         // implementation as its family is ported.
         //
         // Out of range, Arrow returns NULL, which only TRY matches.
-        (Float32 | Float64 | Decimal128(_, _), Int8 | Int16 | Int32 | Int64)
-            if eval_mode != Try =>
-        {
+        (Decimal128(_, _), Int8 | Int16 | Int32 | Int64) if eval_mode != Try => {
             not_yet_ported(from_type, to_type, eval_mode)
         }
         // ANSI raises NUMERIC_VALUE_OUT_OF_RANGE, with Spark's message.
@@ -285,7 +294,6 @@ pub(crate) fn cast_array(
             | Timestamp(_, _),
         )
         | (Decimal128(_, _), Timestamp(_, Some(_)))
-        | (Int8 | Int16 | Int32 | Int64, Binary)
         | (Float32 | Float64, Decimal128(_, _) | Utf8)
         | (Decimal128(_, _), Boolean | Float32 | Float64)
         | (Date32, Timestamp(_, _))
@@ -481,9 +489,12 @@ mod tests {
     /// not fall through to Arrow's cast, whose result differs from Spark's.
     #[test]
     fn test_pending_cast_does_not_fall_through_to_arrow() {
-        let array: ArrayRef = Arc::new(arrow::array::Float64Array::from(vec![
-            f64::from(i32::MAX) + 1.0,
-        ]));
+        // DECIMAL to INT is not ported yet.
+        let array: ArrayRef = Arc::new(
+            arrow::array::Decimal128Array::from(vec![i128::from(i32::MAX) + 1])
+                .with_precision_and_scale(12, 0)
+                .unwrap(),
+        );
         for eval_mode in [EvalMode::Legacy, EvalMode::Ansi] {
             let error = cast_array(
                 Arc::clone(&array),

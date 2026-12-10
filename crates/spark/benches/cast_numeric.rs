@@ -5,7 +5,7 @@
 //! Benchmarks for numeric casts with `spark_cast`, ported from Comet's
 //! `native/spark-expr/benches/cast_numeric.rs`.
 
-use arrow::array::{ArrayRef, Int32Array, Int64Array};
+use arrow::array::{ArrayRef, Float64Array, Int32Array, Int64Array};
 use arrow::datatypes::DataType;
 use criterion::{Criterion, criterion_group, criterion_main};
 use datafusion_expr::ColumnarValue;
@@ -31,6 +31,15 @@ fn int32_array(range: std::ops::Range<i32>) -> ArrayRef {
 fn int64_array(range: std::ops::Range<i64>) -> ArrayRef {
     let mut rng = StdRng::seed_from_u64(42);
     let array: Int64Array = (0..NUM_ROWS)
+        .map(|i| (i % 10 != 0).then(|| rng.random_range(range.clone())))
+        .collect();
+    Arc::new(array)
+}
+
+/// Random values in `range`, with every tenth row NULL.
+fn float64_array(range: std::ops::Range<f64>) -> ArrayRef {
+    let mut rng = StdRng::seed_from_u64(42);
+    let array: Float64Array = (0..NUM_ROWS)
         .map(|i| (i % 10 != 0).then(|| rng.random_range(range.clone())))
         .collect();
     Arc::new(array)
@@ -127,6 +136,47 @@ fn criterion_benchmark(c: &mut Criterion) {
         "cast_int_to_decimal: i64 -> decimal(15, 4), ANSI",
         &small_longs,
         &DataType::Decimal128(15, 4),
+        EvalMode::Ansi,
+    );
+
+    // Every value has a fixed width, so the bytes are written in one pass.
+    bench_cast(
+        c,
+        "cast_int_to_binary: i32 -> binary",
+        &ints,
+        &DataType::Binary,
+        EvalMode::Legacy,
+    );
+    bench_cast(
+        c,
+        "cast_int_to_binary: i64 -> binary",
+        &longs,
+        &DataType::Binary,
+        EvalMode::Legacy,
+    );
+
+    // DOUBLEs in the range of INT, so ANSI mode raises no error.
+    let doubles = float64_array(f64::from(i32::MIN)..f64::from(i32::MAX));
+    bench_cast(
+        c,
+        "cast_float_to_int: f64 -> i32",
+        &doubles,
+        &DataType::Int32,
+        EvalMode::Legacy,
+    );
+    bench_cast(
+        c,
+        "cast_float_to_int: f64 -> i32, ANSI",
+        &doubles,
+        &DataType::Int32,
+        EvalMode::Ansi,
+    );
+    let small_doubles = float64_array(-128.0..127.0);
+    bench_cast(
+        c,
+        "cast_float_to_int: f64 -> i8, ANSI",
+        &small_doubles,
+        &DataType::Int8,
         EvalMode::Ansi,
     );
 }
