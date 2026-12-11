@@ -4,13 +4,25 @@
 
 //! Spark predicate functions.
 
+pub mod at_least_n_non_nulls;
+pub mod isnan;
+
 use datafusion_expr::ScalarUDF;
+use datafusion_functions::make_udf_function;
 use std::sync::Arc;
 
-pub mod at_least_n_non_nulls;
+make_udf_function!(isnan::SparkIsNaN, isnan);
 
-pub mod expr_fn {}
+pub mod expr_fn {
+    use datafusion_functions::export_functions;
+
+    export_functions!((
+        isnan,
+        "Returns true if expr is NaN, and false otherwise. NULL returns false.",
+        arg1
+    ));
+}
 
 pub fn functions() -> Vec<Arc<ScalarUDF>> {
-    vec![]
+    vec![isnan()]
 }
