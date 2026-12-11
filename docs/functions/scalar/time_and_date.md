@@ -35,6 +35,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [make_time](#make_time)
 - [minute](#minute)
 - [monthname](#monthname)
+- [months_between](#months_between)
 - [next_day](#next_day)
 - [second](#second)
 - [time_trunc](#time_trunc)
@@ -529,6 +530,35 @@ Feb
 Mar
 > SELECT monthname(NULL::DATE);
 NULL
+```
+
+## `months_between`
+
+Returns the number of months from `timestamp2` to `timestamp1` as a DOUBLE. The result is positive when `timestamp1` is later. If both values fall on the same day of the month, or both fall on the last day of their month, the time of day is ignored and the result is a whole number of months. Otherwise the fractional part assumes 31 days per month. DataFusion has no built-in `months_between`. Both values are split into date and time of day in the session time zone (`datafusion.execution.time_zone`). Returns NULL if any argument is NULL.
+
+```sql
+months_between(timestamp1, timestamp2[, roundOff])
+```
+
+### Arguments
+
+- **timestamp1**: The later timestamp. DATE, STRING and TIMESTAMP_NTZ values are cast to TIMESTAMP in the session time zone. NULL returns NULL.
+- **timestamp2**: The earlier timestamp. DATE, STRING and TIMESTAMP_NTZ values are cast to TIMESTAMP in the session time zone. NULL returns NULL.
+- **roundOff**: Whether to round the result to 8 decimal places. Defaults to true. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT months_between('1997-02-28 10:30:00', '1996-10-30');
+3.94959677
+> SELECT months_between('1997-02-28 10:30:00', '1996-10-30', false);
+3.9495967741935485
+> SELECT months_between(timestamp'2015-09-16 12:00:00', date'2015-02-16');
+7.0
+> SELECT months_between(timestamp'2014-09-30 23:30:00', '2014-09-15 11:30:00');
+0.5
+> SELECT months_between(timestamp'2015-01-31 00:00:00', timestamp'2015-03-31 22:00:00');
+-2.0
 ```
 
 ## `next_day`
