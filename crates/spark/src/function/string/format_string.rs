@@ -863,6 +863,7 @@ fn take_conversion_specifier<'a>(
         }
     };
 
+    spec.validate_flags()?;
     spec.conversion_type.validate(arg_type)?;
     Ok((spec, &s[offset..]))
 }
@@ -1017,6 +1018,26 @@ impl ConversionSpecifier {
                     'e'
                 }
             );
+        }
+        Ok(())
+    }
+
+    /// Rejects flags that `java.util.Formatter` does not allow with the
+    /// conversion. Called while parsing, like Java, so the error does not
+    /// depend on the argument's value (it is raised for NULL too).
+    fn validate_flags(&self) -> Result<()> {
+        if self.alt_form
+            && matches!(
+                self.conversion_type,
+                ConversionType::CompactFloatLower | ConversionType::CompactFloatUpper
+            )
+        {
+            let conv = if self.conversion_type == ConversionType::CompactFloatUpper {
+                'G'
+            } else {
+                'g'
+            };
+            return exec_err!("Conversion = {conv}, Flags = #");
         }
         Ok(())
     }
