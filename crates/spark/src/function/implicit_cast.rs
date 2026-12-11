@@ -414,12 +414,46 @@ fn implicit_cast(
 ///
 /// A dictionary has the type of its values (see #349), and a fixed-size binary becomes
 /// BINARY, so that a function only has to handle the layouts of Spark's own types.
-fn spark_layout(data_type: &DataType) -> DataType {
+pub(crate) fn spark_layout(data_type: &DataType) -> DataType {
     match data_type {
         DataType::Dictionary(_, value) => spark_layout(value),
         DataType::FixedSizeBinary(_) => DataType::Binary,
         other => other.clone(),
     }
+}
+
+/// Reject an argument that a function casting its input to a string cannot
+/// faithfully handle, with Spark's `DATATYPE_MISMATCH` error.
+///
+/// FLOAT, DOUBLE, TIMESTAMP and interval inputs are rejected because
+/// DataFusion's cast to a string formats them differently from Spark (see
+/// #88), and DECIMALs with a scale above 6 are rejected because Java
+/// `BigDecimal.toString` switches to scientific notation there, so
+/// `CAST(0 AS DECIMAL(10,8))` is `0E-8` in Spark but `0.00000000` here.
+/// Shared by the string functions that cast their argument to a string
+/// (upper, lower, initcap); `data_type` is the argument's [`spark_layout`].
+pub(crate) fn check_string_cast_input(name: &str, data_type: &DataType) -> Result<()> {
+    let rejected = matches!(
+        data_type,
+        DataType::Float16
+            | DataType::Float32
+            | DataType::Float64
+            | DataType::Timestamp(_, _)
+            | DataType::Interval(_)
+            | DataType::Duration(_)
+    ) || matches!(
+        data_type,
+        DataType::Decimal128(_, scale) | DataType::Decimal256(_, scale) if *scale > 6
+    );
+    if rejected {
+        return plan_err!(
+            "[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] The first parameter of \
+             `{name}` requires the \"STRING\" type, however it has the type \"{}\". \
+             SQLSTATE: 42K09",
+            spark_sql_type(data_type)
+        );
+    }
+    Ok(())
 }
 
 /// `TypeCoercion.implicitCast`, with ANSI mode off.
@@ -586,7 +620,7 @@ fn ordinal_number(idx: usize) -> String {
 ///
 /// The same function is in `type_coercion.rs` in #345; whichever lands second should use the
 /// other's copy.
-fn spark_sql_type(data_type: &DataType) -> String {
+pub(crate) fn spark_sql_type(data_type: &DataType) -> String {
     use DataType::*;
     match data_type {
         Null => "VOID".to_string(),
