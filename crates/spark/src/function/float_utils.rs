@@ -4,6 +4,20 @@
 
 use std::fmt::LowerExp;
 
+/// The shortest round-trip digits as `{:e}` prints them, except that Java prints the
+/// closest two digits when the shortest is one digit and they differ: `4.9e-324`, not
+/// `5e-324`.
+pub(crate) fn java_exp_form<F: LowerExp>(value: F) -> String {
+    let exp_form = format!("{value:e}");
+    if !exp_form.contains('.') {
+        let two_digits = format!("{value:.1e}");
+        if !two_digits.contains(".0e") {
+            return two_digits;
+        }
+    }
+    exp_form
+}
+
 /// Formats a finite float as Java's `Double.toString` / `Float.toString` do,
 /// which is what Spark prints for a DOUBLE or FLOAT:
 ///
@@ -17,7 +31,7 @@ use std::fmt::LowerExp;
 /// occasionally emit one more digit).
 pub(crate) fn java_float_text<F: LowerExp>(value: F) -> String {
     // e.g. "1.23456789e8", "1e-5", "-0e0"
-    let exp_form = format!("{value:e}");
+    let exp_form = java_exp_form(value);
     let (sign, rest) = match exp_form.strip_prefix('-') {
         Some(rest) => ("-", rest),
         None => ("", exp_form.as_str()),
@@ -70,7 +84,7 @@ mod tests {
     #[test]
     fn test_java_float_text() {
         // Java Double.toString: plain decimal for 1e-3 <= |x| < 1e7, else scientific
-        let cases: [(f64, &str); 14] = [
+        let cases: [(f64, &str); 16] = [
             (0.0, "0.0"),
             (-0.0, "-0.0"),
             (1.0, "1.0"),
@@ -85,16 +99,20 @@ mod tests {
             (1e10, "1.0E10"),
             (-2.5e-8, "-2.5E-8"),
             (f64::MAX, "1.7976931348623157E308"),
+            (f64::from_bits(1), "4.9E-324"),
+            (f64::from_bits(2), "9.9E-324"),
         ];
         for (value, expected) in cases {
             assert_eq!(java_float_text(value), expected, "value {value:?}");
         }
         // Float.toString uses the shortest digits of the f32 value
-        let cases: [(f32, &str); 4] = [
+        let cases: [(f32, &str); 6] = [
             (0.1, "0.1"),
             (1e10, "1.0E10"),
             (3.0, "3.0"),
             (f32::MAX, "3.4028235E38"),
+            (f32::from_bits(1), "1.4E-45"),
+            (f32::from_bits(2), "2.8E-45"),
         ];
         for (value, expected) in cases {
             assert_eq!(java_float_text(value), expected, "value {value:?}");
