@@ -305,6 +305,7 @@ mod tests {
     /// is nullable only when an argument is.
     #[test]
     fn test_return_field_nullability_of_null_intolerant_functions() {
+        use crate::function::array::array_join::SparkArrayJoin;
         use crate::function::array::array_position::SparkArrayPosition;
         use crate::function::array::array_remove::SparkArrayRemove;
         use crate::function::bitwise::bit_count::SparkBitCount;
@@ -337,6 +338,11 @@ mod tests {
         let cases: Vec<(Box<dyn ScalarUDFImpl>, Vec<DataType>, bool)> = vec![
             // Nullable only when an argument is. Several of these were reported as
             // always nullable before they moved to `SparkNullability`
+            (
+                Box::new(SparkArrayJoin::new()),
+                vec![list.clone(), utf8.clone()],
+                false,
+            ),
             (
                 Box::new(SparkArrayPosition::new()),
                 vec![list.clone(), int64.clone()],
