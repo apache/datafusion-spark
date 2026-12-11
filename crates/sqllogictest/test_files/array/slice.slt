@@ -179,3 +179,22 @@ logical_plan
 physical_plan
 01)ProjectionExec: expr=[ as slice(column1,Int64(0),NULL)]
 02)--DataSourceExec: partitions=1, partition_sizes=[1]
+
+# A start past the end, or a length past the end, never overflows the 32-bit list
+# offsets: the start gives an empty array and the length is clamped, as in Spark
+query ?
+SELECT slice(array(CAST(1 AS INT), CAST(2 AS INT), CAST(3 AS INT)), CAST(5 AS INT), CAST(2147483647 AS INT)) AS r;
+----
+[]
+
+query ?
+SELECT slice(array(CAST(1 AS INT), CAST(2 AS INT), CAST(3 AS INT)), CAST(2 AS INT), CAST(2147483647 AS INT)) AS r;
+----
+[2, 3]
+
+query ?
+SELECT slice(a, CAST(2147483647 AS INT), CAST(2 AS INT))
+FROM (VALUES (array(CAST(1 AS INT), CAST(2 AS INT), CAST(3 AS INT))), (array(CAST(4 AS INT)))) AS t(a);
+----
+[]
+[]
