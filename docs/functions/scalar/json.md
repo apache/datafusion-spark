@@ -67,7 +67,7 @@ NULL
 
 ## `to_json`
 
-Serializes a struct, map or array to a JSON string, one per row, as Spark's `to_json` does: a JSON object for a struct or a map, a JSON array for an array. A NULL input returns NULL. NULL struct fields are omitted unless the `ignoreNullFields` option is `false`, while NULL map entries are always kept as `"key":null` and NULL array elements are always written as `null`. Nested structs, lists and maps are serialized recursively. Floats are written like Java's `Double.toString` (`1.0`, `1.0E-5`; `NaN` and `Infinity` as strings), decimals like `BigDecimal.toString` (`1.50`, `0E-10`), binary as Base64, dates as `yyyy-MM-dd`, timestamps as `yyyy-MM-dd'T'HH:mm:ss.SSS` with the session time zone offset (`datafusion.execution.time_zone`, `Z` for UTC) and without offset for a timestamp without time zone. Map keys are written as strings holding Spark's internal value: dates as days since the epoch, timestamps as microseconds, numbers as above. Types with no Spark JSON representation (intervals, durations, times, unions, map keys other than strings, booleans, numbers, dates and timestamps) are rejected when the query is planned. The optional second argument takes Spark's JSON options; `ignoreNullFields` is the only one supported.
+Serializes a struct, map or array to a JSON string, one per row, as Spark's `to_json` does: a JSON object for a struct or a map, a JSON array for an array. A NULL input returns NULL. NULL struct fields are omitted unless the `ignoreNullFields` option is `false`, while NULL map entries are always kept as `"key":null` and NULL array elements are always written as `null`. Nested structs, lists and maps are serialized recursively. Floats are written like Java's `Double.toString` (`1.0`, `1.0E-5`; `NaN` and `Infinity` as strings), decimals like `BigDecimal.toString` (`1.50`, `0E-10`), binary as Base64, dates as `yyyy-MM-dd`, timestamps as `yyyy-MM-dd'T'HH:mm:ss.SSS` with the offset of the `timeZone` option, or of the session time zone (`datafusion.execution.time_zone`) without it (`Z` for UTC), and without offset for a timestamp without time zone. Map keys are written as strings holding Spark's internal value: dates as days since the epoch, timestamps as microseconds, numbers as above. Types with no Spark JSON representation (intervals, durations, times, unions, map keys other than strings, booleans, numbers, dates and timestamps) are rejected when the query is planned. The optional second argument takes Spark's JSON options; `ignoreNullFields` and `timeZone` are supported.
 
 ```sql
 to_json(expr[, options])
@@ -76,7 +76,7 @@ to_json(expr[, options])
 ### Arguments
 
 - **expr**: Struct, map or array expression to serialize, e.g. a struct column, a `named_struct` call, a map or an array. Struct field names and map keys become the JSON keys. NULL returns NULL.
-- **options**: Optional constant `map(...)` of string options, as in Spark, e.g. `map('ignoreNullFields', 'false')`. Option names and boolean values are case-insensitive. The only supported option is `ignoreNullFields` (default `true`): set it to `false` to write NULL struct fields as `null` instead of omitting them. Any other option is an error. Spark's options are listed at <https://spark.apache.org/docs/latest/sql-data-sources-json.html#data-source-option>
+- **options**: Optional constant `map(...)` of string options, as in Spark, e.g. `map('ignoreNullFields', 'false')`. Option names and boolean values are case-insensitive. Supported options: `ignoreNullFields` (default `true`): set it to `false` to write NULL struct fields as `null` instead of omitting them; `timeZone` (default: the session time zone): the zone timestamps with a time zone are written in, e.g. `Europe/Madrid`, `+01:00`, `UTC` or `Z`. Any other option is an error. Spark's options are listed at <https://spark.apache.org/docs/latest/sql-data-sources-json.html#data-source-option>
 
 ### Example
 
@@ -93,4 +93,6 @@ to_json(expr[, options])
 [1,null,3]
 > SELECT to_json(named_struct('a', 1, 'b', CAST(NULL AS INT)), map('ignoreNullFields', 'false'));
 {"a":1,"b":null}
+> SELECT to_json(named_struct('t', arrow_cast('2024-01-01T01:02:03.123456Z', 'Timestamp(Microsecond, Some("UTC"))')), map('timeZone', 'Europe/Madrid'));
+{"t":"2024-01-01T02:02:03.123+01:00"}
 ```

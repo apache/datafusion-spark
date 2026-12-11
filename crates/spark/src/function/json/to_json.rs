@@ -2,12 +2,12 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use crate::function::datetime::timezone::TimeZoneRules;
 use crate::function::decimal_utils::java_big_decimal_text;
 use crate::function::float_utils::java_float_text;
 use std::fmt::LowerExp;
 use std::sync::Arc;
 
-use arrow::array::timezone::Tz;
 use arrow::array::{
     Array, ArrayAccessor, ArrayRef, AsArray, MapArray, PrimitiveArray, StringArray,
     StringBuilder,
@@ -26,13 +26,13 @@ use arrow::json::writer::{
 };
 use arrow::temporal_conversions::{
     MICROSECONDS, MILLISECONDS, MILLISECONDS_IN_DAY, NANOSECONDS, as_date, as_datetime,
-    as_datetime_with_timezone,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use chrono::{FixedOffset, TimeZone as _};
 use datafusion_common::config::ConfigOptions;
 use datafusion_common::{
-    Result, ScalarValue, exec_datafusion_err, internal_err, plan_err,
+    Result, ScalarValue, exec_datafusion_err, internal_err, plan_datafusion_err, plan_err,
 };
 use datafusion_expr::{
     ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDFImpl,
@@ -53,13 +53,14 @@ use datafusion_macros::user_doc;
         Nested structs, lists and maps are serialized recursively. \
         Floats are written like Java's `Double.toString` (`1.0`, `1.0E-5`; `NaN` and `Infinity` as strings), \
         decimals like `BigDecimal.toString` (`1.50`, `0E-10`), binary as Base64, dates as `yyyy-MM-dd`, \
-        timestamps as `yyyy-MM-dd'T'HH:mm:ss.SSS` with the session time zone offset \
-        (`datafusion.execution.time_zone`, `Z` for UTC) and without offset for a timestamp without time zone. \
+        timestamps as `yyyy-MM-dd'T'HH:mm:ss.SSS` with the offset of the `timeZone` option, or of the session \
+        time zone (`datafusion.execution.time_zone`) without it (`Z` for UTC), and without offset for a \
+        timestamp without time zone. \
         Map keys are written as strings holding Spark's internal value: dates as days since the epoch, \
         timestamps as microseconds, numbers as above. \
         Types with no Spark JSON representation (intervals, durations, times, unions, map keys other than \
         strings, booleans, numbers, dates and timestamps) are rejected when the query is planned. \
-        The optional second argument takes Spark's JSON options; `ignoreNullFields` is the only one supported.",
+        The optional second argument takes Spark's JSON options; `ignoreNullFields` and `timeZone` are supported.",
     syntax_example = "to_json(expr[, options])",
     sql_example = r#"```sql
 > SELECT to_json(named_struct('a', 1, 'b', 'x', 'c', CAST(NULL AS INT)));
@@ -74,6 +75,8 @@ use datafusion_macros::user_doc;
 [1,null,3]
 > SELECT to_json(named_struct('a', 1, 'b', CAST(NULL AS INT)), map('ignoreNullFields', 'false'));
 {"a":1,"b":null}
+> SELECT to_json(named_struct('t', arrow_cast('2024-01-01T01:02:03.123456Z', 'Timestamp(Microsecond, Some("UTC"))')), map('timeZone', 'Europe/Madrid'));
+{"t":"2024-01-01T02:02:03.123+01:00"}
 ```"#,
     argument(
         name = "expr",
@@ -84,8 +87,10 @@ use datafusion_macros::user_doc;
         name = "options",
         description = "Optional constant `map(...)` of string options, as in Spark, e.g. \
             `map('ignoreNullFields', 'false')`. Option names and boolean values are case-insensitive. \
-            The only supported option is `ignoreNullFields` (default `true`): set it to `false` to write NULL \
-            struct fields as `null` instead of omitting them. Any other option is an error. Spark's options \
+            Supported options: `ignoreNullFields` (default `true`): set it to `false` to write NULL struct \
+            fields as `null` instead of omitting them; `timeZone` (default: the session time zone): the zone \
+            timestamps with a time zone are written in, e.g. `Europe/Madrid`, `+01:00`, `UTC` or `Z`. \
+            Any other option is an error. Spark's options \
             are listed at <https://spark.apache.org/docs/latest/sql-data-sources-json.html#data-source-option>"
     )
 )]
@@ -201,16 +206,19 @@ impl ScalarUDFImpl for SparkToJson {
 enum ToJsonOption {
     /// `ignoreNullFields`: whether NULL struct fields are omitted
     IgnoreNullFields,
+    /// `timeZone`: the time zone that TIMESTAMP values are written in
+    TimeZone,
 }
 
 impl ToJsonOption {
     /// Every supported option.
-    const ALL: [Self; 1] = [Self::IgnoreNullFields];
+    const ALL: [Self; 2] = [Self::IgnoreNullFields, Self::TimeZone];
 
     /// The option's name in Spark.
     fn name(self) -> &'static str {
         match self {
             Self::IgnoreNullFields => "ignoreNullFields",
+            Self::TimeZone => "timeZone",
         }
     }
 
@@ -225,18 +233,22 @@ impl ToJsonOption {
 
 /// The values of the supported options (see `ToJsonOption`), with Spark's
 /// defaults.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 struct ToJsonOptions {
     /// `ignoreNullFields`: NULL struct fields are omitted rather than written
     /// as `null`. It is on by default, as Spark's
     /// `spark.sql.jsonGenerator.ignoreNullFields` is.
     ignore_null_fields: bool,
+    /// `timeZone`: the time zone that TIMESTAMP values are written in. Without
+    /// it they are written in the session time zone, as in Spark.
+    time_zone: Option<TimeZoneRules>,
 }
 
 impl Default for ToJsonOptions {
     fn default() -> Self {
         Self {
             ignore_null_fields: true,
+            time_zone: None,
         }
     }
 }
@@ -294,6 +306,9 @@ impl ToJsonOptions {
             Some(ToJsonOption::IgnoreNullFields) => {
                 self.ignore_null_fields = parse_bool(key, value)?;
             }
+            Some(ToJsonOption::TimeZone) => {
+                self.time_zone = Some(parse_time_zone(key, value)?);
+            }
             None => {
                 let supported = ToJsonOption::ALL.map(ToJsonOption::name).join(", ");
                 return plan_err!(
@@ -315,6 +330,17 @@ fn parse_bool(key: &str, value: &str) -> Result<bool> {
     } else {
         plan_err!("to_json: the {key} option must be true or false, got '{value}'")
     }
+}
+
+/// Parses the `timeZone` option with the crate's Spark time zone parser. Spark
+/// documents a region such as `Europe/Madrid`, an offset such as `+01:00`,
+/// `UTC` and `Z`.
+fn parse_time_zone(key: &str, value: &str) -> Result<TimeZoneRules> {
+    TimeZoneRules::parse(value).map_err(|_| {
+        plan_datafusion_err!(
+            "to_json: the {key} option is not a valid time zone: '{value}'"
+        )
+    })
 }
 
 /// Whether `data_type` is one of Arrow's string types.
@@ -425,14 +451,15 @@ fn to_json(
         return Ok(Arc::new(StringArray::new_null(array.len())));
     }
 
-    // Spark writes TIMESTAMP values in the session time zone
-    let session_tz: Tz = config
-        .execution
-        .time_zone
-        .as_ref()
-        .map(|tz| tz.as_str())
-        .unwrap_or("+00:00")
-        .parse()?;
+    // Spark writes TIMESTAMP values in the zone of the `timeZone` option, and
+    // in the session time zone without it. DataFusion checks the session time
+    // zone with Arrow's parser when it is set, so it is read with that parser
+    // (`Region` holds any zone Arrow parses, a fixed offset too).
+    let session_tz = match (options.time_zone, &config.execution.time_zone) {
+        (Some(time_zone), _) => time_zone,
+        (None, Some(time_zone)) => TimeZoneRules::Region(time_zone.as_str().parse()?),
+        (None, None) => TimeZoneRules::FixedOffset(0),
+    };
     let encoder_options = EncoderOptions::default()
         // ignoreNullFields: NULL struct fields are omitted (Spark's default) or
         // written as null
@@ -463,9 +490,9 @@ fn to_json(
 /// maps.
 #[derive(Debug)]
 struct SparkJsonEncoderFactory {
-    /// `datafusion.execution.time_zone`; timestamps with a time zone are
-    /// written in this zone
-    session_tz: Tz,
+    /// The zone that timestamps with a time zone are written in: the
+    /// `timeZone` option, or `datafusion.execution.time_zone` without it
+    session_tz: TimeZoneRules,
 }
 
 impl EncoderFactory for SparkJsonEncoderFactory {
@@ -568,7 +595,7 @@ const SPARK_TIMESTAMP_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.3f";
 /// `encode` only has to copy them.
 fn timestamp_encoder<'a, T: ArrowTimestampType>(
     array: &'a PrimitiveArray<T>,
-    session_tz: Option<Tz>,
+    session_tz: Option<TimeZoneRules>,
 ) -> Result<NullableEncoder<'a>, ArrowError> {
     let mut texts = StringBuilder::with_capacity(array.len(), array.len() * 30);
     for value in array.iter() {
@@ -586,7 +613,7 @@ fn timestamp_encoder<'a, T: ArrowTimestampType>(
 /// Formats one timestamp value as Spark's `to_json` does.
 fn spark_timestamp_text<T: ArrowTimestampType>(
     value: i64,
-    session_tz: Option<Tz>,
+    session_tz: Option<TimeZoneRules>,
 ) -> Result<String, ArrowError> {
     let out_of_range = || {
         ArrowError::JsonError(format!(
@@ -595,9 +622,19 @@ fn spark_timestamp_text<T: ArrowTimestampType>(
         ))
     };
     match session_tz {
-        Some(tz) => {
-            let dt =
-                as_datetime_with_timezone::<T>(value, tz).ok_or_else(out_of_range)?;
+        Some(rules) => {
+            let utc = as_datetime::<T>(value).ok_or_else(out_of_range)?;
+            // the zone's offset at this instant. It is looked up for the whole
+            // seconds of the value: an offset only changes on a whole second,
+            // and a nanosecond value plus its offset could overflow
+            let seconds = utc.and_utc().timestamp();
+            let zone = rules
+                .adjust_to_local_time::<TimestampSecondType>(seconds)
+                .ok()
+                .and_then(|local| i32::try_from(local - seconds).ok())
+                .and_then(FixedOffset::east_opt)
+                .ok_or_else(out_of_range)?;
+            let dt = zone.from_utc_datetime(&utc);
             // `%::z` keeps the seconds of the offset (`%:z` rounds them away);
             // they are written only when not zero
             let offset = dt.format("%::z").to_string();
@@ -1135,6 +1172,16 @@ mod tests {
         field: FieldRef,
         options: &[(&str, Option<&str>)],
     ) -> Result<ArrayRef> {
+        run_with_options_and_config(input, field, options, ConfigOptions::default())
+    }
+
+    /// Like `run_with_options`, with the session configuration as well.
+    fn run_with_options_and_config(
+        input: ColumnarValue,
+        field: FieldRef,
+        options: &[(&str, Option<&str>)],
+        config: ConfigOptions,
+    ) -> Result<ArrayRef> {
         let number_rows = match &input {
             ColumnarValue::Array(a) => a.len(),
             ColumnarValue::Scalar(_) => 1,
@@ -1146,11 +1193,25 @@ mod tests {
             arg_fields: vec![field, options_field],
             number_rows,
             return_field: Field::new("to_json", DataType::Utf8, true).into(),
-            config_options: Arc::new(ConfigOptions::default()),
+            config_options: Arc::new(config),
         };
         SparkToJson::new()
             .invoke_with_args(args)?
             .to_array(number_rows)
+    }
+
+    /// One row of {ltz: TIMESTAMP (an instant), ntz: TIMESTAMP_NTZ (a wall-clock
+    /// time)}, both holding `TS_MICROS`
+    fn sample_timestamps() -> StructArray {
+        let ltz = Arc::new(
+            TimestampMicrosecondArray::from(vec![TS_MICROS]).with_timezone("UTC"),
+        ) as ArrayRef;
+        let ntz = Arc::new(TimestampMicrosecondArray::from(vec![TS_MICROS])) as ArrayRef;
+        let fields = Fields::from(vec![
+            Field::new("ltz", ltz.data_type().clone(), true),
+            Field::new("ntz", ntz.data_type().clone(), true),
+        ]);
+        StructArray::new(fields, vec![ltz, ntz], None)
     }
 
     /// List<Struct<a: Int32>> with one row: [{a: 1}, {a: NULL}, NULL]
@@ -1469,7 +1530,8 @@ mod tests {
             let option = ToJsonOption::parse(name);
             assert_eq!(option, Some(ToJsonOption::IgnoreNullFields));
         }
-        assert_eq!(ToJsonOption::parse("pretty"), None);
+        assert_eq!(ToJsonOption::TimeZone.name(), "timeZone");
+        assert_eq!(ToJsonOption::parse("noSuchOption"), None);
 
         // every option has its own name
         for option in ToJsonOption::ALL {
@@ -1478,15 +1540,14 @@ mod tests {
     }
 
     #[test]
-    fn test_other_options_are_rejected() {
-        // options of Spark's to_json that are not supported, and a name that
-        // Spark does not know; the error lists what is supported
-        for key in ["pretty", "timeZone", "dateFormat", "noSuchOption"] {
-            let err = parse_options(&[(key, Some("x"))]).unwrap_err();
-            let err = err.to_string();
-            let needle = format!("unsupported option '{key}'");
-            assert!(err.contains(&needle), "{err}");
-            assert!(err.contains("options: ignoreNullFields"), "{err}");
+    fn test_unknown_option_is_rejected() {
+        // a name that is not in `ToJsonOption` is an error; the error names it
+        // and lists every supported option
+        let err = parse_options(&[("noSuchOption", Some("x"))]).unwrap_err();
+        let err = err.to_string();
+        assert!(err.contains("unsupported option 'noSuchOption'"), "{err}");
+        for option in ToJsonOption::ALL {
+            assert!(err.contains(option.name()), "{err}");
         }
     }
 
@@ -1513,11 +1574,11 @@ mod tests {
 
     #[test]
     fn test_constant_options_are_checked_at_planning() {
-        // `to_json(array(1), map('pretty', 'true'))` has to fail when it is
+        // `to_json(array(1), map('noSuchOption', 'x'))` has to fail when it is
         // planned, whether or not there is a row to serialize
-        let options = options_literal(&[("pretty", Some("true"))]);
+        let options = options_literal(&[("noSuchOption", Some("x"))]);
         let err = plan_with_options(Some(&options)).unwrap_err();
-        assert!(err.to_string().contains("option 'pretty'"), "{err}");
+        assert!(err.to_string().contains("option 'noSuchOption'"), "{err}");
 
         // the same for a value that is not valid
         let options = options_literal(&[("ignoreNullFields", Some("maybe"))]);
@@ -1544,9 +1605,124 @@ mod tests {
         let input = sample_list();
         let field = field_of(&input);
         let input = ColumnarValue::Array(Arc::new(input));
-        let options = [("pretty", Some("true"))];
+        let options = [("noSuchOption", Some("x"))];
         let err = run_with_options(input, field, &options).unwrap_err();
-        assert!(err.to_string().contains("option 'pretty'"), "{err}");
+        assert!(err.to_string().contains("option 'noSuchOption'"), "{err}");
+    }
+
+    #[test]
+    fn test_time_zone_option_sets_the_zone_of_timestamps() {
+        // the wall-clock value `ntz` has no zone, so it never changes
+        let ntz = "2024-01-01T01:02:03.123";
+        // (option name, zone, the instant `ltz` as Spark writes it in that
+        // zone). The timeZone records in json/to_json.slt have the same
+        // zones, and the PySpark runner checks them against Spark.
+        for (name, zone, ltz) in [
+            ("timeZone", "Europe/Madrid", "2024-01-01T02:02:03.123+01:00"),
+            ("timeZone", "+05:30", "2024-01-01T06:32:03.123+05:30"),
+            ("timeZone", "-08:00", "2023-12-31T17:02:03.123-08:00"),
+            ("timeZone", "UTC", "2024-01-01T01:02:03.123Z"),
+            ("timeZone", "Z", "2024-01-01T01:02:03.123Z"),
+            // Java's short zone names and looser offsets, as Spark reads them
+            ("timeZone", "PST", "2023-12-31T17:02:03.123-08:00"),
+            ("timeZone", "GMT+8", "2024-01-01T09:02:03.123+08:00"),
+            ("timeZone", "+1:00", "2024-01-01T02:02:03.123+01:00"),
+            // option names are case-insensitive
+            ("TIMEZONE", "+05:30", "2024-01-01T06:32:03.123+05:30"),
+        ] {
+            let input = sample_timestamps();
+            let field = field_of(&input);
+            let input = ColumnarValue::Array(Arc::new(input));
+            let out = run_with_options(input, field, &[(name, Some(zone))]).unwrap();
+            let out = as_string_array(&out).unwrap();
+            let expected = format!(r#"{{"ltz":"{ltz}","ntz":"{ntz}"}}"#);
+            assert_eq!(out.value(0), expected, "{name}={zone}");
+        }
+    }
+
+    #[test]
+    fn test_time_zone_option_follows_daylight_saving() {
+        // the same time of day in winter and in summer: a region has a
+        // different offset for each, unlike a fixed offset
+        let summer = TS_MICROS + 182 * 86_400 * 1_000_000;
+        let t = Arc::new(
+            TimestampMicrosecondArray::from(vec![TS_MICROS, summer]).with_timezone("UTC"),
+        ) as ArrayRef;
+        let fields = Fields::from(vec![Field::new("t", t.data_type().clone(), true)]);
+        let input = StructArray::new(fields, vec![t], None);
+        let field = field_of(&input);
+        let input = ColumnarValue::Array(Arc::new(input));
+        let options = [("timeZone", Some("Europe/Madrid"))];
+        let out = run_with_options(input, field, &options).unwrap();
+        let out = as_string_array(&out).unwrap();
+
+        assert_eq!(out.value(0), r#"{"t":"2024-01-01T02:02:03.123+01:00"}"#);
+        assert_eq!(out.value(1), r#"{"t":"2024-07-01T03:02:03.123+02:00"}"#);
+    }
+
+    #[test]
+    fn test_time_zone_option_overrides_the_session_time_zone() {
+        let input = sample_timestamps();
+        let field = field_of(&input);
+        let input = ColumnarValue::Array(Arc::new(input));
+        let mut config = ConfigOptions::default();
+        config
+            .set("datafusion.execution.time_zone", "+02:00")
+            .unwrap();
+        let options = [("timeZone", Some("-08:00"))];
+        let out = run_with_options_and_config(input, field, &options, config).unwrap();
+        let out = as_string_array(&out).unwrap();
+
+        assert_eq!(
+            out.value(0),
+            r#"{"ltz":"2023-12-31T17:02:03.123-08:00","ntz":"2024-01-01T01:02:03.123"}"#
+        );
+    }
+
+    #[test]
+    fn test_time_zone_and_ignore_null_fields_options_together() {
+        // {t: TIMESTAMP, n: NULL}
+        let t = Arc::new(
+            TimestampMicrosecondArray::from(vec![TS_MICROS]).with_timezone("UTC"),
+        ) as ArrayRef;
+        let n = Arc::new(Int32Array::from(vec![None::<i32>])) as ArrayRef;
+        let fields = Fields::from(vec![
+            Field::new("t", t.data_type().clone(), true),
+            Field::new("n", DataType::Int32, true),
+        ]);
+        let input = StructArray::new(fields, vec![t, n], None);
+        let field = field_of(&input);
+        let input = ColumnarValue::Array(Arc::new(input));
+        let options = [
+            ("timeZone", Some("+05:30")),
+            ("ignoreNullFields", Some("false")),
+        ];
+        let out = run_with_options(input, field, &options).unwrap();
+        let out = as_string_array(&out).unwrap();
+
+        assert_eq!(
+            out.value(0),
+            r#"{"t":"2024-01-01T06:32:03.123+05:30","n":null}"#
+        );
+    }
+
+    #[test]
+    fn test_invalid_time_zone_option_errors() {
+        // not a zone, an empty string, and a NULL value (read as "null")
+        for zone in [Some("Mars/Phobos"), Some(""), None] {
+            let err = parse_options(&[("timeZone", zone)]).unwrap_err();
+            assert!(err.to_string().contains("valid time zone"), "{err}");
+        }
+    }
+
+    #[test]
+    fn test_time_zone_option_is_checked_at_planning() {
+        let options = options_literal(&[("timeZone", Some("Mars/Phobos"))]);
+        let err = plan_with_options(Some(&options)).unwrap_err();
+        assert!(err.to_string().contains("valid time zone"), "{err}");
+
+        let options = options_literal(&[("timeZone", Some("Europe/Madrid"))]);
+        assert!(plan_with_options(Some(&options)).is_ok());
     }
 
     #[test]
