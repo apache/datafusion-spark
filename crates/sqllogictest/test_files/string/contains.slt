@@ -78,6 +78,26 @@ SELECT contains(DATE '2024-01-15', CAST('-01-' AS string));
 ----
 true
 
+## Timestamp and decimal arguments are cast to a string with Spark's CAST
+
+# Spark 4.2.0 returns true in both ANSI modes
+query B
+SELECT contains(TIMESTAMP '2024-01-01 00:00:00', ' ');
+----
+true
+
+# Spark 4.2.0 writes a DECIMAL as '0.00000010' with ANSI mode on, so there is no 'E'
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query B
+SELECT contains(CAST(0.0000001 AS DECIMAL(10,8)), 'E');
+----
+false
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+
 ## Column inputs
 
 query B
@@ -124,36 +144,31 @@ SELECT contains(CAST('abc' AS string));
 statement error Spark `contains` function expects STRING or BINARY arguments
 SELECT contains(array('a'), CAST('a' AS string));
 
-# Spark casts floating-point, decimal and timestamp arguments to a string, which
-# this version cannot do yet, so it rejects them.
+# Spark casts a floating-point argument to a string, which this version cannot do
+# yet, so it rejects it.
 # https://github.com/apache/datafusion-spark/issues/347
 # xfail spark: contains rejects a DOUBLE argument that Spark casts to a string (https://github.com/apache/datafusion-spark/issues/347)
 statement error Spark `contains` function expects STRING or BINARY arguments, got Float64
 SELECT contains(CAST(1.5 AS double), '.');
 
-# Spark 4.2.0 returns true for these in both ANSI modes
-# query BB
-# SELECT contains(1.5::double, '.'), contains(TIMESTAMP '2024-01-01 00:00:00', ' ');
+# Spark 4.2.0 returns true in both ANSI modes
+# query B
+# SELECT contains(1.5::double, '.');
 # ----
-# true true
+# true
 
 # Spark 4.2.0 casts a DECIMAL to a string differently in the two ANSI modes. With ANSI
-# mode off it gives '1.0E-7' and with it on it gives '0.00000010'.
+# mode off it gives '1.0E-7', so it returns true. The LEGACY cast from DECIMAL to STRING
+# is not ported yet, so it fails rather than return Arrow's text.
+# https://github.com/apache/datafusion-spark/issues/88
+# xfail spark: contains cannot cast a DECIMAL to a string with ANSI mode off yet (https://github.com/apache/datafusion-spark/issues/347)
+statement error not implemented yet
+SELECT contains(CAST(0.0000001 AS DECIMAL(10,8)), 'E');
+
 # query B
 # SELECT contains(CAST(0.0000001 AS DECIMAL(10,8)), 'E');
 # ----
 # true
-#
-# statement ok
-# set datafusion.execution.enable_ansi_mode = true;
-#
-# query B
-# SELECT contains(CAST(0.0000001 AS DECIMAL(10,8)), 'E');
-# ----
-# false
-#
-# statement ok
-# set datafusion.execution.enable_ansi_mode = false;
 
 ## Arrow string and binary variants
 
