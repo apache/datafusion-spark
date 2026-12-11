@@ -2346,6 +2346,54 @@ SELECT format_string('Alt sci: %#.2e', 5.0);
 ----
 Alt sci: 5.00e+00
 
+## '#' flag with %g / %G: java.util.Formatter throws FormatFlagsConversionMismatchException
+## while it parses the format string, before it looks at the argument
+## (https://github.com/apache/datafusion-spark/issues/439)
+statement error Conversion = g, Flags = #
+SELECT format_string('%#g', CAST(1e10 AS DOUBLE));
+
+statement error Conversion = G, Flags = #
+SELECT format_string('%#G', CAST(1e10 AS DOUBLE));
+
+## Precision 0 and 1, where '#' would add the decimal point
+statement error Conversion = g, Flags = #
+SELECT format_string('%#.0g', CAST(1e10 AS DOUBLE));
+
+statement error Conversion = g, Flags = #
+SELECT format_string('%#.1g', CAST(1e10 AS DOUBLE));
+
+statement error Conversion = g, Flags = #
+SELECT format_string('%#.3g', CAST(1.5 AS DOUBLE));
+
+## A value that %g prints in fixed-point notation
+statement error Conversion = g, Flags = #
+SELECT format_string('%#g', CAST(5.0 AS DOUBLE));
+
+## With width and other text around the specifier
+statement error Conversion = G, Flags = #
+SELECT format_string('Value: %#12G!', CAST(5.0 AS DOUBLE));
+
+## FLOAT and DECIMAL arguments
+statement error Conversion = g, Flags = #
+SELECT format_string('%#g', CAST(5.0 AS FLOAT));
+
+statement error Conversion = g, Flags = #
+SELECT format_string('%#g', CAST(1.5 AS DECIMAL(2,1)));
+
+## A NULL argument, the flag is rejected before the argument is read
+statement error Conversion = g, Flags = #
+SELECT format_string('%#g', CAST(NULL AS DOUBLE));
+
+## The check also applies to a non-literal argument
+statement error Conversion = g, Flags = #
+SELECT format_string('%#g', d) FROM (VALUES (CAST(1.0 AS DOUBLE)), (CAST(NULL AS DOUBLE))) AS t(d);
+
+## Without '#', %g still formats
+query T
+SELECT format_string('%g', CAST(1e10 AS DOUBLE));
+----
+1.00000e+10
+
 ## Combine multiple flags with hex
 query T
 SELECT format_string('Hex: %#08x', 255);
