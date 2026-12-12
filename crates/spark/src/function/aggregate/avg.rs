@@ -23,6 +23,7 @@ use datafusion_functions_aggregate_common::aggregate::groups_accumulator::nulls:
     filtered_null_mask, set_nulls,
 };
 use datafusion_macros::user_doc;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 // TODO: see if can deduplicate with DF version
@@ -109,6 +110,16 @@ impl AggregateUDFImpl for SparkAvg {
                 true,
             )),
         ])
+    }
+
+    fn create_sliding_accumulator(
+        &self,
+        acc_args: AccumulatorArgs,
+    ) -> Result<Box<dyn Accumulator>> {
+        if acc_args.is_distinct {
+            return not_impl_err!("DistinctAvgAccumulator");
+        }
+        Ok(Box::<SlidingAvgAccumulator>::default())
     }
 
     fn name(&self) -> &str {
@@ -211,6 +222,54 @@ impl Accumulator for AvgAccumulator {
 
     fn size(&self) -> usize {
         size_of_val(self)
+    }
+}
+
+/// Recomputes each frame so a departed NaN or infinity does not poison later averages.
+#[derive(Debug, Default)]
+struct SlidingAvgAccumulator {
+    values: VecDeque<f64>,
+}
+
+impl Accumulator for SlidingAvgAccumulator {
+    fn update_batch(&mut self, values: &[ArrayRef]) -> Result<()> {
+        self.values
+            .extend(values[0].as_primitive::<Float64Type>().iter().flatten());
+        Ok(())
+    }
+
+    fn retract_batch(&mut self, values: &[ArrayRef]) -> Result<()> {
+        for _ in values[0].as_primitive::<Float64Type>().iter().flatten() {
+            self.values.pop_front();
+        }
+        Ok(())
+    }
+
+    fn supports_retract_batch(&self) -> bool {
+        true
+    }
+
+    fn state(&mut self) -> Result<Vec<ScalarValue>> {
+        Ok(vec![
+            ScalarValue::Float64(
+                (!self.values.is_empty()).then(|| self.values.iter().sum()),
+            ),
+            ScalarValue::Int64(Some(self.values.len() as i64)),
+        ])
+    }
+
+    fn merge_batch(&mut self, _states: &[ArrayRef]) -> Result<()> {
+        not_impl_err!("SlidingAvgAccumulator does not support merging")
+    }
+
+    fn evaluate(&mut self) -> Result<ScalarValue> {
+        Ok(ScalarValue::Float64((!self.values.is_empty()).then(|| {
+            self.values.iter().sum::<f64>() / self.values.len() as f64
+        })))
+    }
+
+    fn size(&self) -> usize {
+        size_of_val(self) + self.values.capacity() * size_of::<f64>()
     }
 }
 
