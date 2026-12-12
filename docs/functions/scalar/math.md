@@ -43,6 +43,8 @@ Part of the [datafusion-spark function reference](../README.md).
 - [shiftleft](#shiftleft)
 - [shiftright](#shiftright)
 - [shiftrightunsigned](#shiftrightunsigned)
+- [sign](#sign)
+- [signum](#signum)
 - [unhex](#unhex)
 - [width_bucket](#width_bucket)
 
@@ -674,6 +676,35 @@ shiftrightunsigned(expr, n)
 > SELECT shiftrightunsigned(-16::int, 3);
 536870910
 ```
+
+## `sign`
+
+_Alias of [signum](#signum)._
+
+## `signum`
+
+Returns the sign of `expr` as a DOUBLE: `-1.0` if it is negative, `1.0` if it is positive, and `expr` itself if it is zero, so `-0.0` stays `-0.0`. DataFusion's own `signum` returns `0.0` for both zeros. Returns NaN if `expr` is NaN. Numeric arguments are cast to DOUBLE, so a FLOAT argument returns a DOUBLE, where DataFusion's `signum` returns a FLOAT. Returns NULL if the input is NULL. Interval arguments, which Spark accepts, are not supported yet: https://github.com/apache/datafusion-spark/issues/471
+
+```sql
+signum(expr)
+```
+
+### Arguments
+
+- **expr**: Numeric expression, cast to DOUBLE. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT signum(40);
+1.0
+> SELECT signum(-2.5);
+-1.0
+```
+
+### Aliases
+
+- sign
 
 ## `unhex`
 
