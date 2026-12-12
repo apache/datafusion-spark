@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# A moving frame can become empty after its final non-NULL value leaves.
+query IR
+SELECT i, avg(v) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS a FROM (VALUES (CAST(1 AS INT), CAST(1 AS INT)), (CAST(2 AS INT), CAST(2 AS INT)), (CAST(3 AS INT), CAST(NULL AS INT)), (CAST(4 AS INT), CAST(NULL AS INT))) AS t(i, v) ORDER BY i;
+----
+1 1
+2 1.5
+3 2
+4 NULL
+
+query IR
+SELECT i, avg(v) OVER (ORDER BY i ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS a FROM (VALUES (CAST(1 AS INT), CAST(1 AS INT)), (CAST(2 AS INT), CAST(2 AS INT)), (CAST(3 AS INT), CAST(NULL AS INT)), (CAST(4 AS INT), CAST(NULL AS INT))) AS t(i, v) ORDER BY i;
+----
+1 1.5
+2 2
+3 NULL
+4 NULL
+
+query II
+SELECT i, try_sum(v) OVER (ORDER BY i ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS s FROM (VALUES (CAST(1 AS INT), CAST(1 AS INT)), (CAST(2 AS INT), CAST(2 AS INT)), (CAST(3 AS INT), CAST(NULL AS INT)), (CAST(4 AS INT), CAST(NULL AS INT))) AS t(i, v) ORDER BY i;
+----
+1 3
+2 2
+3 NULL
+4 NULL
+
+# The overflow belongs to the current frame, not the partition.
+query II
+SELECT i, try_sum(v) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS s FROM (VALUES (1, CAST(9223372036854775807 AS BIGINT)), (2, CAST(1 AS BIGINT)), (3, CAST(2 AS BIGINT))) AS t(i, v) ORDER BY i;
+----
+1 9223372036854775807
+2 NULL
+3 3
+
+query II
+SELECT i, try_sum(v) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS s FROM (VALUES (1, CAST('-9223372036854775808' AS BIGINT)), (2, CAST(-1 AS BIGINT)), (3, CAST(-2 AS BIGINT))) AS t(i, v) ORDER BY i;
+----
+1 -9223372036854775808
+2 NULL
+3 -3
+
+query IR
+SELECT i, try_sum(v) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS s FROM (VALUES (1, CAST('99999999999999999999999999999999999999' AS DECIMAL(38, 0))), (2, CAST(1 AS DECIMAL(38, 0))), (3, CAST(2 AS DECIMAL(38, 0)))) AS t(i, v) ORDER BY i;
+----
+1 99999999999999999999999999999999999999
+2 NULL
+3 3
+
+# A NaN or infinity must stop affecting the result once it leaves the frame.
+query IRR
+SELECT i, avg(v) OVER w AS a, try_sum(v) OVER w AS s FROM (VALUES (1, CAST('NaN' AS DOUBLE)), (2, CAST(2 AS DOUBLE)), (3, CAST(4 AS DOUBLE))) AS t(i, v) WINDOW w AS (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY i;
+----
+1 NaN NaN
+2 NaN NaN
+3 3 6
+
+query IRR
+SELECT i, avg(v) OVER w AS a, try_sum(v) OVER w AS s FROM (VALUES (1, CAST('Infinity' AS DOUBLE)), (2, CAST(2 AS DOUBLE)), (3, CAST(4 AS DOUBLE))) AS t(i, v) WINDOW w AS (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY i;
+----
+1 Infinity Infinity
+2 Infinity Infinity
+3 3 6
+
+# Following-only frames include a genuinely empty final frame.
+query IR
+SELECT i, avg(v) OVER (ORDER BY i ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) AS a FROM (VALUES (1, CAST(2 AS INT)), (2, CAST(NULL AS INT)), (3, CAST(4 AS INT))) AS t(i, v) ORDER BY i;
+----
+1 4
+2 4
+3 NULL
+
+# Reversed traversal and partition boundaries retain their own frame state.
+query IRI
+SELECT i, avg(v) OVER w AS a, try_sum(v) OVER w AS s FROM (VALUES (1, CAST(2 AS INT)), (2, CAST(4 AS INT)), (3, CAST(NULL AS INT)), (4, CAST(8 AS INT))) AS t(i, v) WINDOW w AS (PARTITION BY i < 3 ORDER BY i DESC ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) ORDER BY i;
+----
+1 3 6
+2 4 4
+3 8 8
+4 8 8

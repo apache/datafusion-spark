@@ -14,6 +14,7 @@ use datafusion_expr::{
     Accumulator, AggregateUDFImpl, Documentation, Signature, Volatility,
 };
 use datafusion_macros::user_doc;
+use std::collections::VecDeque;
 use std::fmt::{Debug, Formatter};
 use std::mem::size_of_val;
 
@@ -143,10 +144,17 @@ fn update_batch_internal<T: ArrowNumericType>(
 
     let array: &PrimitiveArray<T> = values[0].as_primitive::<T>();
 
+    update_values(acc, array.iter().flatten())
+}
+
+fn update_values<T: ArrowNumericType>(
+    acc: &mut TrySumAccumulator<T>,
+    values: impl Iterator<Item = T::Native>,
+) -> Result<()> {
     match acc.data_type {
-        DataType::Int64 => update_int64(acc, array),
-        DataType::Float64 => update_float64(acc, array),
-        DataType::Decimal128(_, _) => update_decimal128(acc, array),
+        DataType::Int64 => update_int64(acc, values),
+        DataType::Float64 => update_float64(acc, values),
+        DataType::Decimal128(_, _) => update_decimal128(acc, values),
         _ => exec_err!(
             "try_sum: unsupported type in update_batch: {:?}",
             acc.data_type
@@ -156,9 +164,9 @@ fn update_batch_internal<T: ArrowNumericType>(
 
 fn update_int64<T: ArrowNumericType>(
     acc: &mut TrySumAccumulator<T>,
-    array: &PrimitiveArray<T>,
+    values: impl Iterator<Item = T::Native>,
 ) -> Result<()> {
-    for v in array.iter().flatten() {
+    for v in values {
         // Cast to i64 for checked_add
         let v_i64 = unsafe { std::mem::transmute_copy::<T::Native, i64>(&v) };
         let sum_i64 = acc
@@ -183,9 +191,9 @@ fn update_int64<T: ArrowNumericType>(
 
 fn update_float64<T: ArrowNumericType>(
     acc: &mut TrySumAccumulator<T>,
-    array: &PrimitiveArray<T>,
+    values: impl Iterator<Item = T::Native>,
 ) -> Result<()> {
-    for v in array.iter().flatten() {
+    for v in values {
         let v_f64 = unsafe { std::mem::transmute_copy::<T::Native, f64>(&v) };
         let sum_f64 = acc
             .sum
@@ -199,11 +207,11 @@ fn update_float64<T: ArrowNumericType>(
 
 fn update_decimal128<T: ArrowNumericType>(
     acc: &mut TrySumAccumulator<T>,
-    array: &PrimitiveArray<T>,
+    values: impl Iterator<Item = T::Native>,
 ) -> Result<()> {
     let precision = acc.dec_precision.unwrap_or(DECIMAL128_MAX_PRECISION);
 
-    for v in array.iter().flatten() {
+    for v in values {
         let v_i128 = unsafe { std::mem::transmute_copy::<T::Native, i128>(&v) };
         let sum_i128 = acc
             .sum
@@ -322,6 +330,27 @@ impl AggregateUDFImpl for SparkTrySum {
         ])
     }
 
+    fn create_sliding_accumulator(
+        &self,
+        acc_args: AccumulatorArgs,
+    ) -> Result<Box<dyn Accumulator>> {
+        let data_type = acc_args.return_field.data_type();
+        macro_rules! helper {
+            ($t:ty) => {
+                Ok(Box::new(SlidingTrySumAccumulator::<$t> {
+                    values: VecDeque::new(),
+                    data_type: data_type.clone(),
+                }))
+            };
+        }
+        match data_type {
+            DataType::Int64 => helper!(Int64Type),
+            DataType::Float64 => helper!(Float64Type),
+            DataType::Decimal128(_, _) => helper!(Decimal128Type),
+            _ => not_impl_err!("try_sum: unsupported type for accumulator: {data_type}"),
+        }
+    }
+
     fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
         use DataType::*;
         if arg_types.len() != 1 {
@@ -344,6 +373,61 @@ impl AggregateUDFImpl for SparkTrySum {
 
     fn default_value(&self, _data_type: &DataType) -> Result<ScalarValue> {
         Ok(ScalarValue::Null)
+    }
+}
+
+/// Keeps the frame values so overflow, NaN and infinity can leave with the rows that caused them.
+struct SlidingTrySumAccumulator<T: ArrowNumericType> {
+    values: VecDeque<T::Native>,
+    data_type: DataType,
+}
+
+impl<T: ArrowNumericType> Debug for SlidingTrySumAccumulator<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SlidingTrySumAccumulator({})", self.data_type)
+    }
+}
+
+impl<T: ArrowNumericType> SlidingTrySumAccumulator<T> {
+    fn accumulator(&self) -> Result<TrySumAccumulator<T>> {
+        let mut accumulator = TrySumAccumulator::new(self.data_type.clone());
+        update_values(&mut accumulator, self.values.iter().copied())?;
+        Ok(accumulator)
+    }
+}
+
+impl<T: ArrowNumericType> Accumulator for SlidingTrySumAccumulator<T> {
+    fn update_batch(&mut self, values: &[ArrayRef]) -> Result<()> {
+        self.values
+            .extend(values[0].as_primitive::<T>().iter().flatten());
+        Ok(())
+    }
+
+    fn retract_batch(&mut self, values: &[ArrayRef]) -> Result<()> {
+        for _ in values[0].as_primitive::<T>().iter().flatten() {
+            self.values.pop_front();
+        }
+        Ok(())
+    }
+
+    fn supports_retract_batch(&self) -> bool {
+        true
+    }
+
+    fn state(&mut self) -> Result<Vec<ScalarValue>> {
+        self.accumulator()?.state()
+    }
+
+    fn merge_batch(&mut self, _states: &[ArrayRef]) -> Result<()> {
+        not_impl_err!("SlidingTrySumAccumulator does not support merging")
+    }
+
+    fn evaluate(&mut self) -> Result<ScalarValue> {
+        self.accumulator()?.evaluate()
+    }
+
+    fn size(&self) -> usize {
+        size_of_val(self) + self.values.capacity() * size_of::<T::Native>()
     }
 }
 
