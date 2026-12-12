@@ -653,7 +653,7 @@ NULL
 
 ## `trunc`
 
-Returns `date` truncated to the unit given by `fmt`, as a date. Unlike DataFusion's `date_trunc`, it takes the date first and the unit second, only accepts dates (a string is cast to a date), and also accepts Spark's unit aliases `yyyy` and `yy` for year and `mon` and `mm` for month. Returns NULL if `date` is NULL. `fmt` must be a constant string: a NULL or unsupported `fmt` is a planning error, where Spark returns NULL.
+Returns `date` truncated to the unit given by `fmt`, as a date. Unlike DataFusion's `date_trunc`, it takes the date first and the unit second, only accepts dates (a string is cast to a date), and also accepts Spark's unit aliases `yyyy` and `yy` for year and `mon` and `mm` for month. Returns NULL if `date` is NULL. `fmt` must be a constant string: a NULL or unsupported `fmt` is an error, where Spark returns NULL.
 
 ```sql
 trunc(date, fmt)
