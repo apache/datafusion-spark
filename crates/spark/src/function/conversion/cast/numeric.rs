@@ -19,7 +19,7 @@ use arrow::datatypes::{
 };
 use arrow::temporal_conversions::MICROSECONDS;
 use datafusion_common::{DataFusionError, Result, internal_err};
-use num_traits::{AsPrimitive, Bounded};
+use num_traits::{AsPrimitive, Bounded, Float};
 
 use crate::function::float_utils::java_float_text;
 use crate::{EvalMode, SparkError};
@@ -173,13 +173,17 @@ fn java_double_literal(value: f64) -> String {
 /// suffix, such as `3.0E9`.
 fn java_float_sql_text<T>(value: T) -> String
 where
-    T: Copy + LowerExp + Into<f64>,
+    T: LowerExp + Float,
 {
-    let x: f64 = value.into();
-    if x.is_nan() {
+    if value.is_nan() {
         "NaN".to_string()
-    } else if x.is_infinite() {
-        if x > 0.0 { "Infinity" } else { "-Infinity" }.to_string()
+    } else if value.is_infinite() {
+        if value.is_sign_positive() {
+            "Infinity"
+        } else {
+            "-Infinity"
+        }
+        .to_string()
     } else {
         java_float_text(value)
     }
