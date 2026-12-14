@@ -5,7 +5,7 @@
 //! Benchmarks for numeric casts with `spark_cast`, ported from Comet's
 //! `native/spark-expr/benches/cast_numeric.rs`.
 
-use arrow::array::{ArrayRef, Float64Array, Int32Array, Int64Array};
+use arrow::array::{ArrayRef, Decimal128Array, Float64Array, Int32Array, Int64Array};
 use arrow::datatypes::DataType;
 use criterion::{Criterion, criterion_group, criterion_main};
 use datafusion_expr::ColumnarValue;
@@ -43,6 +43,16 @@ fn float64_array(range: std::ops::Range<f64>) -> ArrayRef {
         .map(|i| (i % 10 != 0).then(|| rng.random_range(range.clone())))
         .collect();
     Arc::new(array)
+}
+
+/// Random unscaled values in `range` at `precision` and `scale`, with every
+/// tenth row NULL.
+fn decimal128_array(range: std::ops::Range<i128>, precision: u8, scale: i8) -> ArrayRef {
+    let mut rng = StdRng::seed_from_u64(42);
+    let array: Decimal128Array = (0..NUM_ROWS)
+        .map(|i| (i % 10 != 0).then(|| rng.random_range(range.clone())))
+        .collect();
+    Arc::new(array.with_precision_and_scale(precision, scale).unwrap())
 }
 
 fn bench_cast(
@@ -177,6 +187,32 @@ fn criterion_benchmark(c: &mut Criterion) {
         "cast_float_to_int: f64 -> i8, ANSI",
         &small_doubles,
         &DataType::Int8,
+        EvalMode::Ansi,
+    );
+
+    // Every DECIMAL(10, 2) fits an INT, so no value is checked. A DECIMAL(18, 2)
+    // may not, so ANSI mode checks each value. These all fit.
+    let small_decimals = decimal128_array(-9_999_999_999..9_999_999_999, 10, 2);
+    let wide_decimals = decimal128_array(-9_999_999_999..9_999_999_999, 18, 2);
+    bench_cast(
+        c,
+        "cast_decimal_to_int: decimal(10, 2) -> i32",
+        &small_decimals,
+        &DataType::Int32,
+        EvalMode::Legacy,
+    );
+    bench_cast(
+        c,
+        "cast_decimal_to_int: decimal(10, 2) -> i32, ANSI",
+        &small_decimals,
+        &DataType::Int32,
+        EvalMode::Ansi,
+    );
+    bench_cast(
+        c,
+        "cast_decimal_to_int: decimal(18, 2) -> i32, ANSI",
+        &wide_decimals,
+        &DataType::Int32,
         EvalMode::Ansi,
     );
 }

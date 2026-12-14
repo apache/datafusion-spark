@@ -38,8 +38,8 @@ use crate::function::type_coercion::spark_sql_type;
 use crate::{EvalMode, SparkTimeZone};
 use boolean::cast_boolean;
 use numeric::{
-    cast_float_to_int, cast_float_to_timestamp, cast_int_to_binary, cast_int_to_decimal,
-    cast_int_to_int, cast_int_to_timestamp,
+    cast_decimal_to_int, cast_float_to_int, cast_float_to_timestamp, cast_int_to_binary,
+    cast_int_to_decimal, cast_int_to_int, cast_int_to_timestamp,
 };
 use utils::remove_trailing_zeroes;
 
@@ -232,6 +232,11 @@ pub(crate) fn cast_array(
         (Float32 | Float64, Int8 | Int16 | Int32 | Int64) => {
             cast_float_to_int(&array, to_type, eval_mode)
         }
+        // LEGACY truncates and wraps, ANSI raises CAST_OVERFLOW, and TRY returns
+        // NULL.
+        (Decimal128(_, _), Int8 | Int16 | Int32 | Int64) => {
+            cast_decimal_to_int(&array, to_type, eval_mode)
+        }
 
         // Timestamps. Arrow's casts ignore the session time zone.
         (Timestamp(_, Some(_)), Int64) => {
@@ -266,9 +271,6 @@ pub(crate) fn cast_array(
         // implementation as its family is ported.
         //
         // Out of range, Arrow returns NULL, which only TRY matches.
-        (Decimal128(_, _), Int8 | Int16 | Int32 | Int64) if eval_mode != Try => {
-            not_yet_ported(from_type, to_type, eval_mode)
-        }
         // ANSI raises NUMERIC_VALUE_OUT_OF_RANGE, with Spark's message.
         (Decimal128(_, _), Decimal128(_, _)) if eval_mode == Ansi => {
             not_yet_ported(from_type, to_type, eval_mode)
@@ -489,34 +491,36 @@ mod tests {
     /// not fall through to Arrow's cast, whose result differs from Spark's.
     #[test]
     fn test_pending_cast_does_not_fall_through_to_arrow() {
-        // DECIMAL to INT is not ported yet.
+        // DECIMAL to a narrower DECIMAL is not ported for ANSI mode, which
+        // raises NUMERIC_VALUE_OUT_OF_RANGE where Arrow returns NULL.
         let array: ArrayRef = Arc::new(
-            arrow::array::Decimal128Array::from(vec![i128::from(i32::MAX) + 1])
+            arrow::array::Decimal128Array::from(vec![123_456])
                 .with_precision_and_scale(12, 0)
                 .unwrap(),
         );
-        for eval_mode in [EvalMode::Legacy, EvalMode::Ansi] {
-            let error = cast_array(
+        let to_type = DataType::Decimal128(5, 0);
+        let error = cast_array(
+            Arc::clone(&array),
+            &to_type,
+            &SparkCastOptions::new(EvalMode::Ansi),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, DataFusionError::NotImplemented(_)),
+            "{error}"
+        );
+        assert!(error.to_string().contains("not implemented yet"), "{error}");
+
+        // LEGACY and TRY match Arrow's safe cast, which returns NULL on overflow.
+        for eval_mode in [EvalMode::Legacy, EvalMode::Try] {
+            let result = cast_array(
                 Arc::clone(&array),
-                &DataType::Int32,
+                &to_type,
                 &SparkCastOptions::new(eval_mode),
             )
-            .unwrap_err();
-            assert!(
-                matches!(error, DataFusionError::NotImplemented(_)),
-                "{error}"
-            );
-            assert!(error.to_string().contains("not implemented yet"), "{error}");
+            .unwrap();
+            assert!(result.is_null(0), "{eval_mode:?}");
         }
-
-        // TRY matches Arrow's safe cast, which returns NULL on overflow.
-        let result = cast_array(
-            array,
-            &DataType::Int32,
-            &SparkCastOptions::new(EvalMode::Try),
-        )
-        .unwrap();
-        assert!(result.is_null(0));
     }
 
     #[test]
