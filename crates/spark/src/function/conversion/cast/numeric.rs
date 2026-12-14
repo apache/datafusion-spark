@@ -21,6 +21,7 @@ use arrow::temporal_conversions::MICROSECONDS;
 use datafusion_common::{DataFusionError, Result, internal_err};
 use num_traits::{AsPrimitive, Bounded};
 
+use crate::function::float_utils::java_float_text;
 use crate::{EvalMode, SparkError};
 
 /// Casts integral seconds since the epoch to a timestamp, like Spark's
@@ -161,44 +162,26 @@ fn float_timestamp_error(seconds: f64) -> SparkError {
 /// suffix, such as `128.0D` or `1.0E25D`.
 fn java_double_literal(value: f64) -> String {
     if value.is_finite() {
-        format!("{}D", java_float_string(value))
+        format!("{}D", java_float_text(value))
     } else {
-        java_float_string(value)
+        java_float_sql_text(value)
     }
 }
 
-/// Java's `Float.toString` or `Double.toString`. A value from 10^-3 up to 10^7
-/// is plain, with at least one digit after the point, as in `128.0`. Others
-/// use scientific notation, as in `1.0E10` or `1.0E-4`. The digits are the
-/// shortest that round-trip, which Rust's formatting also gives.
-fn java_float_string<T>(value: T) -> String
+/// A float as Spark's `toSQLValue` writes it for an error: `NaN`, `Infinity`
+/// and `-Infinity` as words, and otherwise Java's `Float.toString` with no
+/// suffix, such as `3.0E9`.
+fn java_float_sql_text<T>(value: T) -> String
 where
-    T: Copy + Display + LowerExp + Into<f64>,
+    T: Copy + LowerExp + Into<f64>,
 {
     let x: f64 = value.into();
     if x.is_nan() {
-        return "NaN".to_string();
-    }
-    if x.is_infinite() {
-        return if x > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
-    if x == 0.0 {
-        return if x.is_sign_negative() { "-0.0" } else { "0.0" }.to_string();
-    }
-    if (1e-3..1e7).contains(&x.abs()) {
-        let plain = value.to_string();
-        return if plain.contains('.') {
-            plain
-        } else {
-            format!("{plain}.0")
-        };
-    }
-    let scientific = format!("{value:e}");
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    if mantissa.contains('.') {
-        format!("{mantissa}E{exponent}")
+        "NaN".to_string()
+    } else if x.is_infinite() {
+        if x > 0.0 { "Infinity" } else { "-Infinity" }.to_string()
     } else {
-        format!("{mantissa}.0E{exponent}")
+        java_float_text(value)
     }
 }
 
@@ -474,28 +457,28 @@ pub(super) fn cast_float_to_int(
             eval_mode,
             "FLOAT",
             "TINYINT",
-            java_float_string,
+            java_float_sql_text,
         ),
         (Float32, Int16) => float_to_int::<Float32Type, Int16Type>(
             array,
             eval_mode,
             "FLOAT",
             "SMALLINT",
-            java_float_string,
+            java_float_sql_text,
         ),
         (Float32, Int32) => float_to_int::<Float32Type, Int32Type>(
             array,
             eval_mode,
             "FLOAT",
             "INT",
-            java_float_string,
+            java_float_sql_text,
         ),
         (Float32, Int64) => float_to_int::<Float32Type, Int64Type>(
             array,
             eval_mode,
             "FLOAT",
             "BIGINT",
-            java_float_string,
+            java_float_sql_text,
         ),
         (Float64, Int8) => float_to_int::<Float64Type, Int8Type>(
             array,
@@ -1194,25 +1177,17 @@ mod tests {
         Arc::new(Float64Array::from(values))
     }
 
+    /// The formatting itself is `java_float_text`, tested in `float_utils`. This
+    /// covers the `D` suffix and the words for NaN and infinity.
     #[test]
-    fn test_java_float_string() {
-        // Plain from 10^-3 up to 10^7, with at least one digit after the point
-        assert_eq!(java_float_string(128.0_f64), "128.0");
-        assert_eq!(java_float_string(-128.5_f64), "-128.5");
-        assert_eq!(java_float_string(0.001_f64), "0.001");
-        assert_eq!(java_float_string(9_999_999.0_f64), "9999999.0");
-        // Scientific otherwise
-        assert_eq!(java_float_string(1e7_f64), "1.0E7");
-        assert_eq!(java_float_string(2_147_483_648.0_f64), "2.147483648E9");
-        assert_eq!(java_float_string(1e-4_f64), "1.0E-4");
-        assert_eq!(java_float_string(-1.5e19_f64), "-1.5E19");
-        // A FLOAT uses its own shortest digits, not the widened double's
-        assert_eq!(java_float_string(0.1_f32), "0.1");
-        assert_eq!(java_float_string(3e9_f32), "3.0E9");
-        assert_eq!(java_float_string(0.0_f64), "0.0");
-        assert_eq!(java_float_string(-0.0_f64), "-0.0");
-        assert_eq!(java_float_string(f32::NAN), "NaN");
-        assert_eq!(java_float_string(f64::NEG_INFINITY), "-Infinity");
+    fn test_float_sql_text() {
+        assert_eq!(java_double_literal(128.0), "128.0D");
+        assert_eq!(java_double_literal(2_147_483_648.0), "2.147483648E9D");
+        assert_eq!(java_double_literal(f64::NAN), "NaN");
+        assert_eq!(java_double_literal(f64::NEG_INFINITY), "-Infinity");
+        assert_eq!(java_float_sql_text(3e9_f32), "3.0E9");
+        assert_eq!(java_float_sql_text(0.1_f32), "0.1");
+        assert_eq!(java_float_sql_text(f32::INFINITY), "Infinity");
     }
 
     #[test]
