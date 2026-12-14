@@ -2,14 +2,16 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use num_traits::Float;
 use std::fmt::LowerExp;
 
 /// The shortest round-trip digits as `{:e}` prints them, except that Java prints the
 /// closest two digits when the shortest is one digit and they differ: `4.9e-324`, not
 /// `5e-324`.
-pub(crate) fn java_exp_form<F: LowerExp>(value: F) -> String {
+pub(crate) fn java_exp_form<F: LowerExp + Float>(value: F) -> String {
     let exp_form = format!("{value:e}");
-    if !exp_form.contains('.') {
+    // Only subnormals can differ.
+    if !exp_form.contains('.') && value.is_subnormal() {
         let two_digits = format!("{value:.1e}");
         if !two_digits.contains(".0e") {
             return two_digits;
@@ -29,7 +31,7 @@ pub(crate) fn java_exp_form<F: LowerExp>(value: F) -> String {
 /// The digits are the shortest that round-trip, taken from Rust's `{:e}`
 /// formatting, which is also what Java produces (JDK 19+; older JDKs
 /// occasionally emit one more digit).
-pub(crate) fn java_float_text<F: LowerExp>(value: F) -> String {
+pub(crate) fn java_float_text<F: LowerExp + Float>(value: F) -> String {
     // e.g. "1.23456789e8", "1e-5", "-0e0"
     let exp_form = java_exp_form(value);
     let (sign, rest) = match exp_form.strip_prefix('-') {
@@ -84,7 +86,7 @@ mod tests {
     #[test]
     fn test_java_float_text() {
         // Java Double.toString: plain decimal for 1e-3 <= |x| < 1e7, else scientific
-        let cases: [(f64, &str); 16] = [
+        let cases: [(f64, &str); 17] = [
             (0.0, "0.0"),
             (-0.0, "-0.0"),
             (1.0, "1.0"),
@@ -101,18 +103,20 @@ mod tests {
             (f64::MAX, "1.7976931348623157E308"),
             (f64::from_bits(1), "4.9E-324"),
             (f64::from_bits(2), "9.9E-324"),
+            (f64::from_bits(20), "9.9E-323"),
         ];
         for (value, expected) in cases {
             assert_eq!(java_float_text(value), expected, "value {value:?}");
         }
         // Float.toString uses the shortest digits of the f32 value
-        let cases: [(f32, &str); 6] = [
+        let cases: [(f32, &str); 7] = [
             (0.1, "0.1"),
             (1e10, "1.0E10"),
             (3.0, "3.0"),
             (f32::MAX, "3.4028235E38"),
             (f32::from_bits(1), "1.4E-45"),
             (f32::from_bits(2), "2.8E-45"),
+            (f32::from_bits(71), "9.9E-44"),
         ];
         for (value, expected) in cases {
             assert_eq!(java_float_text(value), expected, "value {value:?}");

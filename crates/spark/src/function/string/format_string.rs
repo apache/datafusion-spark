@@ -1777,9 +1777,10 @@ impl ConversionSpecifier {
                     let rounding_factor =
                         10.0_f64.powf((precision - 1 - exponent) as f64);
                     let rounded_fixed = (abs * rounding_factor).round();
+                    let rounded_abs = rounded_fixed / rounding_factor;
                     // This overflows for tiny values, values near f64::MAX and huge precisions.
-                    if (rounded_fixed / rounding_factor).is_finite() {
-                        abs = rounded_fixed / rounding_factor;
+                    if rounded_abs.is_finite() {
+                        abs = rounded_abs;
                     }
                     exponent = if abs == 0.0 {
                         0
@@ -2274,7 +2275,9 @@ impl ConversionSpecifier {
     }
 }
 
-trait FloatFormattable: std::fmt::Display + std::fmt::LowerExp + Copy {
+trait FloatFormattable:
+    std::fmt::Display + std::fmt::LowerExp + Copy + num_traits::Float
+{
     fn category(&self) -> FpCategory;
 
     fn spark_string(&self) -> String {
