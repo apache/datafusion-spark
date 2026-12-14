@@ -1350,6 +1350,20 @@ mod tests {
             result.as_primitive::<Int8Type>(),
             &Int8Array::from(vec![Some(1), None, None, None, None])
         );
+        // 2^63 passes Spark's check for BIGINT, because Long.MaxValue as a double
+        // is 2^63, and saturates, as `try_cast` does. Arrow's cast, which TRY used
+        // before, returns NULL. 2^64 is out of range.
+        let big = doubles(vec![
+            Some(9_223_372_036_854_775_808.0),
+            Some(18_446_744_073_709_551_616.0),
+        ]);
+        let result = cast_float_to_int(&big, &DataType::Int64, EvalMode::Try).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int64Type>(),
+            &Int64Array::from(vec![Some(i64::MAX), None])
+        );
+        let arrow = arrow::compute::cast(&big, &DataType::Int64).unwrap();
+        assert!(arrow.is_null(0), "Arrow's cast returns NULL for 2^63");
     }
 
     /// A NaN under a null fails the up-front check, so the per-row path runs,
