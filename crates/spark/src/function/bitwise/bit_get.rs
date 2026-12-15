@@ -13,16 +13,17 @@ use arrow::compute::try_binary;
 use arrow::datatypes::{
     ArrowNativeType, DataType, FieldRef, Int8Type, Int32Type, UInt64Type,
 };
-use datafusion_common::types::{NativeType, logical_int32};
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::utils::take_function_args;
 use datafusion_common::{Result, internal_err};
 use datafusion_expr::{
-    Coercion, ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs,
-    ScalarUDFImpl, Signature, TypeSignatureClass, Volatility,
+    ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
+    ScalarUDFImpl, Signature, Volatility,
 };
 use datafusion_functions::utils::make_scalar_function;
 use datafusion_macros::user_doc;
 
+use crate::function::implicit_cast::{SparkInputType, SparkInputTypes};
 use crate::function::nullability::{SparkNullability, spark_nullability};
 
 /// Spark's `BitwiseGet` is a null-intolerant `BinaryExpression`.
@@ -57,7 +58,7 @@ NULL
 )]
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkBitGet {
-    signature: Signature,
+    input_types: SparkInputTypes,
     aliases: Vec<String>,
 }
 
@@ -70,15 +71,8 @@ impl Default for SparkBitGet {
 impl SparkBitGet {
     pub fn new() -> Self {
         Self {
-            signature: Signature::coercible(
-                vec![
-                    Coercion::new_exact(TypeSignatureClass::Integer),
-                    Coercion::new_implicit(
-                        TypeSignatureClass::Native(logical_int32()),
-                        vec![TypeSignatureClass::Integer],
-                        NativeType::Int32,
-                    ),
-                ],
+            input_types: SparkInputTypes::new(
+                vec![SparkInputType::Integral, SparkInputType::Integer],
                 Volatility::Immutable,
             ),
             aliases: vec!["getbit".to_string()],
@@ -96,7 +90,33 @@ impl ScalarUDFImpl for SparkBitGet {
     }
 
     fn signature(&self) -> &Signature {
-        &self.signature
+        self.input_types.signature()
+    }
+
+    fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+        let types = self.input_types.coerce(self.name(), arg_types)?;
+        let value_type = match &types[0] {
+            DataType::UInt64 => {
+                return datafusion_common::plan_err!(
+                    "[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] The first parameter of \
+                     `bit_get` requires an integer type whose full range fits in \
+                     BIGINT, however it has the type \"UInt64\". SQLSTATE: 42K09"
+                );
+            }
+            DataType::UInt8 => DataType::Int16,
+            DataType::UInt16 => DataType::Int32,
+            DataType::UInt32 => DataType::Int64,
+            other => other.clone(),
+        };
+        Ok(vec![value_type, types[1].clone()])
+    }
+
+    fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
+        let input_types = self.input_types.with_config(config)?;
+        Some(ScalarUDF::from(Self {
+            input_types,
+            aliases: self.aliases.clone(),
+        }))
     }
 
     fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
