@@ -10,19 +10,18 @@ use arrow::array::{
     downcast_integer_array,
 };
 use arrow::compute::try_binary;
-use arrow::datatypes::{
-    ArrowNativeType, DataType, FieldRef, Int8Type, Int32Type, UInt64Type,
-};
-use datafusion_common::types::{NativeType, logical_int32};
+use arrow::datatypes::{ArrowNativeType, DataType, FieldRef, Int8Type, Int32Type};
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::utils::take_function_args;
 use datafusion_common::{Result, internal_err};
 use datafusion_expr::{
-    Coercion, ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs,
-    ScalarUDFImpl, Signature, TypeSignatureClass, Volatility,
+    ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
+    ScalarUDFImpl, Signature, Volatility,
 };
 use datafusion_functions::utils::make_scalar_function;
 use datafusion_macros::user_doc;
 
+use crate::function::implicit_cast::{SparkInputType, SparkInputTypes};
 use crate::function::nullability::{SparkNullability, spark_nullability};
 
 /// Spark's `BitwiseGet` is a null-intolerant `BinaryExpression`.
@@ -36,7 +35,7 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
     description = "Returns the bit (0 or 1) at position `pos` of an integer, as a TINYINT. \
         Positions count from 0 at the least significant bit. \
         Returns NULL if either input is NULL. \
-        Errors if `pos` is negative or not less than the bit width of the type of `expr`. \
+        Errors if `pos` is negative or not less than the bit width of `expr` after coercion. \
         Integer literals are BIGINT in DataFusion but INT in Spark, so for an uncast literal the limit is 64 here and 32 in Spark. \
         DataFusion has no built-in `bit_get`.",
     syntax_example = "bit_get(expr, pos)",
@@ -49,15 +48,18 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
 > SELECT bit_get(11, NULL);
 NULL
 ```"#,
-    argument(name = "expr", description = "Integer expression. NULL returns NULL."),
+    argument(
+        name = "expr",
+        description = "Integer expression. Arrow UInt8, UInt16 and UInt32 inputs are widened to SMALLINT, INT and BIGINT, respectively. UInt64 is rejected. NULL returns NULL."
+    ),
     argument(
         name = "pos",
-        description = "Integer bit position, from 0 to the bit width of `expr` minus 1. Any other value is an error. NULL returns NULL."
+        description = "Integer bit position, from 0 to the bit width of `expr` after coercion minus 1. Any other value is an error. NULL returns NULL."
     )
 )]
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkBitGet {
-    signature: Signature,
+    input_types: SparkInputTypes,
     aliases: Vec<String>,
 }
 
@@ -70,15 +72,8 @@ impl Default for SparkBitGet {
 impl SparkBitGet {
     pub fn new() -> Self {
         Self {
-            signature: Signature::coercible(
-                vec![
-                    Coercion::new_exact(TypeSignatureClass::Integer),
-                    Coercion::new_implicit(
-                        TypeSignatureClass::Native(logical_int32()),
-                        vec![TypeSignatureClass::Integer],
-                        NativeType::Int32,
-                    ),
-                ],
+            input_types: SparkInputTypes::new(
+                vec![SparkInputType::Integral, SparkInputType::Integer],
                 Volatility::Immutable,
             ),
             aliases: vec!["getbit".to_string()],
@@ -96,7 +91,33 @@ impl ScalarUDFImpl for SparkBitGet {
     }
 
     fn signature(&self) -> &Signature {
-        &self.signature
+        self.input_types.signature()
+    }
+
+    fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+        let types = self.input_types.coerce(self.name(), arg_types)?;
+        let value_type = match &types[0] {
+            DataType::UInt64 => {
+                return datafusion_common::plan_err!(
+                    "[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] The first parameter of \
+                     `bit_get` requires an integer type whose full range fits in \
+                     BIGINT, however it has the type \"UInt64\". SQLSTATE: 42K09"
+                );
+            }
+            DataType::UInt8 => DataType::Int16,
+            DataType::UInt16 => DataType::Int32,
+            DataType::UInt32 => DataType::Int64,
+            other => other.clone(),
+        };
+        Ok(vec![value_type, types[1].clone()])
+    }
+
+    fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
+        let input_types = self.input_types.with_config(config)?;
+        Some(ScalarUDF::from(Self {
+            input_types,
+            aliases: self.aliases.clone(),
+        }))
     }
 
     fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
@@ -138,8 +159,6 @@ fn spark_bit_get_inner<T: ArrowPrimitiveType>(
     let bit_length = (size_of::<T::Native>() * 8) as i32;
 
     let result: PrimitiveArray<Int8Type> = try_binary(value, pos, |value, pos| {
-        // Every type that reaches this arm fits in an i64. `UInt64` has its own
-        // kernel below, because values above `i64::MAX` have no `i64` view.
         let bits = value.to_i64().ok_or_else(|| {
             arrow::error::ArrowError::ComputeError(
                 "bit_get: value does not fit in an i64".to_string(),
@@ -150,23 +169,9 @@ fn spark_bit_get_inner<T: ArrowPrimitiveType>(
     Ok(result)
 }
 
-fn spark_bit_get_uint64_inner(
-    value: &PrimitiveArray<UInt64Type>,
-    pos: &Int32Array,
-) -> Result<Int8Array> {
-    let result: PrimitiveArray<Int8Type> =
-        try_binary(value, pos, |value, pos| bit_at(value, pos, 64))?;
-    Ok(result)
-}
-
 fn spark_bit_get(args: &[ArrayRef]) -> Result<ArrayRef> {
     let [value, position] = take_function_args("bit_get", args)?;
     let pos_arg = position.as_primitive::<Int32Type>();
-    if matches!(value.data_type(), DataType::UInt64) {
-        let ret =
-            spark_bit_get_uint64_inner(value.as_primitive::<UInt64Type>(), pos_arg)?;
-        return Ok(Arc::new(ret));
-    }
     let ret = downcast_integer_array!(
         value => spark_bit_get_inner(value, pos_arg),
         DataType::Null => Ok(Int8Array::new_null(value.len())),
@@ -195,18 +200,6 @@ mod tests {
 
         assert_eq!(out_field.data_type(), &DataType::Int8);
         assert!(!out_field.is_nullable());
-    }
-
-    #[test]
-    fn test_bit_get_uint64_above_i64_max() {
-        use arrow::array::UInt64Array;
-
-        let value = Arc::new(UInt64Array::from(vec![u64::MAX, 1u64 << 63])) as ArrayRef;
-        let pos = Arc::new(Int32Array::from(vec![0, 63])) as ArrayRef;
-
-        let out = spark_bit_get(&[value, pos]).unwrap();
-        let out = out.as_primitive::<Int8Type>();
-        assert_eq!(out.values(), &[1, 1]);
     }
 
     #[test]
