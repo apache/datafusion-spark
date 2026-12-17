@@ -218,17 +218,21 @@ NULL
 0
 4
 
-# xfail spark: Spark evaluates a VALUES relation with the interpreted eval, which reads a NULL threshold as 0 and returns -1; its generated code, like this function, returns NULL
 query I
-SELECT levenshtein(a, b, c) FROM (VALUES (CAST('kitten' AS string), CAST('sitting' AS string), CAST(3 AS INT)), (CAST('kitten' AS string), CAST('sitting' AS string), CAST(2 AS INT)), (CAST(NULL AS string), CAST('a' AS string), CAST(1 AS INT)), (CAST('a' AS string), CAST(NULL AS string), CAST(1 AS INT)), (CAST('abc' AS string), CAST('abd' AS string), CAST(NULL AS INT)), (CAST('' AS string), CAST('' AS string), CAST(0 AS INT)), (CAST('frog' AS string), CAST('fog' AS string), CAST(-1 AS INT))) AS t(a, b, c);
+SELECT levenshtein(a, b, c) FROM (VALUES (CAST('kitten' AS string), CAST('sitting' AS string), CAST(3 AS INT)), (CAST('kitten' AS string), CAST('sitting' AS string), CAST(2 AS INT)), (CAST(NULL AS string), CAST('a' AS string), CAST(1 AS INT)), (CAST('a' AS string), CAST(NULL AS string), CAST(1 AS INT)), (CAST('' AS string), CAST('' AS string), CAST(0 AS INT)), (CAST('frog' AS string), CAST('fog' AS string), CAST(-1 AS INT))) AS t(a, b, c);
 ----
 3
 -1
 NULL
 NULL
-NULL
 0
 -1
+
+# xfail spark: Spark's interpreted VALUES evaluation treats a NULL threshold as 0 and returns -1. Generated code returns NULL.
+query I
+SELECT levenshtein(a, b, c) FROM (VALUES (CAST('abc' AS string), CAST('abd' AS string), CAST(NULL AS INT))) AS t(a, b, c);
+----
+NULL
 
 query I
 SELECT levenshtein(arrow_cast(a, 'LargeUtf8'), CAST('sitting' AS string), CAST(3 AS INT)) FROM (VALUES (CAST('kitten' AS string)), (CAST(NULL AS string))) AS t(a);

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use arrow::array::{Array, ArrayRef, AsArray, Int32Array, StringArrayType};
 use arrow::datatypes::{DataType, Int32Type};
 use datafusion_common::config::ConfigOptions;
-use datafusion_common::{Result, exec_err, plan_err};
+use datafusion_common::{Result, exec_err};
 use datafusion_expr::{
     ColumnarValue, Documentation, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl,
     Signature, Volatility,
@@ -51,10 +51,7 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
 )]
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkLevenshtein {
-    /// Spark's `inputTypes` without a threshold.
-    two_args: SparkInputTypes,
-    /// Spark's `inputTypes` with a threshold.
-    three_args: SparkInputTypes,
+    input_types: SparkInputTypes,
 }
 
 impl Default for SparkLevenshtein {
@@ -67,9 +64,9 @@ impl SparkLevenshtein {
     pub fn new() -> Self {
         use SparkInputType::{Integer, String};
         Self {
-            two_args: SparkInputTypes::new(vec![String, String], Volatility::Immutable),
-            three_args: SparkInputTypes::new(
-                vec![String, String, Integer],
+            input_types: SparkInputTypes::optional(
+                vec![String, String],
+                vec![Integer],
                 Volatility::Immutable,
             ),
         }
@@ -82,23 +79,11 @@ impl ScalarUDFImpl for SparkLevenshtein {
     }
 
     fn signature(&self) -> &Signature {
-        self.two_args.signature()
+        self.input_types.signature()
     }
 
     fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
-        let mut types = match arg_types.len() {
-            2 => self.two_args.coerce(self.name(), arg_types)?,
-            3 => self.three_args.coerce(self.name(), arg_types)?,
-            n => {
-                return plan_err!(
-                    "[WRONG_NUM_ARGS.WITHOUT_SUGGESTION] The `{}` requires [2, 3] parameters \
-                     but the actual number is {n}. Please, refer to \
-                     'https://spark.apache.org/docs/latest/sql-ref-functions.html' for a fix. \
-                     SQLSTATE: 42605",
-                    self.name()
-                );
-            }
-        };
+        let mut types = self.input_types.coerce(self.name(), arg_types)?;
         // Both strings use one layout, so the kernel has a single string type.
         let string_type = if types[..2].contains(&DataType::LargeUtf8) {
             DataType::LargeUtf8
@@ -113,12 +98,8 @@ impl ScalarUDFImpl for SparkLevenshtein {
     }
 
     fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
-        let two_args = self.two_args.with_config(config)?;
-        let three_args = self.three_args.with_config(config)?;
-        Some(ScalarUDF::from(Self {
-            two_args,
-            three_args,
-        }))
+        let input_types = self.input_types.with_config(config)?;
+        Some(ScalarUDF::from(Self { input_types }))
     }
 
     fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
@@ -337,9 +318,16 @@ fn banded_levenshtein<T: PartialEq + Copy>(s: &[T], t: &[T], threshold: i32) -> 
             }
 
             assert!(prev.len() > m && curr.len() > m);
+            let mut row_min = out_of_band;
             for i in min_i..=max_i {
                 let cost = if s[i - 1] == t_elem { 0 } else { 1 };
                 curr[i] = (prev[i] + 1).min(curr[i - 1] + 1).min(prev[i - 1] + cost);
+                row_min = row_min.min(curr[i]);
+            }
+
+            // Every edit path within the threshold must cross this row inside the band.
+            if row_min > effective_threshold {
+                return -1;
             }
 
             if max_i < m {
@@ -380,6 +368,8 @@ mod tests {
             ("elephant", "hippo"),
             ("abc", "acb"),
             ("aaaaaa", "b"),
+            // A shared suffix cannot undo the edits needed for the prefix.
+            ("aaaaaa-suffix", "bbbbbb-suffix"),
             ("世界千世", "大a界b"),
             ("😀a", "a😀"),
             ("abcdefghij", "jihgfedcba"),
