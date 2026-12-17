@@ -141,7 +141,7 @@ NULL
 
 ## `bit_get`
 
-Returns the bit (0 or 1) at position `pos` of an integer, as a TINYINT. Positions count from 0 at the least significant bit. Returns NULL if either input is NULL. Errors if `pos` is negative or not less than the bit width of the type of `expr`. Integer literals are BIGINT in DataFusion but INT in Spark, so for an uncast literal the limit is 64 here and 32 in Spark. DataFusion has no built-in `bit_get`.
+Returns the bit (0 or 1) at position `pos` of an integer, as a TINYINT. Positions count from 0 at the least significant bit. Returns NULL if either input is NULL. Errors if `pos` is negative or not less than the bit width of `expr` after coercion. Integer literals are BIGINT in DataFusion but INT in Spark, so for an uncast literal the limit is 64 here and 32 in Spark. DataFusion has no built-in `bit_get`.
 
 ```sql
 bit_get(expr, pos)
@@ -149,8 +149,8 @@ bit_get(expr, pos)
 
 ### Arguments
 
-- **expr**: Integer expression. NULL returns NULL.
-- **pos**: Integer bit position, from 0 to the bit width of `expr` minus 1. Any other value is an error. NULL returns NULL.
+- **expr**: Integer expression. Arrow UInt8, UInt16 and UInt32 inputs are widened to SMALLINT, INT and BIGINT, respectively. UInt64 is rejected. NULL returns NULL.
+- **pos**: Integer bit position, from 0 to the bit width of `expr` after coercion minus 1. Any other value is an error. NULL returns NULL.
 
 ### Example
 

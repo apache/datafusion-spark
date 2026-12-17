@@ -94,20 +94,33 @@ FROM VALUES (11), (NULL);
 NULL
 NULL
 
-# UInt64 values above i64::MAX return the bit instead of panicking
+# Unsigned inputs use the width of their Spark Parquet-mapped signed types.
+query III
+SELECT bit_get(arrow_cast(1, 'UInt8'), 8),
+       bit_get(arrow_cast(1, 'UInt16'), 16),
+       bit_get(arrow_cast(1, 'UInt32'), 32);
+----
+0 0 0
+
 query I
+SELECT bit_get(arrow_cast(1, 'UInt8'), 15);
+----
+0
+
+query error bit_get: position 16 is out of bounds. Expected pos < 16 and pos >= 0
+SELECT bit_get(arrow_cast(1, 'UInt8'), 16);
+
+# UInt64 maps to DECIMAL(20,0) in Spark and is rejected even for small values.
+query error DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE
+SELECT bit_get(arrow_cast(1, 'UInt64'), 0);
+
+query error DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE
 SELECT bit_get(arrow_cast('18446744073709551615', 'UInt64'), 0);
-----
-1
 
-# High bits on the array path, plus the bounds check on the new kernel
-query II
-SELECT v, bit_get(v, p) FROM (VALUES (arrow_cast('18446744073709551615', 'UInt64'), 63), (arrow_cast('9223372036854775808', 'UInt64'), 63), (arrow_cast('9223372036854775808', 'UInt64'), 62), (NULL, 1)) t(v, p);
-----
-18446744073709551615 1
-9223372036854775808 1
-9223372036854775808 0
-NULL NULL
+query error DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE
+SELECT bit_get(v, p) FROM (VALUES (arrow_cast('18446744073709551615', 'UInt64'), 63),
+                                 (arrow_cast('9223372036854775808', 'UInt64'), 62),
+                                 (NULL, 1)) t(v, p);
 
-query error bit_get: position 64 is out of bounds
+query error DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE
 SELECT bit_get(arrow_cast('18446744073709551615', 'UInt64'), 64);
