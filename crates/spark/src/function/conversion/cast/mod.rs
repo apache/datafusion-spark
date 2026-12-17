@@ -28,6 +28,7 @@ use arrow::compute::{CastOptions, cast_with_options};
 use arrow::datatypes::{DataType, Int64Type, TimeUnit, TimestampMicrosecondType};
 use arrow::temporal_conversions::MICROSECONDS;
 use arrow::util::display::FormatOptions;
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::{
     Result, ScalarValue, exec_datafusion_err, internal_err, not_impl_err,
 };
@@ -75,6 +76,24 @@ impl SparkCastOptions {
             eval_mode,
             timezone: None,
             missing_timezone_reason: None,
+        }
+    }
+
+    /// Options for the session `config` describes: its ANSI mode
+    /// (`datafusion.execution.enable_ansi_mode`) and its time zone
+    /// (`datafusion.execution.time_zone`, UTC when unset). A time zone that
+    /// cannot be used is kept as the reason, so that only a cast that needs it
+    /// fails.
+    pub fn from_config(config: &ConfigOptions) -> Self {
+        let options = Self::new(EvalMode::from_config(config));
+        let timezone = config
+            .execution
+            .time_zone
+            .as_ref()
+            .map_or("UTC", |tz| tz.as_str());
+        match SparkTimeZone::parse(timezone) {
+            Ok(timezone) => options.with_timezone(timezone),
+            Err(e) => options.without_timezone_because(e.to_string()),
         }
     }
 
@@ -377,6 +396,30 @@ mod tests {
     };
     use arrow::datatypes::{Field, Int32Type, Int64Type};
     use datafusion_common::DataFusionError;
+
+    #[test]
+    fn from_config_takes_ansi_mode_and_time_zone_from_the_session() {
+        // UTC and LEGACY mode when nothing is set
+        assert_eq!(
+            SparkCastOptions::from_config(&ConfigOptions::default()),
+            options(EvalMode::Legacy, "UTC")
+        );
+
+        let mut config = ConfigOptions::default();
+        config.execution.enable_ansi_mode = true;
+        config.execution.time_zone = Some("Asia/Tokyo".parse().unwrap());
+        assert_eq!(
+            SparkCastOptions::from_config(&config),
+            options(EvalMode::Ansi, "Asia/Tokyo")
+        );
+
+        // A time zone Spark cannot use is reported by the cast that needs it
+        config.execution.time_zone = Some("ROC".parse().unwrap());
+        let options = SparkCastOptions::from_config(&config);
+        assert!(options.timezone.is_none());
+        let error = options.session_timezone().unwrap_err().to_string();
+        assert!(error.contains("Unknown timezone 'ROC'"), "{error}");
+    }
 
     fn options(eval_mode: EvalMode, timezone: &str) -> SparkCastOptions {
         SparkCastOptions::new(eval_mode)
