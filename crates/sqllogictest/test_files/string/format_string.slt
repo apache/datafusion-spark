@@ -960,6 +960,59 @@ SELECT format_string(CAST(NULL AS STRING), 'test');
 ----
 NULL
 
+query T
+SELECT format_string(NULL, a) FROM (VALUES (CAST(1 AS INT)), (CAST(2 AS INT))) AS t(a);
+----
+NULL
+NULL
+
+# Regression tests for issue 431: NULL-typed format column (DataType::Null array).
+# Expected results match Apache Spark 4.2.0 (`FormatString` casts NULL format to STRING and returns NULL per row).
+query T
+SELECT format_string(f, a) FROM (VALUES (NULL, CAST(1 AS INT)), (NULL, CAST(2 AS INT))) AS t(f, a);
+----
+NULL
+NULL
+
+query T
+SELECT format_string(f) FROM (VALUES (NULL), (NULL)) AS t(f);
+----
+NULL
+NULL
+
+query T
+SELECT format_string(f, CAST(1 AS INT)) FROM (VALUES (NULL), (NULL)) AS t(f);
+----
+NULL
+NULL
+
+query T
+SELECT printf(f, a) FROM (VALUES (NULL, CAST(1 AS INT)), (NULL, CAST(2 AS INT))) AS t(f, a);
+----
+NULL
+NULL
+
+query T
+SELECT format_string(f, a) FROM (VALUES (NULL, CAST(1 AS INT))) AS t(f, a) WHERE a > 5;
+----
+
+query T
+SELECT arrow_typeof(format_string(f, a)) FROM (VALUES (NULL, CAST(1 AS INT))) AS t(f, a);
+----
+Utf8
+
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query T
+SELECT format_string(f, a) FROM (VALUES (NULL, CAST(1 AS INT)), (NULL, CAST(2 AS INT))) AS t(f, a);
+----
+NULL
+NULL
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+
 ## NULL argument with string format
 query T
 SELECT format_string('Value: %s', NULL);

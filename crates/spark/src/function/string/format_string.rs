@@ -183,7 +183,15 @@ impl ScalarUDFImpl for FormatStringFunc {
                     Ok(ColumnarValue::Array(array))
                 }
             }
-            ColumnarValue::Array(fmts) => {
+            ColumnarValue::Array(fmts) if fmt_type == DataType::Null => Ok(
+                ColumnarValue::Array(Arc::new(StringArray::new_null(fmts.len()))),
+            ),
+            ColumnarValue::Array(fmts)
+                if matches!(
+                    fmt_type,
+                    DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+                ) =>
+            {
                 let mut result = Vec::with_capacity(len.unwrap());
                 let mut scalars = Vec::with_capacity(data_types.len());
                 for i in 0..len.unwrap() {
@@ -2445,6 +2453,31 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn test_format_string_non_string_array_format_errors() {
+        use arrow::array::Int32Array;
+        use datafusion_common::config::ConfigOptions;
+
+        let func = FormatStringFunc::new();
+
+        // Direct invocation with a non-string array format returns an execution error
+        // rather than panicking in `unreachable!()`.
+        let invalid = func.invoke_with_args(ScalarFunctionArgs {
+            args: vec![ColumnarValue::Array(Arc::new(Int32Array::from(vec![1])))],
+            number_rows: 1,
+            arg_fields: vec![Arc::new(Field::new("f", DataType::Int32, false))],
+            return_field: Arc::new(Field::new("format_string", Utf8, true)),
+            config_options: Arc::new(ConfigOptions::default()),
+        });
+        let err = invalid
+            .expect_err("non-string array format must return an error")
+            .to_string();
+        assert!(
+            err.contains("expects the first argument to be a string"),
+            "unexpected error for non-string array format: {err}"
+        );
     }
 
     #[test]
