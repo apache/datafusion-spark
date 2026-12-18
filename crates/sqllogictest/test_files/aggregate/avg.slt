@@ -52,8 +52,79 @@ ORDER BY g;
 0 36.666666666666664
 1 20
 
-# DECIMAL input is cast to DOUBLE. Spark returns 1.500000 as DECIMAL(14, 6) (https://github.com/apache/datafusion-spark/issues/111)
+# DECIMAL(p, s) input returns DECIMAL(min(p + 4, 38), min(s + 4, 38))
 query TR
 SELECT arrow_typeof(avg(a)), avg(a) FROM (VALUES (CAST(1.00 AS DECIMAL(10, 2))), (CAST(2.00 AS DECIMAL(10, 2)))) AS t(a);
+----
+Decimal128(14, 6) 1.500000
+
+query T
+SELECT arrow_typeof(avg(a)) FROM (VALUES (CAST(1 AS DECIMAL(38, 10)))) AS t(a);
+----
+Decimal128(38, 14)
+
+query T
+SELECT arrow_typeof(avg(a)) FROM (VALUES (CAST(0.5 AS DECIMAL(38, 38)))) AS t(a);
+----
+Decimal128(38, 38)
+
+# The average rounds half up to the result scale
+query R
+SELECT avg(a) FROM (VALUES (CAST(1.00 AS DECIMAL(10, 2))), (CAST(2.00 AS DECIMAL(10, 2))), (CAST(2.00 AS DECIMAL(10, 2)))) AS t(a);
+----
+1.666667
+
+query R
+SELECT avg(a) FROM (VALUES (CAST(-1.00 AS DECIMAL(10, 2))), (CAST(-2.00 AS DECIMAL(10, 2))), (CAST(-2.00 AS DECIMAL(10, 2)))) AS t(a);
+----
+-1.666667
+
+query R
+SELECT avg(a) FROM (VALUES (CAST(0.0001 AS DECIMAL(10, 4))), (CAST(0.0000 AS DECIMAL(10, 4))), (CAST(0.0000 AS DECIMAL(10, 4))), (CAST(0.0000 AS DECIMAL(10, 4))), (CAST(0.0000 AS DECIMAL(10, 4))), (CAST(0.0000 AS DECIMAL(10, 4))), (CAST(0.0000 AS DECIMAL(10, 4))), (CAST(0.0000 AS DECIMAL(10, 4))), (CAST(0.0000 AS DECIMAL(10, 4))), (CAST(0.0000 AS DECIMAL(10, 4)))) AS t(a);
+----
+0.00001000
+
+# NULLs are skipped, and no non-NULL values returns NULL
+query R
+SELECT avg(a) FROM (VALUES (CAST(1.00 AS DECIMAL(10, 2))), (NULL), (CAST(2.00 AS DECIMAL(10, 2)))) AS t(a);
+----
+1.500000
+
+query R
+SELECT avg(CAST(a AS DECIMAL(10, 2))) FROM (VALUES (CAST(NULL AS INT))) AS t(a);
+----
+NULL
+
+query IR
+SELECT g, avg(CAST(a AS DECIMAL(10, 2)))
+FROM (VALUES (1, 1), (1, 2), (2, NULL), (3, 7), (3, 8), (3, 8)) AS t(g, a)
+GROUP BY g
+ORDER BY g;
+----
+1 1.500000
+2 NULL
+3 7.666667
+
+query R
+SELECT avg(CAST(a AS DECIMAL(10, 2))) FILTER (WHERE a > 1)
+FROM (VALUES (1), (2), (4)) AS t(a);
+----
+3.000000
+
+# A sum that does not fit DECIMAL(38, 0) returns NULL when ANSI mode is off
+query R
+SELECT avg(a) FROM (VALUES (CAST('99999999999999999999999999999999999999' AS DECIMAL(38, 0))), (CAST('99999999999999999999999999999999999999' AS DECIMAL(38, 0)))) AS t(a);
+----
+NULL
+
+# An average that does not fit the result type DECIMAL(38, 4) returns NULL when ANSI mode is off
+query R
+SELECT avg(a) FROM (VALUES (CAST('10000000000000000000000000000000000000' AS DECIMAL(38, 0)))) AS t(a);
+----
+NULL
+
+# Other numeric input still returns DOUBLE
+query TR
+SELECT arrow_typeof(avg(a)), avg(a) FROM (VALUES (CAST(1 AS INT)), (CAST(2 AS INT))) AS t(a);
 ----
 Float64 1.5

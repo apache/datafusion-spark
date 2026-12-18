@@ -10,20 +10,24 @@ use arrow::array::{
     types::{Float64Type, Int64Type},
 };
 use arrow::compute::sum;
-use arrow::datatypes::{DataType, Field, FieldRef};
-use datafusion_common::types::{NativeType, logical_float64};
-use datafusion_common::{Result, ScalarValue, not_impl_err};
+use arrow::datatypes::{DECIMAL128_MAX_PRECISION, DataType, Field, FieldRef};
+use datafusion_common::{Result, ScalarValue, not_impl_err, plan_err};
 use datafusion_expr::function::{AccumulatorArgs, StateFieldsArgs};
 use datafusion_expr::utils::{AggregateOrderSensitivity, format_state_name};
 use datafusion_expr::{
-    Accumulator, AggregateUDFImpl, Coercion, Documentation, EmitTo, GroupsAccumulator,
-    ReversedUDAF, Signature, TypeSignatureClass, Volatility,
+    Accumulator, AggregateUDFImpl, Documentation, EmitTo, GroupsAccumulator,
+    ReversedUDAF, Signature, Volatility,
 };
 use datafusion_functions_aggregate_common::aggregate::groups_accumulator::nulls::{
     filtered_null_mask, set_nulls,
 };
 use datafusion_macros::user_doc;
 use std::sync::Arc;
+
+use super::avg_decimal::{
+    DecimalAvgAccumulator, DecimalAvgGroupsAccumulator, result_type, sum_type,
+};
+use crate::eval_mode::EvalMode;
 
 // TODO: see if can deduplicate with DF version
 //       https://github.com/apache/datafusion/issues/17964
@@ -33,9 +37,12 @@ use std::sync::Arc;
 /// <https://spark.apache.org/docs/latest/api/sql/index.html#avg>
 #[user_doc(
     doc_section(label = "General Functions"),
-    description = "Returns the average of the non-NULL values as a DOUBLE, or NULL if there are none. \
-        All numeric input is cast to DOUBLE first. So unlike DataFusion's `avg` and Spark's, \
-        DECIMAL input returns a DOUBLE rather than a DECIMAL ([#111](https://github.com/apache/datafusion-spark/issues/111)).",
+    description = "Returns the average of the non-NULL values, or NULL if there are none. \
+        DECIMAL(p, s) input returns DECIMAL(min(p + 4, 38), min(s + 4, 38)), rounded half up, \
+        and the sum is held in DECIMAL(min(p + 10, 38), s). A sum or average that does not fit \
+        returns NULL, or raises an error when the function is built with `EvalMode::Ansi`, \
+        because an aggregate cannot read `datafusion.execution.enable_ansi_mode`. \
+        Any other numeric input is cast to DOUBLE first and returns a DOUBLE.",
     syntax_example = "avg(expr)",
     sql_example = r#"```sql
 > SELECT avg(a) FROM (VALUES (40), (23), (17), (40), (NULL)) AS t(a);
@@ -49,6 +56,7 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SparkAvg {
     signature: Signature,
+    eval_mode: EvalMode,
 }
 
 impl Default for SparkAvg {
@@ -58,24 +66,43 @@ impl Default for SparkAvg {
 }
 
 impl SparkAvg {
-    /// Implement AVG aggregate function
+    /// Implement AVG aggregate function, with Spark's behavior when
+    /// `spark.sql.ansi.enabled` is `false`.
     pub fn new() -> Self {
+        Self::with_eval_mode(EvalMode::default())
+    }
+
+    /// Implement AVG aggregate function with the given [`EvalMode`].
+    ///
+    /// An aggregate function cannot read `datafusion.execution.enable_ansi_mode`,
+    /// so a session that wants Spark's ANSI behavior registers this instead of
+    /// the function from [`functions`](super::functions). The mode only affects
+    /// DECIMAL input, where [`EvalMode::Ansi`] raises an error instead of
+    /// returning NULL when the sum or the average overflows. [`EvalMode::Try`]
+    /// returns NULL like [`EvalMode::Legacy`].
+    pub fn with_eval_mode(eval_mode: EvalMode) -> Self {
         Self {
-            signature: Signature::coercible(
-                vec![Coercion::new_implicit(
-                    TypeSignatureClass::Native(logical_float64()),
-                    vec![TypeSignatureClass::Numeric],
-                    NativeType::Float64,
-                )],
-                Volatility::Immutable,
-            ),
+            signature: Signature::user_defined(Volatility::Immutable),
+            eval_mode,
         }
     }
 }
 
 impl AggregateUDFImpl for SparkAvg {
-    fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
-        Ok(DataType::Float64)
+    fn return_type(&self, arg_types: &[DataType]) -> Result<DataType> {
+        match arg_types {
+            [DataType::Decimal128(precision, scale)] => {
+                Ok(result_type(*precision, *scale))
+            }
+            _ => Ok(DataType::Float64),
+        }
+    }
+
+    fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+        let [arg_type] = arg_types else {
+            return plan_err!("avg expects 1 argument, got {}", arg_types.len());
+        };
+        Ok(vec![coerce_type(arg_type)?])
     }
 
     fn accumulator(&self, acc_args: AccumulatorArgs) -> Result<Box<dyn Accumulator>> {
@@ -90,6 +117,13 @@ impl AggregateUDFImpl for SparkAvg {
             (DataType::Float64, DataType::Float64) => {
                 Ok(Box::<AvgAccumulator>::default())
             }
+            (DataType::Decimal128(precision, scale), DataType::Decimal128(..)) => {
+                Ok(Box::new(DecimalAvgAccumulator::new(
+                    *precision,
+                    *scale,
+                    self.eval_mode,
+                )))
+            }
             (dt, return_type) => {
                 not_impl_err!("AvgAccumulator for ({dt} --> {return_type})")
             }
@@ -97,10 +131,14 @@ impl AggregateUDFImpl for SparkAvg {
     }
 
     fn state_fields(&self, args: StateFieldsArgs) -> Result<Vec<FieldRef>> {
+        let sum_type = match args.input_fields[0].data_type() {
+            DataType::Decimal128(precision, scale) => sum_type(*precision, *scale),
+            other => other.clone(),
+        };
         Ok(vec![
             Arc::new(Field::new(
                 format_state_name(self.name(), "sum"),
-                args.input_fields[0].data_type().clone(),
+                sum_type,
                 true,
             )),
             Arc::new(Field::new(
@@ -145,18 +183,57 @@ impl AggregateUDFImpl for SparkAvg {
                     |sum: f64, count: i64| Ok(sum / count as f64),
                 )))
             }
+            (DataType::Decimal128(precision, scale), DataType::Decimal128(..)) => {
+                Ok(Box::new(DecimalAvgGroupsAccumulator::new(
+                    *precision,
+                    *scale,
+                    self.eval_mode,
+                )))
+            }
             (dt, return_type) => {
                 not_impl_err!("AvgGroupsAccumulator for ({dt} --> {return_type})")
             }
         }
     }
 
-    fn default_value(&self, _data_type: &DataType) -> Result<ScalarValue> {
-        Ok(ScalarValue::Float64(None))
+    fn default_value(&self, data_type: &DataType) -> Result<ScalarValue> {
+        ScalarValue::try_from(data_type)
     }
 
     fn signature(&self) -> &Signature {
         &self.signature
+    }
+}
+
+/// The type that `avg` casts an argument of type `arg_type` to. DECIMAL stays
+/// DECIMAL and everything else numeric becomes DOUBLE.
+fn coerce_type(arg_type: &DataType) -> Result<DataType> {
+    match arg_type {
+        DataType::Decimal32(precision, scale)
+        | DataType::Decimal64(precision, scale)
+        | DataType::Decimal128(precision, scale)
+        | DataType::Decimal256(precision, scale) => {
+            if *precision > DECIMAL128_MAX_PRECISION || *scale < 0 {
+                return plan_err!(
+                    "avg does not support {arg_type}, Spark's DECIMAL has a precision of at most {DECIMAL128_MAX_PRECISION} and no negative scale"
+                );
+            }
+            Ok(DataType::Decimal128(*precision, *scale))
+        }
+        DataType::Null
+        | DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32
+        | DataType::UInt64
+        | DataType::Float16
+        | DataType::Float32
+        | DataType::Float64 => Ok(DataType::Float64),
+        DataType::Dictionary(_, value_type) => coerce_type(value_type),
+        _ => plan_err!("avg does not support {arg_type}"),
     }
 }
 
