@@ -9,29 +9,34 @@ use std::sync::Arc;
 
 use arrow::array::{AsArray, StringArray};
 use arrow::compute::{DatePart, date_part};
-use arrow::datatypes::Int32Type;
-use datafusion_common::types::{NativeType, logical_date, logical_int32, logical_string};
+use arrow::datatypes::{DataType, Int32Type};
+use datafusion_common::types::{NativeType, logical_int32, logical_string};
 use datafusion_common::{Result, ScalarValue};
-use datafusion_expr::{
-    Coercion, ColumnarValue, Signature, TypeSignatureClass, Volatility,
-};
+use datafusion_expr::{Coercion, ColumnarValue, TypeSignatureClass, Volatility};
 
-/// One date argument. Strings and timestamps are implicitly cast to dates, as
-/// Spark does. The string cast uses DataFusion's cast, which errors on a
-/// malformed string regardless of ANSI mode. A timestamp with a time zone is
-/// converted to a date in its own time zone, not the session time zone.
-pub(super) fn date_signature() -> Signature {
-    Signature::coercible(
-        vec![Coercion::new_implicit(
-            TypeSignatureClass::Native(logical_date()),
-            vec![
-                TypeSignatureClass::Native(logical_string()),
-                TypeSignatureClass::Timestamp,
-            ],
-            NativeType::Date,
-        )],
-        Volatility::Immutable,
-    )
+use crate::function::implicit_cast::{SparkInputType, SparkInputTypes};
+
+/// One DATE argument, as Spark's `GetDateField` declares. A TIMESTAMP is cast to
+/// DATE in the session time zone with `spark_cast`, so the function must call
+/// `cast_args`. A STRING is cast with DataFusion's cast, which errors on a
+/// malformed string regardless of ANSI mode, until Spark's cast is ported (#88).
+pub(super) fn date_input_types() -> SparkInputTypes {
+    SparkInputTypes::new(vec![SparkInputType::Date], Volatility::Stable)
+        .with_spark_casts()
+}
+
+/// `coerce_types` for a function declared with [`date_input_types`]. A Date64
+/// is kept as it is, because the functions read it directly, including one
+/// outside the Date32 range that a cast to DATE would reject.
+pub(super) fn coerce_date(
+    input_types: &SparkInputTypes,
+    name: &str,
+    arg_types: &[DataType],
+) -> Result<Vec<DataType>> {
+    if arg_types == [DataType::Date64] {
+        return Ok(vec![DataType::Date64]);
+    }
+    input_types.coerce(name, arg_types)
 }
 
 /// One INT argument. Spark implicitly casts other numeric and string types to

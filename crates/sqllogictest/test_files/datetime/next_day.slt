@@ -29,22 +29,22 @@ SELECT next_day(CAST('2015-01-14' AS DATE), CAST(' MO ' AS string));
 ----
 NULL
 
-query error Function 'next_day' expects 2 arguments but received 1
+query error \[WRONG_NUM_ARGS\.WITHOUT_SUGGESTION\] The `next_day` requires 2 parameters but the actual number is 1
 SELECT next_day(CAST('2015-07-27' AS DATE));
 
-query error Function 'next_day' expects 2 arguments but received 1
+query error \[WRONG_NUM_ARGS\.WITHOUT_SUGGESTION\] The `next_day` requires 2 parameters but the actual number is 1
 SELECT next_day(CAST('Sun' AS string));
 
-query error 'next_day' does not support zero arguments
+query error \[WRONG_NUM_ARGS\.WITHOUT_SUGGESTION\] The `next_day` requires 2 parameters but the actual number is 0
 SELECT next_day();
 
-query error Function 'next_day' requires Date, but received Int32
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `next_day` requires the "DATE" type, however it has the type "INT"
 SELECT next_day(CAST(1 AS int), CAST('Sun' AS string));
 
-query error Function 'next_day' expects 2 arguments but received 3
+query error \[WRONG_NUM_ARGS\.WITHOUT_SUGGESTION\] The `next_day` requires 2 parameters but the actual number is 3
 SELECT next_day(CAST('2015-07-27' AS DATE), CAST('Sat' AS string), CAST('Sun' AS string));
 
-# xfail spark: next_day casts a string to DATE with Arrow's cast, Spark's cast gives NULL (https://github.com/apache/datafusion-spark/issues/353)
+# xfail spark: a malformed string is NULL in Spark with ANSI mode off (https://github.com/apache/datafusion-spark/issues/88)
 query error Cannot cast string 'invalid_date' to value of Date32 type
 SELECT next_day(CAST('invalid_date' AS string), CAST('Mon' AS string));
 

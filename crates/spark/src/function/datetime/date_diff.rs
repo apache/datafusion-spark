@@ -2,16 +2,16 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use crate::function::implicit_cast::{SparkInputType, SparkInputTypes};
 use crate::function::nullability::SparkNullability;
 use arrow::datatypes::{DataType, FieldRef};
-use datafusion_common::types::{NativeType, logical_date, logical_string};
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::utils::take_function_args;
 use datafusion_common::{Result, internal_err};
 use datafusion_expr::simplify::{ExprSimplifyResult, SimplifyContext};
 use datafusion_expr::{
-    Coercion, ColumnarValue, Documentation, Expr, ExprSchemable, Operator,
-    ReturnFieldArgs, ScalarFunctionArgs, ScalarUDFImpl, Signature, TypeSignatureClass,
-    Volatility, binary_expr,
+    ColumnarValue, Documentation, Expr, ExprSchemable, Operator, ReturnFieldArgs,
+    ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility, binary_expr,
 };
 use datafusion_macros::user_doc;
 
@@ -26,7 +26,7 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
     description = "Returns the number of days from `start_date` to `end_date`, as an INT. \
         The result is negative when `end_date` is before `start_date`. \
         DataFusion has no built-in `date_diff`. \
-        Strings and timestamps are cast to DATE first, so the time of day is ignored. \
+        A TIMESTAMP is cast to DATE in the session time zone (`datafusion.execution.time_zone`, UTC when unset), and a STRING is cast to DATE. The time of day is ignored. \
         Returns NULL if either input is NULL.",
     syntax_example = "date_diff(end_date, start_date)",
     alternative_syntax = "datediff(end_date, start_date)",
@@ -49,7 +49,7 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
 )]
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkDateDiff {
-    signature: Signature,
+    input_types: SparkInputTypes,
     aliases: Vec<String>,
 }
 
@@ -62,27 +62,11 @@ impl Default for SparkDateDiff {
 impl SparkDateDiff {
     pub fn new() -> Self {
         Self {
-            signature: Signature::coercible(
-                vec![
-                    Coercion::new_implicit(
-                        TypeSignatureClass::Native(logical_date()),
-                        vec![
-                            TypeSignatureClass::Native(logical_string()),
-                            TypeSignatureClass::Timestamp,
-                        ],
-                        NativeType::Date,
-                    ),
-                    Coercion::new_implicit(
-                        TypeSignatureClass::Native(logical_date()),
-                        vec![
-                            TypeSignatureClass::Native(logical_string()),
-                            TypeSignatureClass::Timestamp,
-                        ],
-                        NativeType::Date,
-                    ),
-                ],
-                Volatility::Immutable,
-            ),
+            input_types: SparkInputTypes::new(
+                vec![SparkInputType::Date, SparkInputType::Date],
+                Volatility::Stable,
+            )
+            .with_spark_casts(),
             aliases: vec!["datediff".to_string()],
         }
     }
@@ -98,7 +82,19 @@ impl ScalarUDFImpl for SparkDateDiff {
     }
 
     fn signature(&self) -> &Signature {
-        &self.signature
+        self.input_types.signature()
+    }
+
+    fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+        self.input_types.coerce(self.name(), arg_types)
+    }
+
+    fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
+        let input_types = self.input_types.with_config(config)?;
+        Some(ScalarUDF::from(Self {
+            input_types,
+            aliases: self.aliases.clone(),
+        }))
     }
 
     fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
@@ -124,6 +120,7 @@ impl ScalarUDFImpl for SparkDateDiff {
         args: Vec<Expr>,
         info: &SimplifyContext,
     ) -> Result<ExprSimplifyResult> {
+        let args = self.input_types.cast_exprs(args, info)?;
         let [end, start] = take_function_args(self.name(), args)?;
         let end = end.cast_to(&DataType::Date32, info.schema())?;
         let start = start.cast_to(&DataType::Date32, info.schema())?;
