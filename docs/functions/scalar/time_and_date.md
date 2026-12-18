@@ -33,6 +33,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [make_dt_interval](#make_dt_interval)
 - [make_interval](#make_interval)
 - [make_time](#make_time)
+- [make_ym_interval](#make_ym_interval)
 - [minute](#minute)
 - [monthname](#monthname)
 - [next_day](#next_day)
@@ -483,6 +484,34 @@ make_time(hour, minute, second)
 NULL
 > SELECT make_time(24, 18, 19.87);
 -- error: Invalid value for HourOfDay (valid values 0 - 23): 24
+```
+
+## `make_ym_interval`
+
+Returns a year-month interval built from years and months. DataFusion has no built-in equivalent. Both arguments are optional from the right and default to 0, so `make_ym_interval()` is a zero interval. The result is an `Interval(YearMonth)`, a 32-bit count of months: years are multiplied by 12 first and months are added after, so `make_ym_interval(-1, 1)` is -11 months. Returns NULL if any argument is NULL. Overflow raises an `INTERVAL_ARITHMETIC_OVERFLOW` error, unlike `make_interval` and `make_dt_interval`, which return NULL on overflow.
+
+```sql
+make_ym_interval([years[, months]])
+```
+
+### Arguments
+
+- **years**: Integer number of years, cast to INT. NULL returns NULL.
+- **months**: Integer number of months, cast to INT. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT make_ym_interval(-1, 1);
+-1 years 1 mons
+> SELECT make_ym_interval(1, 2);
+1 years 2 mons
+> SELECT make_ym_interval(2);
+2 years 0 mons
+> SELECT make_ym_interval();
+0 years 0 mons
+> SELECT make_ym_interval(178956971, 0);
+-- error: [INTERVAL_ARITHMETIC_OVERFLOW.WITHOUT_SUGGESTION] Integer overflow while operating with intervals. Try devising appropriate values for the interval parameters. SQLSTATE: 22015
 ```
 
 ## `minute`

@@ -22,6 +22,7 @@ pub mod make_date;
 pub mod make_dt_interval;
 pub mod make_interval;
 pub mod make_time;
+pub mod make_ym_interval;
 pub mod monthname;
 pub mod next_day;
 pub mod time_trunc;
@@ -60,6 +61,7 @@ make_udf_function!(make_date::SparkMakeDate, make_date);
 make_udf_function!(make_dt_interval::SparkMakeDtInterval, make_dt_interval);
 make_udf_function!(make_interval::SparkMakeInterval, make_interval);
 make_udf_function!(make_time::SparkMakeTime, make_time);
+make_udf_function!(make_ym_interval::SparkMakeYmInterval, make_ym_interval);
 make_udf_function!(monthname::SparkMonthName, monthname);
 make_udf_function!(next_day::SparkNextDay, next_day);
 make_udf_function!(time_trunc::SparkTimeTrunc, time_trunc);
@@ -147,6 +149,11 @@ pub mod expr_fn {
         make_time,
         "Create a time from hour, minute and second fields.",
         hour minute second
+    ));
+    export_functions!((
+        make_ym_interval,
+        "Make a year-month interval from given years and months.",
+        years months
     ));
     export_functions!((
         monthname,
@@ -250,6 +257,7 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
         make_dt_interval(),
         make_interval(),
         make_time(),
+        make_ym_interval(),
         minute(),
         monthname(),
         next_day(),
