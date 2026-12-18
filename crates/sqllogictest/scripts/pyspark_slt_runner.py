@@ -301,6 +301,14 @@ _TOKEN_RE = re.compile(
 
 _COLUMN_RE = re.compile(r"column(\d+)", re.IGNORECASE)
 
+# DataFusion functions that Spark spells differently. Only a call is renamed,
+# so a column or alias with the same name stays as it is.
+_FUNCTION_RENAMES = {
+    "make_array": "array",
+    # Spark has no `bitwise_not` function. `~(x)` keeps the call's parentheses.
+    "bitwise_not": "~",
+}
+
 
 def _tokenize(sql: str) -> list[tuple[str, str]]:
     return [(m.lastgroup, m.group()) for m in _TOKEN_RE.finditer(sql)]
@@ -819,6 +827,14 @@ def rewrite_casts(sql: str, time_zone: str = "UTC") -> str:
     return "".join(out)
 
 
+def _next_is_open_paren(tokens: list[tuple[str, str]], i: int) -> bool:
+    """Whether the next token after `tokens[i]` that is not a space or comment is `(`."""
+    for kind, text in tokens[i + 1 :]:
+        if kind not in ("space", "comment"):
+            return text == "("
+    return False
+
+
 def translate(sql: str, time_zone: str = "UTC") -> str:
     """Translate the parts of DataFusion's SQL that Spark spells differently."""
     tokens = _tokenize(rewrite_casts(sql, time_zone))
@@ -842,6 +858,8 @@ def translate(sql: str, time_zone: str = "UTC") -> str:
         if kind == "word":
             if expect_type:
                 text = _translate_type(tokens, i)
+            elif text.lower() in _FUNCTION_RENAMES and _next_is_open_paren(tokens, i):
+                text = _FUNCTION_RENAMES[text.lower()]
             else:
                 m = _COLUMN_RE.fullmatch(text)
                 if m:
