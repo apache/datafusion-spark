@@ -109,36 +109,31 @@ Negative: -42
 # ================================
 
 ## Basic float formatting
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Float: %f', 3.14159);
+SELECT format_string('Float: %f', CAST(3.14159 AS DOUBLE));
 ----
 Float: 3.141590
 
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Float: %f', 30.0);
+SELECT format_string('Float: %f', CAST(30.0 AS DOUBLE));
 ----
 Float: 30.000000
 
 ## Float with precision
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Precision: %.2f', 3.14159);
+SELECT format_string('Precision: %.2f', CAST(3.14159 AS DOUBLE));
 ----
 Precision: 3.14
 
 ## Scientific notation (lowercase)
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Scientific: %e', 1234.5);
+SELECT format_string('Scientific: %e', CAST(1234.5 AS DOUBLE));
 ----
 Scientific: 1.234500e+03
 
 ## Scientific notation (uppercase)
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Scientific: %E', 1234.5);
+SELECT format_string('Scientific: %E', CAST(1234.5 AS DOUBLE));
 ----
 Scientific: 1.234500E+03
 
@@ -237,9 +232,8 @@ SELECT format_string('[%g|%G]', CAST(9.9999999 AS DOUBLE), CAST(999999.5 AS DOUB
 [10.0000|1.00000E+06]
 
 ## Compact float (lowercase)
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Compact: %g', 1234.5);
+SELECT format_string('Compact: %g', CAST(1234.5 AS DOUBLE));
 ----
 Compact: 1234.50
 
@@ -249,9 +243,8 @@ SELECT format_string('Compact: %g', CAST(123456789.1 AS DOUBLE));
 Compact: 1.23457e+08
 
 ## Compact float (uppercase)
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Compact: %G', 1234.5);
+SELECT format_string('Compact: %G', CAST(1234.5 AS DOUBLE));
 ----
 Compact: 1234.50
 
@@ -298,86 +291,74 @@ SELECT format_string('%,g', CAST(123456 AS DOUBLE));
 123,456
 
 ## Float with width and precision
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Formatted: %10.2f', 3.14159);
+SELECT format_string('Formatted: %10.2f', CAST(3.14159 AS DOUBLE));
 ----
 Formatted:       3.14
 
 ## Float zero padding
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Zero: %08.2f', 3.14);
+SELECT format_string('Zero: %08.2f', CAST(3.14 AS DOUBLE));
 ----
 Zero: 00003.14
 
 ## Float with left alignment
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Left: %-10.2f|', 3.14);
+SELECT format_string('Left: %-10.2f|', CAST(3.14 AS DOUBLE));
 ----
 Left: 3.14      |
 
 ## Float with space sign (positive)
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Space: % .2f', 3.14);
+SELECT format_string('Space: % .2f', CAST(3.14 AS DOUBLE));
 ----
 Space:  3.14
 
 ## Float with space sign (negative)
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Space: % .2f', -3.14);
+SELECT format_string('Space: % .2f', CAST(-3.14 AS DOUBLE));
 ----
 Space: -3.14
 
 ## Float with force sign (positive)
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Force: %+.2f', 3.14);
+SELECT format_string('Force: %+.2f', CAST(3.14 AS DOUBLE));
 ----
 Force: +3.14
 
 ## Float with force sign (negative)
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Force: %+.2f', -3.14);
+SELECT format_string('Force: %+.2f', CAST(-3.14 AS DOUBLE));
 ----
 Force: -3.14
 
 ## Float with precision 0
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Precision 0: %.0f', 3.14);
+SELECT format_string('Precision 0: %.0f', CAST(3.14 AS DOUBLE));
 ----
 Precision 0: 3
 
 ## Float with precision 0 (rounds up)
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Precision 0: %.0f', 3.6);
+SELECT format_string('Precision 0: %.0f', CAST(3.6 AS DOUBLE));
 ----
 Precision 0: 4
 
 ## Float with precision 0 and alternate form
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Alt form: %#.0f', 3.14);
+SELECT format_string('Alt form: %#.0f', CAST(3.14 AS DOUBLE));
 ----
 Alt form: 3.
 
 ## Scientific notation with precision 0
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Sci: %.0e', 1234.5);
+SELECT format_string('Sci: %.0e', CAST(1234.5 AS DOUBLE));
 ----
 Sci: 1e+03
 
 ## Compact format with precision 0
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Compact: %.0g', 1234.5);
+SELECT format_string('Compact: %.0g', CAST(1234.5 AS DOUBLE));
 ----
 Compact: 1e+03
 
@@ -771,134 +752,80 @@ SELECT format_string('Time: %Tx', TIMESTAMP '2023-12-25 14:30:45');
 
 
 # ================================
-# Decimal formatting tests
+# Decimal numeric conversions reject non-null Spark Decimal objects
 # ================================
 
 ## Decimal formatting
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Decimal: %f', CAST(123.456 AS DECIMAL(10,3)));
-----
-Decimal: 123.456000
 
 ## Decimal with precision
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Decimal: %.2f', CAST(123.456 AS DECIMAL(10,3)));
-----
-Decimal: 123.46
 
 ## Decimal scientific notation
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Scientific: %e', CAST(1234.5 AS DECIMAL(10,2)));
-----
-Scientific: 1.234500e+03
 
 ## Decimal with width padding
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Padded: %10.2f', CAST(123.456 AS DECIMAL(10,3)));
-----
-Padded:     123.46
 
 ## Decimal with zero padding
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Zero padded: %010.2f', CAST(123.456 AS DECIMAL(10,3)));
-----
-Zero padded: 0000123.46
 
 ## Decimal with left adjustment
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Left: %-10.2f', CAST(123.456 AS DECIMAL(10,3)));
-----
-Left: 123.46
 
 ## Decimal with plus sign
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Plus: %+.2f', CAST(123.456 AS DECIMAL(10,3)));
-----
-Plus: +123.46
 
 ## Decimal with space sign
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Space: % .2f', CAST(123.456 AS DECIMAL(10,3)));
-----
-Space:  123.46
 
 ## Negative decimal with plus sign
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Negative: %+.2f', CAST(-123.456 AS DECIMAL(10,3)));
-----
-Negative: -123.46
 
 ## Negative decimal with space sign
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Negative: % .2f', CAST(-123.456 AS DECIMAL(10,3)));
-----
-Negative: -123.46
 
 ## Decimal with width and plus sign
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Width+Plus: %+10.2f', CAST(123.456 AS DECIMAL(10,3)));
-----
-Width+Plus:    +123.46
 
 ## Decimal with zero padding and plus sign
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Zero+Plus: %+010.2f', CAST(123.456 AS DECIMAL(10,3)));
-----
-Zero+Plus: +000123.46
 
 ## Decimal with left adjustment and plus sign
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Left+Plus: %-+10.2f', CAST(123.456 AS DECIMAL(10,3)));
-----
-Left+Plus: +123.46
 
 ## Decimal scientific notation with width
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Sci Width: %15.2e', CAST(1234.5 AS DECIMAL(10,2)));
-----
-Sci Width:        1.23e+03
 
 ## Decimal scientific notation with zero padding
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Sci Zero: %015.2e', CAST(1234.5 AS DECIMAL(10,2)));
-----
-Sci Zero: 00000001.23e+03
 
 ## Decimal scientific notation with plus sign
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Sci Plus: %+.2e', CAST(1234.5 AS DECIMAL(10,2)));
-----
-Sci Plus: +1.23e+03
 
 ## Decimal compact format with width
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Compact: %10.2g', CAST(123.456 AS DECIMAL(10,3)));
-----
-Compact:    1.2e+02
 
 ## Decimal compact format with plus sign
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Compact+: %+.2g', CAST(123.456 AS DECIMAL(10,3)));
-----
-Compact+: +1.2e+02
 
 statement error
 SELECT format_string('Compact+: %+.2g', 1);
@@ -922,16 +849,14 @@ SELECT format_string('Line1%nLine2');
 02)Line2
 
 ## Multiple format specifiers
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('String: %s, Integer: %d, Float: %.2f', 'test', 42, 3.14159);
+SELECT format_string('String: %s, Integer: %d, Float: %.2f', 'test', 42, CAST(3.14159 AS DOUBLE));
 ----
 String: test, Integer: 42, Float: 3.14
 
 ## Mixed width and precision
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Mixed: %10s %5d %.2f', 'hello', 123, 45.678);
+SELECT format_string('Mixed: %10s %5d %.2f', 'hello', 123, CAST(45.678 AS DOUBLE));
 ----
 Mixed:      hello   123 45.68
 
@@ -1697,47 +1622,47 @@ Hex: FFFFFFFFFFFFFFFF
 
 ## Float16 with various formats
 query T
-SELECT format_string('Float: %f', arrow_cast(3.14, 'Float16'));
+SELECT format_string('Float: %f', arrow_cast(3.14e0, 'Float16'));
 ----
 Float: 3.140625
 
 query T
-SELECT format_string('Scientific: %e', arrow_cast(3.14, 'Float16'));
+SELECT format_string('Scientific: %e', arrow_cast(3.14e0, 'Float16'));
 ----
 Scientific: 3.140625e+00
 
 query T
-SELECT format_string('Scientific: %E', arrow_cast(3.14, 'Float16'));
+SELECT format_string('Scientific: %E', arrow_cast(3.14e0, 'Float16'));
 ----
 Scientific: 3.140625E+00
 
 query T
-SELECT format_string('Compact: %g', arrow_cast(3.14, 'Float16'));
+SELECT format_string('Compact: %g', arrow_cast(3.14e0, 'Float16'));
 ----
 Compact: 3.14063
 
 query T
-SELECT format_string('Compact: %G', arrow_cast(3.14, 'Float16'));
+SELECT format_string('Compact: %G', arrow_cast(3.14e0, 'Float16'));
 ----
 Compact: 3.14063
 
 query T
-SELECT format_string('String: %s', arrow_cast(3.14, 'Float16'));
+SELECT format_string('String: %s', arrow_cast(3.14e0, 'Float16'));
 ----
 String: 3.140625
 
 query T
-SELECT format_string('String: %S', arrow_cast(3.14, 'Float16'));
+SELECT format_string('String: %S', arrow_cast(3.14e0, 'Float16'));
 ----
 String: 3.140625
 
 query T
-SELECT format_string('Hex float: %a', arrow_cast(3.14, 'Float16'));
+SELECT format_string('Hex float: %a', arrow_cast(3.14e0, 'Float16'));
 ----
 Hex float: 0x1.92p1
 
 query T
-SELECT format_string('Hex float: %A', arrow_cast(3.14, 'Float16'));
+SELECT format_string('Hex float: %A', arrow_cast(3.14e0, 'Float16'));
 ----
 Hex float: 0X1.92P1
 
@@ -1807,35 +1732,20 @@ SELECT format_string('Compact: %g', CAST(500 AS DOUBLE));
 Compact: 500.000
 
 ## Decimal128 with various formats
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Float: %f', CAST(123.456 AS DECIMAL(10, 3)));
-----
-Float: 123.456000
 
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Scientific: %e', CAST(1234.5 AS DECIMAL(10, 2)));
-----
-Scientific: 1.234500e+03
 
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Scientific: %E', CAST(1234.5 AS DECIMAL(10, 2)));
-----
-Scientific: 1.234500E+03
 
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Compact: %g', CAST(1234.5 AS DECIMAL(10, 2)));
-----
-Compact: 1234.50
 
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Compact: %G', CAST(1234.5 AS DECIMAL(10, 2)));
-----
-Compact: 1234.50
 
 query T
 SELECT format_string('String: %s', CAST(123.456 AS DECIMAL(10, 3)));
@@ -1866,23 +1776,14 @@ SELECT format_string('%s', a) FROM (VALUES (CAST(0 AS DECIMAL(38, 10))), (CAST(0
 null
 
 ## Decimal256 with various formats
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Float: %f', arrow_cast(123.456, 'Decimal256(20, 3)'));
-----
-Float: 123.456000
 
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Scientific: %e', arrow_cast(1234.5, 'Decimal256(20, 2)'));
-----
-Scientific: 1.234500e+03
 
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
+statement error Invalid conversion type.*Decimal
 SELECT format_string('Compact: %g', arrow_cast(1234.5, 'Decimal256(20, 2)'));
-----
-Compact: 1234.50
 
 query T
 SELECT format_string('String: %s', arrow_cast(123.456, 'Decimal256(20, 3)'));
@@ -2038,22 +1939,22 @@ String: 19716
 
 ## Date64 with time formats
 query T
-SELECT format_string('Year: %tY', arrow_cast(19716, 'Date64'));
+SELECT format_string('Year: %tY', arrow_cast(19716L, 'Date64'));
 ----
 Year: 2023
 
 query T
-SELECT format_string('Month: %tB', arrow_cast(19716, 'Date64'));
+SELECT format_string('Month: %tB', arrow_cast(19716L, 'Date64'));
 ----
 Month: December
 
 query T
-SELECT format_string('String: %s', arrow_cast(19716, 'Date64'));
+SELECT format_string('String: %s', arrow_cast(19716L, 'Date64'));
 ----
 String: 19716
 
 query T
-SELECT format_string('String: %S', arrow_cast(19716, 'Date64'));
+SELECT format_string('String: %S', arrow_cast(19716L, 'Date64'));
 ----
 String: 19716
 
@@ -2092,113 +1993,97 @@ SELECT format_string('Hash: %10h', 'test');
 # ================================
 
 ## Hexadecimal float (lowercase)
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Hex float: %a', 15.9375);
+SELECT format_string('Hex float: %a', CAST(15.9375 AS DOUBLE));
 ----
 Hex float: 0x1.fep3
 
 ## Hexadecimal float (uppercase)
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Hex float: %A', 15.9375);
+SELECT format_string('Hex float: %A', CAST(15.9375 AS DOUBLE));
 ----
 Hex float: 0X1.FEP3
 
 ## Hexadecimal float with precision
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Hex float: %.10a', 15.9375);
+SELECT format_string('Hex float: %.10a', CAST(15.9375 AS DOUBLE));
 ----
 Hex float: 0x1.fe00000000p3
 
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('%a', 12.3456);
+SELECT format_string('%a', CAST(12.3456 AS DOUBLE));
 ----
 0x1.8b0f27bb2fec5p3
 
 ## Hexadecimal float with zero
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Hex float: %a', 0.0);
+SELECT format_string('Hex float: %a', CAST(0.0 AS DOUBLE));
 ----
 Hex float: 0x0.0p0
 
 ## Hexadecimal float with negative value
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Hex float: %a', -15.9375);
+SELECT format_string('Hex float: %a', CAST(-15.9375 AS DOUBLE));
 ----
 Hex float: -0x1.fep3
 
 ## Hexadecimal float with very small value
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Hex float: %a', 0.0000152587890625);
+SELECT format_string('Hex float: %a', CAST(0.0000152587890625 AS DOUBLE));
 ----
 Hex float: 0x1.0p-16
 
 ## Hexadecimal float with force sign
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Hex float: %+a', 15.9375);
+SELECT format_string('Hex float: %+a', CAST(15.9375 AS DOUBLE));
 ----
 Hex float: +0x1.fep3
 
 ## Hexadecimal float with space sign (positive)
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Hex float: % a', 15.9375);
+SELECT format_string('Hex float: % a', CAST(15.9375 AS DOUBLE));
 ----
 Hex float:  0x1.fep3
 
 ## Hexadecimal float with space sign (negative)
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Hex float: % a', -15.9375);
+SELECT format_string('Hex float: % a', CAST(-15.9375 AS DOUBLE));
 ----
 Hex float: -0x1.fep3
 
 ## Hexadecimal float uppercase with space sign
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Hex float: % A', 15.9375);
+SELECT format_string('Hex float: % A', CAST(15.9375 AS DOUBLE));
 ----
 Hex float:  0X1.FEP3
 
 ## Hexadecimal float with width
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Hex float: %20a', 15.9375);
+SELECT format_string('Hex float: %20a', CAST(15.9375 AS DOUBLE));
 ----
 Hex float:             0x1.fep3
 
 ## Hexadecimal float with zero padding
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Hex float: %020a', 15.9375);
+SELECT format_string('Hex float: %020a', CAST(15.9375 AS DOUBLE));
 ----
 Hex float: 0x0000000000001.fep3
 
 ## Hexadecimal float with alternate form and precision
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Hex float: %#.5a', 1.0);
+SELECT format_string('Hex float: %#.5a', CAST(1.0 AS DOUBLE));
 ----
 Hex float: 0x1.00000p0
 
 ## Hexadecimal float uppercase with force sign
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Hex float: %+A', -15.9375);
+SELECT format_string('Hex float: %+A', CAST(-15.9375 AS DOUBLE));
 ----
 Hex float: -0X1.FEP3
 
 ## Hexadecimal float with left alignment
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Hex float: %-20a', 15.9375);
+SELECT format_string('Hex float: %-20a', CAST(15.9375 AS DOUBLE));
 ----
 Hex float: 0x1.fep3
 
@@ -2314,35 +2199,30 @@ SELECT format_string('Space padded: % 8d', 42);
 Space padded:       42
 
 ## Combine # flag with float
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Always decimal: %#.0f', 42.0);
+SELECT format_string('Always decimal: %#.0f', CAST(42.0 AS DOUBLE));
 ----
 Always decimal: 42.
 
 ## Combine # flag with float
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Always decimal: %#.0f', 40.0);
+SELECT format_string('Always decimal: %#.0f', CAST(40.0 AS DOUBLE));
 ----
 Always decimal: 40.
 
 ## Combine # flag with scientific notation: the decimal point goes after the mantissa
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Alt sci: %#.0e', 5.0);
+SELECT format_string('Alt sci: %#.0e', CAST(5.0 AS DOUBLE));
 ----
 Alt sci: 5.e+00
 
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Alt sci: %#.0E', 12345.0);
+SELECT format_string('Alt sci: %#.0E', CAST(12345.0 AS DOUBLE));
 ----
 Alt sci: 1.E+04
 
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Alt sci: %#.2e', 5.0);
+SELECT format_string('Alt sci: %#.2e', CAST(5.0 AS DOUBLE));
 ----
 Alt sci: 5.00e+00
 
@@ -2422,12 +2302,9 @@ SELECT format_string('[%-,12d]', arrow_cast(CAST(1234567 AS BIGINT), 'UInt64'));
 ----
 [1,234,567   ]
 
-## Negative decimal zero padding keeps the closing parenthesis last
-# xfail spark: Spark errors for %f/%e/%g/%a of a DECIMAL (https://github.com/apache/datafusion-spark/issues/95)
-query T
-SELECT format_string('[%(012.2f]', -CAST(1234.50 AS DECIMAL(10, 2)));
-----
-[(0001234.50)]
+## Numeric flags do not make non-null decimal conversion valid
+statement error Invalid conversion type.*Decimal
+SELECT format_string('[%(012.2f]', CAST(-1234.50 AS DECIMAL(10, 2)));
 
 ## Zero padding is ignored for non-finite floating-point values
 query TTT
@@ -2606,24 +2483,21 @@ Grouped large: 9,223,372,036,854,775,807
 # Precision edge cases
 # ================================
 
-## Zero precision with decimal
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
+## Zero precision with float
 query T
-SELECT format_string('Zero precision: %.0f', 3.14159);
+SELECT format_string('Zero precision: %.0f', CAST(3.14159 AS DOUBLE));
 ----
 Zero precision: 3
 
 ## High precision float
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('High precision: %.10f', 3.14159);
+SELECT format_string('High precision: %.10f', CAST(3.14159 AS DOUBLE));
 ----
 High precision: 3.1415900000
 
 ## Scientific notation with precision
-# xfail spark: Spark types the literal as DECIMAL, and %f/%e/%g/%a of a DECIMAL errors (https://github.com/apache/datafusion-spark/issues/97)
 query T
-SELECT format_string('Scientific: %.3e', 1234.56789);
+SELECT format_string('Scientific: %.3e', CAST(1234.56789 AS DOUBLE));
 ----
 Scientific: 1.235e+03
 
