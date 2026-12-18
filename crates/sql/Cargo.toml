@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+[package]
+name = "datafusion-spark-sql"
+description = "Spark SQL parser and logical planner for Apache DataFusion"
+version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+authors = { workspace = true }
+readme = "README.md"
+keywords = ["datafusion", "parser", "spark", "sql"]
+categories = ["database-implementations", "parser-implementations"]
+documentation = "https://docs.rs/datafusion-spark-sql"
+license = { workspace = true }
+edition = { workspace = true }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+# `SessionContext` integration (`SparkSqlContext`).
+core = ["datafusion"]
+
+[lints]
+workspace = true
+
+[lib]
+name = "datafusion_spark_sql"
+
+[dependencies]
+arrow = { workspace = true }
+datafusion = { workspace = true, optional = true, default-features = false }
+datafusion-common = { workspace = true }
+datafusion-expr = { workspace = true }
+log = { workspace = true }
+
+[dev-dependencies]
+datafusion = { workspace = true, default-features = true }
+datafusion-spark = { path = "../spark", features = ["core"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }

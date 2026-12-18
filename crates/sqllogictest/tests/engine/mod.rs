@@ -21,9 +21,13 @@ use datafusion::arrow::datatypes::{
     DataType, Field, Float32Type, Float64Type, Schema, SchemaRef,
 };
 use datafusion::arrow::record_batch::RecordBatch;
+use datafusion::dataframe::DataFrame;
 use datafusion::physical_plan::common::collect;
 use datafusion::physical_plan::execute_stream;
 use datafusion::prelude::SessionContext;
+use datafusion_spark_sql::ast::Statement;
+use datafusion_spark_sql::parser::parse_sql;
+use datafusion_spark_sql::session::SparkSqlContext;
 use datafusion_sqllogictest::{
     DFColumnType, DFOutput, DFSqlLogicTestError, convert_batches, convert_schema_to_types,
 };
@@ -31,11 +35,53 @@ use sqllogictest::DBOutput;
 
 pub struct SparkDataFusion {
     ctx: SessionContext,
+    spark_planner: bool,
 }
 
 impl SparkDataFusion {
     pub fn new(ctx: SessionContext) -> Self {
-        Self { ctx }
+        Self {
+            ctx,
+            spark_planner: false,
+        }
+    }
+
+    /// Plans queries with `datafusion-spark-sql`.
+    pub fn with_spark_planner(mut self, spark_planner: bool) -> Self {
+        self.spark_planner = spark_planner;
+        self
+    }
+
+    async fn dataframe(&self, sql: &str) -> datafusion::common::Result<DataFrame> {
+        if self.spark_planner && is_query(sql) {
+            self.ctx.spark_sql(sql).await
+        } else {
+            self.ctx.sql(sql).await
+        }
+    }
+}
+
+/// True if `sql` is a query or `EXPLAIN`, which the Spark planner handles.
+/// SQL that does not parse counts as a query when it starts like one, so that
+/// parse failures are reported rather than hidden.
+fn is_query(sql: &str) -> bool {
+    match parse_sql(sql) {
+        Ok(statements) => matches!(
+            statements.as_slice(),
+            [Statement::Query(_) | Statement::Explain { .. }]
+        ),
+        Err(_) => {
+            let first = sql
+                .trim_start()
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .next()
+                .unwrap_or("")
+                .to_ascii_uppercase();
+            matches!(
+                first.as_str(),
+                "SELECT" | "WITH" | "VALUES" | "FROM" | "TABLE" | "EXPLAIN"
+            ) || sql.trim_start().starts_with('(')
+        }
     }
 }
 
@@ -45,7 +91,7 @@ impl sqllogictest::AsyncDB for SparkDataFusion {
     type ColumnType = DFColumnType;
 
     async fn run(&mut self, sql: &str) -> Result<DFOutput, DFSqlLogicTestError> {
-        let df = self.ctx.sql(sql).await?;
+        let df = self.dataframe(sql).await?;
         let task_ctx = Arc::new(df.task_ctx());
         let plan = df.create_physical_plan().await?;
         let stream = execute_stream(plan, task_ctx)?;

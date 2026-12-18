@@ -2215,12 +2215,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "datafusion-spark-sql"
+version = "56.1.0"
+dependencies = [
+ "arrow",
+ "datafusion",
+ "datafusion-common",
+ "datafusion-expr",
+ "datafusion-spark 56.1.0",
+ "log",
+ "tokio",
+]
+
+[[package]]
 name = "datafusion-spark-sqllogictest"
 version = "56.1.0"
 dependencies = [
  "async-trait",
  "datafusion",
  "datafusion-spark 56.1.0",
+ "datafusion-spark-sql",
  "datafusion-sqllogictest",
  "sqllogictest",
  "tokio",
