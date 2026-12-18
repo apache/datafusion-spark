@@ -2,76 +2,73 @@
 # SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 # SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
-# `trunc` has no `invoke_with_args` yet, so the records that call it are marked
-# `skipif evaluate` until https://github.com/apache/datafusion-spark/issues/311 is fixed.
-
 # YEAR - truncate to first date of year
-skipif evaluate
 query D
 SELECT trunc(CAST('2009-02-12' AS date), CAST('YEAR' AS string));
 ----
 2009-01-01
 
-skipif evaluate
 query D
 SELECT trunc(CAST('2009-02-12' AS date), CAST('YYYY' AS string));
 ----
 2009-01-01
 
-skipif evaluate
 query D
 SELECT trunc(CAST('2009-02-12' AS date), CAST('YY' AS string));
 ----
 2009-01-01
 
 # QUARTER - truncate to first date of quarter
-skipif evaluate
 query D
 SELECT trunc(CAST('2009-02-12' AS date), CAST('QUARTER' AS string));
 ----
 2009-01-01
 
+query D
+SELECT trunc(CAST('2009-11-12' AS date), CAST('QUARTER' AS string));
+----
+2009-10-01
+
 # MONTH - truncate to first date of month
-skipif evaluate
 query D
 SELECT trunc(CAST('2009-02-12' AS date), CAST('MONTH' AS string));
 ----
 2009-02-01
 
-skipif evaluate
 query D
 SELECT trunc(CAST('2009-02-12' AS date), CAST('MM' AS string));
 ----
 2009-02-01
 
-skipif evaluate
 query D
 SELECT trunc(CAST('2009-02-12' AS date), CAST('MON' AS string));
 ----
 2009-02-01
 
 # xfail spark: Spark returns NULL for an unsupported or NULL trunc/date_trunc format (https://github.com/apache/datafusion-spark/issues/40)
-skipif evaluate
 query D
 SELECT trunc(CAST('2009-02-12' AS date), CAST('MONTHS' AS string));
 ----
 2009-02-01
 
 # WEEK - truncate to Monday of the week
-skipif evaluate
 query D
 SELECT trunc(CAST('2009-02-12' AS date), CAST('WEEK' AS string));
 ----
 2009-02-09
 
+# A Sunday goes back to the Monday before it
+query D
+SELECT trunc(CAST('2009-02-15' AS date), CAST('WEEK' AS string));
+----
+2009-02-09
+
 # string input
-skipif evaluate
 query D
 SELECT trunc(CAST('2009-02-12' AS string), CAST('YEAR' AS string));
 ----
 2009-01-01
 
-skipif evaluate
 query D
 SELECT trunc(column1, CAST('YEAR' AS string))
 FROM VALUES
@@ -86,19 +83,39 @@ FROM VALUES
 NULL
 
 # Null handling
-skipif evaluate
 query D
 SELECT trunc(CAST(NULL AS date), CAST('YEAR' AS string));
 ----
 NULL
 
+# Dates outside the nanosecond timestamp range
+query D
+SELECT trunc(CAST('1500-06-15' AS date), CAST('YEAR' AS string));
+----
+1500-01-01
+
+query D
+SELECT trunc(CAST('9999-12-31' AS date), CAST('MONTH' AS string));
+----
+9999-12-01
+
+query D
+SELECT trunc(column1, CAST('YEAR' AS string))
+FROM VALUES (CAST('1500-06-15' AS date)), (CAST('2009-02-12' AS date));
+----
+1500-01-01
+2009-01-01
+
 # xfail spark: Spark returns NULL for an unsupported or NULL trunc/date_trunc format (https://github.com/apache/datafusion-spark/issues/40)
-skipif evaluate
-query error DataFusion error: Optimizer rule 'simplify_expressions' failed\ncaused by\nError during planning: Second argument of `TRUNC` must be non-null scalar Utf8
+query error Second argument of `TRUNC` must be non-null scalar Utf8
 SELECT trunc(CAST('2009-02-12' AS date), CAST(NULL AS string));
 
 # incorrect format
 # xfail spark: Spark returns NULL for an unsupported or NULL trunc/date_trunc format (https://github.com/apache/datafusion-spark/issues/40)
-skipif evaluate
-query error DataFusion error: Optimizer rule 'simplify_expressions' failed\ncaused by\nError during planning: The format argument of `TRUNC` must represent a year, month, day, week, or quarter.
+query error The format argument of `TRUNC` must represent a year, month, day, week, or quarter\.
 SELECT trunc(CAST('2009-02-12' AS date), CAST('test' AS string));
+
+# format from a column
+# xfail spark: Spark evaluates a column-valued trunc/date_trunc format per row (https://github.com/apache/datafusion-spark/issues/40)
+query error Second argument of `TRUNC` must be non-null scalar Utf8
+SELECT trunc(CAST('2009-02-12' AS date), column1) FROM VALUES (CAST('YEAR' AS string));

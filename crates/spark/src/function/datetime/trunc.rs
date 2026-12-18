@@ -4,16 +4,18 @@
 
 use std::{str::FromStr, sync::Arc};
 
+use arrow::array::AsArray;
 use arrow::compute::DatePart;
-use arrow::datatypes::{DataType, Field, FieldRef, TimeUnit};
+use arrow::datatypes::{DataType, Date32Type, Field, FieldRef};
+use chrono::{Datelike, Days};
 use datafusion_common::types::{NativeType, logical_date, logical_string};
 use datafusion_common::utils::take_function_args;
-use datafusion_common::{Result, ScalarValue, internal_err, plan_err};
-use datafusion_expr::expr::ScalarFunction;
-use datafusion_expr::simplify::{ExprSimplifyResult, SimplifyContext};
+use datafusion_common::{
+    Result, ScalarValue, exec_datafusion_err, exec_err, internal_err,
+};
 use datafusion_expr::{
-    Coercion, ColumnarValue, Documentation, Expr, ExprSchemable, ReturnFieldArgs,
-    ScalarFunctionArgs, ScalarUDFImpl, Signature, TypeSignatureClass, Volatility,
+    Coercion, ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs,
+    ScalarUDFImpl, Signature, TypeSignatureClass, Volatility,
 };
 use datafusion_macros::user_doc;
 
@@ -25,7 +27,7 @@ use datafusion_macros::user_doc;
     description = "Returns `date` truncated to the unit given by `fmt`, as a date. \
         Unlike DataFusion's `date_trunc`, it takes the date first and the unit second, only accepts dates \
         (a string is cast to a date), and also accepts Spark's unit aliases `yyyy` and `yy` for year and `mon` and `mm` for month. \
-        Returns NULL if `date` is NULL. `fmt` must be a constant string: a NULL or unsupported `fmt` is a planning error, \
+        Returns NULL if `date` is NULL. `fmt` must be a constant string: a NULL or unsupported `fmt` is an error, \
         where Spark returns NULL.",
     syntax_example = "trunc(date, fmt)",
     sql_example = r#"```sql
@@ -101,65 +103,77 @@ impl ScalarUDFImpl for SparkTrunc {
         )))
     }
 
-    fn invoke_with_args(&self, _args: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        internal_err!("spark trunc should have been simplified to standard date_trunc")
-    }
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let [dt, fmt] = take_function_args(self.name(), args.args)?;
+        let part = match &fmt {
+            ColumnarValue::Scalar(fmt) => check_fmt(fmt)?,
+            ColumnarValue::Array(_) => return exec_err!("{FMT_NOT_SCALAR}"),
+        };
 
-    fn simplify(
-        &self,
-        args: Vec<Expr>,
-        info: &SimplifyContext,
-    ) -> Result<ExprSimplifyResult> {
-        let [dt_expr, fmt_expr] = take_function_args(self.name(), args)?;
-
-        let fmt = match fmt_expr.as_literal() {
-            Some(ScalarValue::Utf8(Some(v)))
-            | Some(ScalarValue::Utf8View(Some(v)))
-            | Some(ScalarValue::LargeUtf8(Some(v))) => v.to_lowercase(),
-            _ => {
-                return plan_err!(
-                    "Second argument of `TRUNC` must be non-null scalar Utf8"
-                );
+        // Like Spark's DateTimeUtils.truncDate, work on the day number directly
+        let result = match dt.cast_to(&DataType::Date32, None)? {
+            ColumnarValue::Scalar(ScalarValue::Date32(days)) => ColumnarValue::Scalar(
+                ScalarValue::Date32(days.map(|d| trunc_days(d, part)).transpose()?),
+            ),
+            ColumnarValue::Array(array) => ColumnarValue::Array(Arc::new(
+                array
+                    .as_primitive::<Date32Type>()
+                    .try_unary::<_, Date32Type, _>(|d| trunc_days(d, part))?,
+            )),
+            other => {
+                return internal_err!("Unsupported date argument {other:?} for `trunc`");
             }
         };
-
-        // Map Spark-specific fmt aliases to datafusion ones
-        let fmt = match fmt.as_str() {
-            "yy" | "yyyy" => "year",
-            "mm" | "mon" => "month",
-            other => other,
-        };
-
-        // Accept shared DatePart aliases for the date parts supported by TRUNC.
-        if !matches!(
-            DatePart::from_str(fmt),
-            Ok(DatePart::Year
-                | DatePart::Month
-                | DatePart::Day
-                | DatePart::Week
-                | DatePart::Quarter)
-        ) {
-            return plan_err!(
-                "The format argument of `TRUNC` must represent a year, month, day, week, or quarter."
-            );
-        }
-        let return_type = dt_expr.get_type(info.schema())?;
-
-        let fmt_expr = Expr::Literal(ScalarValue::new_utf8(fmt), None);
-
-        // Spark uses Dates so we need to cast to timestamp and back to work with datafusion's date_trunc
-        Ok(ExprSimplifyResult::Simplified(
-            Expr::ScalarFunction(ScalarFunction::new_udf(
-                datafusion_functions::datetime::date_trunc(),
-                vec![
-                    fmt_expr,
-                    dt_expr.cast_to(
-                        &DataType::Timestamp(TimeUnit::Nanosecond, None),
-                        info.schema(),
-                    )?,
-                ],
-            ))
-            .cast_to(&return_type, info.schema())?,
-        ))
+        result.cast_to(args.return_field.data_type(), None)
     }
+}
+
+const FMT_NOT_SCALAR: &str = "Second argument of `TRUNC` must be non-null scalar Utf8";
+
+/// Checks the `fmt` argument and returns the date part to truncate to.
+fn check_fmt(fmt: &ScalarValue) -> Result<DatePart> {
+    let Some(Some(fmt)) = fmt.try_as_str() else {
+        return exec_err!("{FMT_NOT_SCALAR}");
+    };
+    let fmt = fmt.to_lowercase();
+
+    // Map Spark-specific fmt aliases to datafusion ones
+    let fmt = match fmt.as_str() {
+        "yy" | "yyyy" => "year",
+        "mm" | "mon" => "month",
+        other => other,
+    };
+
+    // Accept shared DatePart aliases for the date parts supported by TRUNC.
+    match DatePart::from_str(fmt) {
+        Ok(
+            part @ (DatePart::Year
+            | DatePart::Month
+            | DatePart::Day
+            | DatePart::Week
+            | DatePart::Quarter),
+        ) => Ok(part),
+        _ => exec_err!(
+            "The format argument of `TRUNC` must represent a year, month, day, week, or quarter."
+        ),
+    }
+}
+
+/// Truncates a Date32 day number to the first day of the year, quarter, month or
+/// week (Monday), as Spark's `DateTimeUtils.truncDate` does.
+fn trunc_days(days: i32, part: DatePart) -> Result<i32> {
+    let date = Date32Type::to_naive_date_opt(days);
+    let truncated = date.and_then(|date| match part {
+        DatePart::Year => date.with_ordinal(1),
+        DatePart::Quarter => date.with_day(1)?.with_month0(date.month0() / 3 * 3),
+        DatePart::Month => date.with_day(1),
+        DatePart::Week => {
+            date.checked_sub_days(Days::new(date.weekday().num_days_from_monday().into()))
+        }
+        // Day, the only other part check_fmt accepts
+        _ => Some(date),
+    });
+    truncated
+        .map(Date32Type::from_naive_date)
+        .ok_or_else(|| exec_datafusion_err!("`trunc` cannot truncate day number {days}"))
 }
