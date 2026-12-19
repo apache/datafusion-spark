@@ -249,7 +249,10 @@ impl ScalarUDFImpl for SparkTimestampAdd {
     }
 }
 
-fn cast_quantity(value: ColumnarValue, mode: EvalMode) -> Result<ColumnarValue> {
+pub(super) fn cast_quantity(
+    value: ColumnarValue,
+    mode: EvalMode,
+) -> Result<ColumnarValue> {
     match value.data_type() {
         DataType::Float32 | DataType::Float64 => {
             spark_cast(value, &DataType::Int64, &SparkCastOptions::new(mode))

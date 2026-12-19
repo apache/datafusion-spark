@@ -27,6 +27,8 @@ use datafusion_common::{
 use datafusion_expr::ColumnarValue;
 #[cfg(feature = "core")]
 use datafusion_expr::{Expr, LogicalPlan};
+#[cfg(feature = "core")]
+use datafusion_functions::math::random::RandomFunc;
 use datafusion_functions::utils::make_scalar_function;
 
 use super::timezone::TimeZoneRules;
@@ -311,7 +313,11 @@ impl datafusion::optimizer::AnalyzerRule for TimestampLiterals {
         if let Err(datafusion_common::DataFusionError::External(e)) = &result
             && matches!(
                 e.downcast_ref::<SparkError>(),
-                Some(SparkError::InvalidInputInCastToDatetime { .. })
+                Some(
+                    SparkError::InvalidInputInCastToDatetime { .. }
+                        | SparkError::CastInvalidValue { .. }
+                        | SparkError::CastOverflow { .. }
+                )
             )
         {
             // EXISTS only needs to know if a row exists. Expose the semi
@@ -389,11 +395,15 @@ impl TimestampLiterals {
     ) -> Result<Transformed<LogicalPlan>> {
         use datafusion::optimizer::utils::NamePreserver;
         let schema = Self::input_schema(&plan)?;
+        let filter = matches!(plan, LogicalPlan::Filter(_));
         let names = NamePreserver::new(&plan);
         plan.map_expressions(|expr| {
             let name = names.save(&expr);
             let result = expr.transform_up(|expr| {
                 *volatile |= expr.is_volatile_node();
+                if filter && let Some(value) = Self::fold_rand_comparison(&expr) {
+                    return Ok(Transformed::yes(value));
+                }
                 let Some(start) = Self::timestamp_start(&expr) else {
                     return Ok(Transformed::no(expr));
                 };
@@ -401,6 +411,52 @@ impl TimestampLiterals {
             })?;
             Ok(result.update_data(|expr| name.restore(expr)))
         })
+    }
+
+    // Spark's OptimizeRand removes inequalities outside [0, 1). Inside
+    // that range a filter stays volatile, even at the last double below 1.
+    fn fold_rand_comparison(expr: &Expr) -> Option<Expr> {
+        use datafusion::optimizer::simplify_expressions::ExprSimplifier;
+        use datafusion_expr::{
+            Operator::{Gt, GtEq, Lt, LtEq},
+            lit,
+        };
+        let is_rand = |e: &Expr| matches!(e, Expr::ScalarFunction(f) if f.func.inner().is::<RandomFunc>());
+        let b = match expr {
+            Expr::IsNull(e) | Expr::IsNotNull(e) if is_rand(e) => {
+                return Some(lit(matches!(expr, Expr::IsNotNull(_))));
+            }
+            Expr::BinaryExpr(b) => b,
+            _ => return None,
+        };
+        let (op, bound) = if is_rand(&b.left) {
+            (b.op, &b.right)
+        } else if is_rand(&b.right) {
+            (b.op.swap()?, &b.left)
+        } else {
+            return None;
+        };
+        if !matches!(op, Gt | GtEq | Lt | LtEq)
+            || bound.is_volatile()
+            || bound.any_column_refs()
+        {
+            return None;
+        }
+        let bound = ExprSimplifier::new(Default::default())
+            .simplify(bound.as_ref().clone())
+            .ok()?;
+        let value = match bound.as_literal()? {
+            v if v.is_null() => return Some(lit(ScalarValue::Boolean(None))),
+            ScalarValue::Float64(Some(v)) => *v,
+            _ => return None,
+        };
+        if value >= 1.0 {
+            Some(lit(matches!(op, Lt | LtEq)))
+        } else if value < 0.0 || (value == 0.0 && matches!(op, Lt | GtEq)) {
+            Some(lit(matches!(op, Gt | GtEq)))
+        } else {
+            None
+        }
     }
 
     fn timestamp_start(expr: &Expr) -> Option<usize> {
@@ -415,36 +471,6 @@ impl TimestampLiterals {
         } else {
             None
         }
-    }
-
-    // Spark checks whether the whole conditional is foldable, including
-    // simple CASE operands and nested arms. NullPropagation has already
-    // removed null checks on non-nullable inputs, including NVL2's test.
-    fn row_dependent(expr: &Expr, schema: &datafusion_common::DFSchema) -> Result<bool> {
-        use datafusion_common::tree_node::TreeNodeRecursion::{Continue, Jump, Stop};
-        use datafusion_expr::ExprSchemable;
-        use datafusion_functions::core::nvl2::NVL2Func;
-        let result = expr.apply(|e| {
-            Ok(match e {
-                Expr::IsNull(v) | Expr::IsNotNull(v) if !v.nullable(schema)? => Jump,
-                Expr::ScalarFunction(f)
-                    if f.func.inner().is::<NVL2Func>()
-                        && !f.args[0].nullable(schema)? =>
-                {
-                    if Self::row_dependent(&f.args[1], schema)?
-                        || Self::row_dependent(&f.args[2], schema)?
-                    {
-                        Stop
-                    } else {
-                        Jump
-                    }
-                }
-                Expr::Column(_) => Stop,
-                _ if e.is_volatile_node() => Stop,
-                _ => Continue,
-            })
-        })?;
-        Ok(result == Stop)
     }
 
     fn propagate(
@@ -481,7 +507,10 @@ impl TimestampLiterals {
                 |expr| {
                     if conditional(&expr) {
                         if depth.get() == 0 {
-                            row_branch.set(Self::row_dependent(&expr, schema)?);
+                            let mut inputs = NullPropagation::default();
+                            row_branch.set(inputs.row_dependent(
+                                &expr, schema, input.as_deref(), config,
+                            )?);
                         }
                         depth.set(depth.get() + 1);
                     }
@@ -567,7 +596,21 @@ impl TimestampLiterals {
                     return Ok(true);
                 }
             }
-            Self::contains(&q.subquery, Expr::is_volatile_node)
+            // EXISTS reads only the row count, even with a LIMIT. A
+            // volatile SELECT list is dead, but its input filters are live.
+            let mut input = q.subquery.as_ref();
+            if matches!(e, Expr::Exists(_)) {
+                while let LogicalPlan::Limit(l) = input {
+                    if Self::node_contains(input, Expr::is_volatile_node)? {
+                        return Ok(true);
+                    }
+                    input = &l.input;
+                }
+                if let LogicalPlan::Projection(p) = input {
+                    input = &p.input;
+                }
+            }
+            Self::contains(input, Expr::is_volatile_node)
         })?;
         Ok(!blocked)
     }
@@ -831,6 +874,44 @@ impl TimestampLiterals {
         let mut inputs = NullPropagation::default();
         let left = inputs.operand(first, input, config, conditional);
         let right = inputs.operand(second, input, config, conditional);
+        // Spark folds constant casts left to right before scanning any
+        // rows. A literal NULL removes the call before either cast, whereas
+        // one discovered by folding can only skip the following cast.
+        if !conditional
+            && config.execution.enable_ansi_mode
+            && !matches!(left, Null)
+            && !matches!(right, Null)
+        {
+            let tz = config
+                .execution
+                .time_zone
+                .as_ref()
+                .map_or("UTC", |tz| tz.as_str());
+            let add = call
+                .func
+                .inner()
+                .is::<super::timestampadd::SparkTimestampAdd>();
+            for (operand, quantity) in [(&left, add), (&right, false)] {
+                if operand.is_null() && !matches!(operand, RowNull) {
+                    break;
+                }
+                if let Constant(v) = operand {
+                    if quantity {
+                        super::timestampadd::cast_quantity(
+                            ColumnarValue::Scalar(v.clone()),
+                            EvalMode::Ansi,
+                        )?;
+                    } else if v.data_type().is_string() {
+                        timestamp(
+                            ColumnarValue::Scalar(v.clone()),
+                            tz,
+                            EvalMode::Ansi,
+                            None,
+                        )?;
+                    }
+                }
+            }
+        }
         // The first constant cast must still run if the second input
         // only becomes NULL during constant folding or CASE pruning.
         if let Constant(v) = &left
@@ -844,33 +925,6 @@ impl TimestampLiterals {
             *second = lit(ScalarValue::try_new_null(&second.get_type(schema)?)?);
             return Ok(Transformed::yes(expr));
         }
-        // A constant timestamp conversion is independent of the other
-        // operand's rows. Spark can fail even for an empty range.
-        let independent = match (&left, &right) {
-            (Input | Row | RowNull, Constant(v)) => Some(v),
-            (Constant(v), Input | Row)
-                if call
-                    .func
-                    .inner()
-                    .is::<super::timestampdiff::SparkTimestampDiff>() =>
-            {
-                Some(v)
-            }
-            _ => None,
-        };
-        if !conditional
-            && config.execution.enable_ansi_mode
-            && let Some(v) = independent
-            && v.data_type().is_string()
-            && !v.is_null()
-        {
-            let tz = config
-                .execution
-                .time_zone
-                .as_ref()
-                .map_or("UTC", |tz| tz.as_str());
-            timestamp(ColumnarValue::Scalar(v.clone()), tz, EvalMode::Ansi, None)?;
-        }
         if left.is_null() || right.is_null() {
             let null = ScalarValue::try_new_null(&expr.get_type(schema)?)?;
             return Ok(Transformed::yes(lit(null)));
@@ -883,10 +937,16 @@ impl TimestampLiterals {
 // without implementing is_strict or the SparkNullability simplify hook.
 #[cfg(feature = "core")]
 fn strict(udf: &datafusion_expr::ScalarUDF) -> bool {
+    udf.is_strict() || inherits_nullability(udf)
+}
+
+// Strictness alone only guarantees a NULL output for a NULL input.
+// For self-comparisons the reverse direction matters too.
+#[cfg(feature = "core")]
+fn inherits_nullability(udf: &datafusion_expr::ScalarUDF) -> bool {
     use datafusion_functions::{regex, string, unicode};
     let f = udf.inner();
-    udf.is_strict()
-        || f.is::<crate::function::math::abs::SparkAbs>()
+    f.is::<crate::function::math::abs::SparkAbs>()
         || f.is::<crate::function::string::length::SparkLengthFunc>()
         || f.is::<crate::function::string::substring::SparkSubstring>()
         || f.is::<string::lower::LowerFunc>()
@@ -942,6 +1002,66 @@ struct NullPropagation {
 
 #[cfg(feature = "core")]
 impl NullPropagation {
+    // Spark checks whether the whole conditional is foldable, including
+    // simple CASE operands and nested arms. NullPropagation has already
+    // removed null checks on non-nullable inputs, including NVL2's test.
+    fn row_dependent(
+        &mut self,
+        expr: &Expr,
+        schema: &datafusion_common::DFSchema,
+        input: Option<&LogicalPlan>,
+        config: &ConfigOptions,
+    ) -> Result<bool> {
+        use datafusion_common::tree_node::TreeNodeRecursion::{Continue, Jump, Stop};
+        use datafusion_expr::ExprSchemable;
+        use datafusion_functions::core::nvl2::NVL2Func;
+        let result = expr.apply(|e| {
+            Ok(match e {
+                Expr::IsNull(v) | Expr::IsNotNull(v) if !v.nullable(schema)? => Jump,
+                Expr::ScalarFunction(f)
+                    if f.func.inner().is::<NVL2Func>()
+                        && !f.args[0].nullable(schema)? =>
+                {
+                    if self.row_dependent(&f.args[1], schema, input, config)?
+                        || self.row_dependent(&f.args[2], schema, input, config)?
+                    {
+                        Stop
+                    } else {
+                        Jump
+                    }
+                }
+                // The timestamp's own operands determine when its NULL
+                // is known. Only the enclosing branch can defer its cast.
+                _ if TimestampLiterals::timestamp_start(e).is_some() => Jump,
+                // A projected literal remains foldable when Spark inlines
+                // it into the outer conditional.
+                Expr::Column(c) => match self.lookup(input, c, config) {
+                    Operand::Constant(_) | Operand::Null => Jump,
+                    _ => Stop,
+                },
+                _ if e.is_volatile_node() => Stop,
+                _ => Continue,
+            })
+        })?;
+        Ok(result == Stop)
+    }
+
+    fn lookup(
+        &mut self,
+        input: Option<&LogicalPlan>,
+        column: &datafusion_common::Column,
+        config: &ConfigOptions,
+    ) -> Operand {
+        input
+            .and_then(|p| {
+                p.schema()
+                    .index_of_column(column)
+                    .ok()
+                    .map(|i| self.column(p, i, config))
+            })
+            .unwrap_or_default()
+    }
+
     fn column(
         &mut self,
         plan: &LogicalPlan,
@@ -960,6 +1080,31 @@ impl NullPropagation {
             LogicalPlan::Limit(l) => self.column(&l.input, index, config),
             LogicalPlan::Sort(s) => self.column(&s.input, index, config),
             LogicalPlan::Filter(f) => self.column(&f.input, index, config),
+            LogicalPlan::Distinct(datafusion_expr::logical_plan::Distinct::All(p)) => {
+                self.column(p, index, config)
+            }
+            LogicalPlan::Window(w) if index < w.input.schema().fields().len() => {
+                self.column(&w.input, index, config)
+            }
+            // Follow grouping keys and join columns only when the plan
+            // preserves them. An outer join may introduce new NULLs.
+            LogicalPlan::Aggregate(a)
+                if index < a.group_expr.len()
+                    && !plan.schema().field(index).is_nullable() =>
+            {
+                self.operand(&a.group_expr[index], Some(&a.input), config, false)
+            }
+            LogicalPlan::Join(_) if !plan.schema().field(index).is_nullable() => {
+                let (qualifier, field) = plan.schema().qualified_field(index);
+                plan.inputs()
+                    .into_iter()
+                    .find_map(|p| {
+                        p.schema()
+                            .index_of_column_by_name(qualifier, field.name())
+                            .map(|i| self.column(p, i, config))
+                    })
+                    .unwrap_or(Operand::Row)
+            }
             // Leave mixed inputs to the branch rewrite.
             LogicalPlan::Union(u)
                 if u.inputs.iter().all(|p| {
@@ -969,7 +1114,11 @@ impl NullPropagation {
             {
                 Operand::Null
             }
-            LogicalPlan::TableScan(_) if !plan.schema().field(index).is_nullable() => {
+            LogicalPlan::TableScan(_)
+            | LogicalPlan::Aggregate(_)
+            | LogicalPlan::Window(_)
+                if !plan.schema().field(index).is_nullable() =>
+            {
                 Operand::Input
             }
             _ => Operand::Row,
@@ -978,99 +1127,183 @@ impl NullPropagation {
         result
     }
 
-    // After a failed fold in a conditional, Spark can still simplify equal
-    // comparisons and prune branches. Evaluating arbitrary expressions here
-    // would hide an earlier error, e.g. when TRY_CAST eventually yields NULL.
+    // Spark can still simplify comparisons and prune CASE arms after
+    // deferring a failed fold. Determine the result without evaluating
+    // arbitrary expressions such as TRY_CAST. In particular x >= x may
+    // become true while 1 < 2 still requires constant folding.
     fn prunes_to_null(e: &Expr, schema: &datafusion_common::DFSchema) -> bool {
-        use datafusion_expr::{ExprSchemable, Operator};
+        use datafusion_expr::{ExprSchemable, Operator::*};
         use datafusion_functions::core::{
             coalesce::CoalesceFunc, nullif::NullIfFunc, nvl::NVLFunc, nvl2::NVL2Func,
         };
-        let prunes = |e: &Expr| Self::prunes_to_null(e, schema);
-        let known = |e: &Expr| matches!(e.nullable(schema), Ok(false));
-        // Spark's unsuffixed integer literals are INT. DataFusion can
-        // insert a round trip through BIGINT for the same comparison.
-        fn int_literal(e: &Expr) -> Option<ScalarValue> {
-            match e {
-                Expr::Literal(v, _) if v.data_type().is_integer() => Some(v.clone()),
-                Expr::Cast(c) if c.field.data_type().is_integer() => {
-                    int_literal(&c.expr)?.cast_to(c.field.data_type()).ok()
-                }
-                _ => None,
-            }
+        // Unknown means the expression still needs to be evaluated.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Value {
+            Null,
+            Bool(bool),
+            Unknown,
         }
-        let equal = |a: &Expr, b: &Expr| {
-            known(a)
-                && !a.is_volatile()
-                && (a == b
-                    || int_literal(a)
-                        .zip(int_literal(b))
-                        .is_some_and(|(a, b)| a == b))
-        };
-        let test = |base: Option<&Expr>, when: &Expr| {
-            if let Some(base) = base {
-                if prunes(when) {
-                    return Some(false);
-                }
-                return equal(base, when).then_some(true);
-            }
-            match when {
-                Expr::Literal(v, _) => {
-                    Some(matches!(v, ScalarValue::Boolean(Some(true))))
-                }
-                Expr::BinaryExpr(b) => match b.op {
-                    Operator::Eq | Operator::NotEq if equal(&b.left, &b.right) => {
-                        Some(b.op == Operator::Eq)
-                    }
-                    Operator::And | Operator::Or => {
-                        let decisive = b.op == Operator::Or;
-                        [&b.left, &b.right].iter().any(|e|
-                            matches!(e.as_literal(), Some(ScalarValue::Boolean(Some(v))) if *v == decisive)
-                        ).then_some(decisive)
+        use Value::*;
+        fn simplify(e: &Expr, schema: &datafusion_common::DFSchema) -> Value {
+            let value = |v: &Expr| simplify(v, schema);
+            let known = |v: &Expr| matches!(v.nullable(schema), Ok(false));
+            // Spark's unsuffixed integer literals are INT. DataFusion can
+            // insert a round trip through BIGINT for the same comparison.
+            fn int_literal(e: &Expr) -> Option<ScalarValue> {
+                match e {
+                    Expr::Literal(v, _) if v.data_type().is_integer() => Some(v.clone()),
+                    Expr::Cast(c)
+                        if matches!(
+                            c.field.data_type(),
+                            DataType::Int32 | DataType::Int64
+                        ) =>
+                    {
+                        int_literal(&c.expr)?.cast_to(c.field.data_type()).ok()
                     }
                     _ => None,
+                }
+            }
+            let equal = |a: &Expr, b: &Expr| {
+                known(a)
+                    && !a.is_volatile()
+                    && (a == b
+                        || int_literal(a)
+                            .zip(int_literal(b))
+                            .is_some_and(|(a, b)| a == b))
+            };
+            match e {
+                Expr::Literal(v, _) if v.is_null() => Null,
+                Expr::Literal(ScalarValue::Boolean(Some(v)), _) => Bool(*v),
+                Expr::Cast(c) => match value(&c.expr) {
+                    Null => Null,
+                    v if c.field.data_type() == &DataType::Boolean => v,
+                    _ => Unknown,
                 },
-                Expr::IsNull(v) if known(v) => Some(false),
-                Expr::IsNotNull(v) if known(v) => Some(true),
-                _ => None,
-            }
-        };
-        match e {
-            Expr::Literal(v, _) => v.is_null(),
-            Expr::Cast(c) => prunes(&c.expr),
-            Expr::TryCast(c) => prunes(&c.expr),
-            Expr::Case(c) if c.expr.as_deref().is_some_and(prunes) => {
-                c.else_expr.as_deref().is_none_or(prunes)
-            }
-            Expr::Case(c) => {
-                for (when, then) in &c.when_then_expr {
-                    match test(c.expr.as_deref(), when) {
-                        Some(true) => return prunes(then),
-                        None if !prunes(then) => return false,
-                        _ => {}
+                Expr::TryCast(c) if value(&c.expr) == Null => Null,
+                Expr::Not(v) => match value(v) {
+                    Bool(b) => Bool(!b),
+                    v => v,
+                },
+                Expr::IsTrue(v)
+                | Expr::IsFalse(v)
+                | Expr::IsNotTrue(v)
+                | Expr::IsNotFalse(v) => match value(v) {
+                    Null => Bool(matches!(e, Expr::IsNotTrue(_) | Expr::IsNotFalse(_))),
+                    Bool(b) => {
+                        Bool(b == matches!(e, Expr::IsTrue(_) | Expr::IsNotFalse(_)))
+                    }
+                    Unknown => Unknown,
+                },
+                Expr::IsNull(v) | Expr::IsNotNull(v) if known(v) => {
+                    Bool(matches!(e, Expr::IsNotNull(_)))
+                }
+                Expr::BinaryExpr(b) => {
+                    let (l, r) = (&b.left, &b.right);
+                    match b.op {
+                        And | Or => {
+                            let decisive = Bool(b.op == Or);
+                            match (value(l), value(r)) {
+                                (a, b) if a == decisive || b == decisive => decisive,
+                                (Bool(_), v) | (v, Bool(_)) => v,
+                                (Null, Null) => Null,
+                                _ => Unknown,
+                            }
+                        }
+                        IsDistinctFrom | IsNotDistinctFrom
+                            if l == r && !l.is_volatile() =>
+                        {
+                            Bool(b.op == IsNotDistinctFrom)
+                        }
+                        Eq | NotEq | Lt | LtEq | Gt | GtEq | IsDistinctFrom
+                        | IsNotDistinctFrom
+                            if equal(l, r) =>
+                        {
+                            Bool(matches!(b.op, Eq | LtEq | GtEq | IsNotDistinctFrom))
+                        }
+                        Eq | NotEq | IsDistinctFrom | IsNotDistinctFrom => {
+                            match (value(l), value(r)) {
+                                (Bool(x), Bool(y)) => Bool(
+                                    (x == y) == matches!(b.op, Eq | IsNotDistinctFrom),
+                                ),
+                                _ => Unknown,
+                            }
+                        }
+                        _ => Unknown,
                     }
                 }
-                c.else_expr.as_deref().is_none_or(prunes)
-            }
-            Expr::ScalarFunction(f) => match f.args.as_slice() {
-                [cond, yes, no] if f.func.name() == "if" => match test(None, cond) {
-                    Some(true) => prunes(yes),
-                    Some(false) => prunes(no),
-                    None => prunes(yes) && prunes(no),
-                },
-                [cond, yes, no] if f.func.inner().is::<NVL2Func>() => {
-                    prunes(yes) && (known(cond) || prunes(no))
-                }
-                [a, b] if f.func.inner().is::<NullIfFunc>() => prunes(a) || equal(a, b),
-                _ if f.func.inner().is::<CoalesceFunc>()
-                    || f.func.inner().is::<NVLFunc>() =>
+                Expr::InList(l)
+                    if !l.list.is_empty() && l.list.iter().all(|v| *v == l.list[0]) =>
                 {
-                    f.args.iter().all(prunes)
+                    let item = &l.list[0];
+                    if equal(&l.expr, item) {
+                        Bool(!l.negated)
+                    } else if let (Bool(a), Bool(b)) = (value(&l.expr), value(item)) {
+                        Bool((a == b) != l.negated)
+                    } else {
+                        Unknown
+                    }
                 }
-                _ => strict(&f.func) && f.args.iter().any(prunes),
-            },
-            _ => false,
+                Expr::Case(c) => {
+                    let otherwise = || c.else_expr.as_deref().map_or(Null, value);
+                    if c.expr.as_deref().is_some_and(|base| value(base) == Null) {
+                        return otherwise();
+                    }
+                    let mut uncertain = false;
+                    for (when, then) in &c.when_then_expr {
+                        let test = match c.expr.as_deref() {
+                            Some(base) if equal(base, when) => Bool(true),
+                            Some(_) if value(when) != Null => Unknown,
+                            _ => value(when),
+                        };
+                        match test {
+                            Bool(false) | Null => continue,
+                            Bool(true) if !uncertain => return value(then),
+                            Bool(true) => {
+                                return if value(then) == Null { Null } else { Unknown };
+                            }
+                            Unknown if value(then) != Null => return Unknown,
+                            Unknown => uncertain = true,
+                        }
+                    }
+                    match otherwise() {
+                        v if !uncertain || v == Null => v,
+                        _ => Unknown,
+                    }
+                }
+                Expr::ScalarFunction(f) => match f.args.as_slice() {
+                    [cond, yes, no] if f.func.name() == "if" => match value(cond) {
+                        Bool(true) => value(yes),
+                        Bool(false) | Null => value(no),
+                        Unknown if value(yes) == Null && value(no) == Null => Null,
+                        Unknown => Unknown,
+                    },
+                    [cond, yes, no] if f.func.inner().is::<NVL2Func>() => {
+                        match value(yes) {
+                            v if known(cond) => v,
+                            Null if value(no) == Null => Null,
+                            _ => Unknown,
+                        }
+                    }
+                    [a, b]
+                        if f.func.inner().is::<NullIfFunc>()
+                            && (value(a) == Null || equal(a, b)) =>
+                    {
+                        Null
+                    }
+                    args if f.func.inner().is::<CoalesceFunc>()
+                        || f.func.inner().is::<NVLFunc>() =>
+                    {
+                        args.iter().map(value).find(|&v| v != Null).unwrap_or(Null)
+                    }
+                    args if strict(&f.func) && args.iter().any(|a| value(a) == Null) => {
+                        Null
+                    }
+                    _ => Unknown,
+                },
+                _ => Unknown,
+            }
         }
+        simplify(e, schema) == Null
     }
 
     fn operand(
@@ -1091,16 +1324,6 @@ impl NullPropagation {
             coalesce::CoalesceFunc, nvl::NVLFunc, nvl2::NVL2Func,
         };
 
-        let column = |this: &mut Self, c: &datafusion_common::Column| {
-            input
-                .and_then(|p| {
-                    p.schema()
-                        .index_of_column(c)
-                        .ok()
-                        .map(|i| this.column(p, i, config))
-                })
-                .unwrap_or_default()
-        };
         match arg {
             Expr::Literal(v, _) => {
                 return if v.is_null() {
@@ -1110,7 +1333,7 @@ impl NullPropagation {
                 };
             }
             Expr::Alias(a) => return self.operand(&a.expr, input, config, guarded),
-            Expr::Column(c) => return column(self, c),
+            Expr::Column(c) => return self.lookup(input, c, config),
             _ => {}
         }
         let mut context =
@@ -1124,7 +1347,7 @@ impl NullPropagation {
         // TRY_CAST or simplify a conditional until this pass is complete.
         let propagate = |e: Expr| -> Result<Transformed<Expr>> {
             let null = match &e {
-                Expr::Column(c) => matches!(column(self, c), Null),
+                Expr::Column(c) => matches!(self.lookup(input, c, config), Null),
                 Expr::IsNull(arg) | Expr::IsNotNull(arg)
                     if !arg.nullable(context.schema())? =>
                 {
@@ -1161,7 +1384,17 @@ impl NullPropagation {
                     if strict(&f.func) {
                         true
                     } else if func.is::<CoalesceFunc>() || func.is::<NVLFunc>() {
-                        f.args.iter().all(is_null)
+                        // Spark removes literal NULLs before testing
+                        // whether the remaining result can be NULL.
+                        let mut args = f.args.iter().filter(|a| !is_null(a));
+                        if let Some(first) = args.next() {
+                            if args.next().is_none() {
+                                return Ok(Transformed::yes(first.clone()));
+                            }
+                            false
+                        } else {
+                            true
+                        }
                     } else {
                         matches!(f.func.simplify(f.args.clone(), &context), Ok(ExprSimplifyResult::Simplified(v)) if is_null(&v))
                     }
@@ -1189,36 +1422,61 @@ impl NullPropagation {
         let comparable = |this: &mut Self, e: &Expr| {
             e.exists(|v| {
                 Ok(!match v {
-                    Expr::Column(c) => matches!(column(this, c), Input),
-                    Expr::Literal(v, _) => !v.is_null(),
+                    Expr::Alias(_) => true,
+                    Expr::Column(c) => {
+                        matches!(this.lookup(input, c, config), Input)
+                    }
+                    // A string-to-timestamp cast may fail even though
+                    // DataFusion gives it the nullability of its input.
                     Expr::Cast(c) => {
+                        use crate::function::type_coercion::tightest_common_type;
                         let t = c.expr.get_type(context.schema())?;
                         let to = c.field.data_type();
                         &t == to
-                            || (t.is_integer() && to.is_integer())
-                            || (to.is_string()
-                                && (t.is_integer()
-                                    || matches!(t, DataType::Timestamp(_, _))))
+                            || to.is_string()
+                            || (t.is_integer()
+                                && (to.is_integer() || to == &DataType::Boolean))
+                            || (t.is_numeric() && to.is_floating())
+                            || (t.is_integer()
+                                && to.is_decimal()
+                                && tightest_common_type(&t, to, true).as_ref()
+                                    == Some(to))
+                            || (to == &DataType::Date32
+                                && c.expr.as_literal().is_some_and(|v| {
+                                    v.cast_to(to).is_ok_and(|d| !d.is_null())
+                                }))
                     }
-                    Expr::BinaryExpr(b) => {
-                        matches!(
-                            b.op,
-                            Operator::Plus | Operator::Minus | Operator::Multiply
-                        ) && v.get_type(context.schema())?.is_integer()
+                    Expr::TryCast(_) => false,
+                    Expr::BinaryExpr(b)
+                        if matches!(b.op, Operator::Modulo | Operator::Divide) =>
+                    {
+                        false
                     }
                     Expr::ScalarFunction(f) => {
+                        use datafusion_functions::string::{
+                            btrim::BTrimFunc, ltrim::LtrimFunc, rtrim::RtrimFunc,
+                        };
                         let func = f.func.inner();
-                        func.is::<super::timestamp_micros::SparkTimestampMicros>()
+                        inherits_nullability(&f.func)
                             || func.is::<crate::function::string::concat::SparkConcat>()
-                            || (func.is::<super::timestampadd::SparkTimestampAdd>()
+                            || func.is::<RandomFunc>()
+                            // TRIM inherits nullability but Spark does not
+                            // propagate trim(NULL) before constant folding.
+                            || func.is::<BTrimFunc>()
+                            || func.is::<LtrimFunc>()
+                            || func.is::<RtrimFunc>()
+                            // Spark DATE_TRUNC may return NULL for an invalid unit.
+                            || (!func.is::<super::date_trunc::SparkDateTrunc>()
                                 && !v.nullable(context.schema())?)
                     }
-                    _ => false,
+                    _ => !v.nullable(context.schema())?,
                 })
             })
             .is_ok_and(|unsafe_input| !unsafe_input)
         };
-        if early.data.any_column_refs() && comparable(self, &early.data) {
+        if (early.data.any_column_refs() || early.data.is_volatile())
+            && comparable(self, &early.data)
+        {
             return Input;
         }
         // A cast or unary strict function preserves a NULL selected by
@@ -1228,7 +1486,9 @@ impl NullPropagation {
             match inner {
                 Expr::Cast(c) => inner = &c.expr,
                 Expr::TryCast(c) => inner = &c.expr,
-                Expr::Column(c) if matches!(column(self, c), PrunedNull) => {
+                Expr::Column(c)
+                    if matches!(self.lookup(input, c, config), PrunedNull) =>
+                {
                     return PrunedNull;
                 }
                 Expr::ScalarFunction(f) if f.func.inner().is::<NullIfFunc>() => {
@@ -1238,6 +1498,7 @@ impl NullPropagation {
                     if f.args[0] == f.args[1]
                         && (guarded || matches!(f.args[0], Expr::Column(_)))
                         && f.args[0].any_column_refs()
+                        && !f.args[0].is_volatile()
                         && comparable(self, &f.args[0])
                     {
                         return RowNull;
@@ -1250,10 +1511,14 @@ impl NullPropagation {
                 _ => break,
             }
         }
+        // A CASE whose *test* depends on the row needs a later pass
+        // than one with a literal test and a column only in its arms.
+        let row_test = matches!(inner, Expr::Case(c)
+            if c.when_then_expr.iter().any(|(test,_)|test.any_column_refs()));
         let mut foldable = !early.data.is_volatile();
         let Ok(expr) = early.data.transform_up(|e| {
             if let Expr::Column(c) = &e {
-                match column(self, c) {
+                match self.lookup(input, c, config) {
                     Constant(v) => return Ok(Transformed::yes(datafusion_expr::lit(v))),
                     kind @ (RowNull | PrunedNull) => {
                         foldable &= matches!(kind, PrunedNull);
@@ -1279,6 +1544,23 @@ impl NullPropagation {
             return Row;
         }
         let schema = Arc::clone(context.schema());
+        if !foldable
+            && guarded
+            && row_test
+            && Self::prunes_to_null(arg, &schema)
+            && !arg.is_volatile()
+        {
+            // A producer may still fail even if DataFusion marks its
+            // field non-null. Require the same proof as for NULLIF.
+            if arg
+                .column_refs()
+                .iter()
+                .all(|c| matches!(self.lookup(input, c, config), Input))
+            {
+                return PrunedNull;
+            }
+            return Row;
+        }
         let simplifier = ExprSimplifier::new(context);
         let Ok(folded) = simplifier.simplify(expr.data) else {
             return Row;

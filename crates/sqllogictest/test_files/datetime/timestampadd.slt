@@ -249,6 +249,44 @@ SELECT CASE WHEN id = 0 THEN unix_micros(timestampadd('DAY', 'bad',
     coalesce(CAST(NULL AS TIMESTAMP), TRY_CAST('x' AS TIMESTAMP)))) END
 FROM range(0, 1) t(id);
 
+# Spark folds a constant quantity or timestamp even if the input range
+# is empty or the filter rejects every row.
+query error CAST_INVALID_INPUT
+SELECT unix_micros(timestampadd('DAY', 'bad', timestamp_micros(id)))
+FROM range(0, 0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT unix_micros(timestampadd('DAY', 'bad', timestamp_micros(id)))
+FROM range(0, 1) t(id) WHERE FALSE;
+
+query error CAST_INVALID_INPUT
+SELECT unix_micros(timestampadd('DAY', 'bad', timestamp_micros(id)))
+FROM range(0, 1) t(id) WHERE id > 2;
+
+query error CAST_INVALID_INPUT
+SELECT unix_micros(timestampadd('DAY', 'bad', timestamp_micros(0)))
+FROM range(0, 0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT unix_micros(timestampadd('DAY', 'bad', timestamp_micros(0)))
+FROM range(0, 1) t(id) WHERE FALSE;
+
+query error CAST_INVALID_INPUT
+SELECT unix_micros(timestampadd('DAY', 'bad', timestamp_micros(0)))
+FROM range(0, 1) t(id) WHERE id > 2;
+
+query error CAST_INVALID_INPUT
+SELECT unix_micros(timestampadd('DAY', 1, 'bad'))
+FROM range(0, 0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT unix_micros(timestampadd('DAY', 1, 'bad'))
+FROM range(0, 1) t(id) WHERE FALSE;
+
+query error CAST_INVALID_INPUT
+SELECT unix_micros(timestampadd('DAY', 1, 'bad'))
+FROM range(0, 1) t(id) WHERE id > 2;
+
 # A separate scalar subquery must not change the casts in either branch.
 query III
 SELECT k, unix_micros(timestampadd('DAY', q, ts)), (SELECT max(id) FROM range(0, 1) r(id))

@@ -776,6 +776,572 @@ query error CAST_INVALID_INPUT
 SELECT timestampdiff('DAY', s, 'tomorrow') FROM (VALUES ('today')) t(s);
 
 statement ok
+SET datafusion.execution.time_zone = 'UTC';
+
+# A row-dependent CASE defers the cast of 'bad'. Boolean simplification
+# makes the end NULL before Spark needs the start.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN TRUE AND TRUE THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN FALSE OR FALSE THEN 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN NOT TRUE THEN 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN NOT FALSE THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN CAST(TRUE AS BOOLEAN) THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN CAST(FALSE AS BOOLEAN) THEN 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN FALSE = TRUE THEN 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN TRUE IS TRUE THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN FALSE IS TRUE THEN 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN TRUE IS NOT FALSE THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN CAST(NULL AS BOOLEAN) THEN 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN NOT (id IS NOT NULL) THEN 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+# Spark simplifies comparisons of identical non-null operands, including
+# comparisons inside a conjunction, a negation or a singleton IN list.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN 1 >= 1 THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN 1 <= 1 THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN 1 > 1 THEN 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN 1 < 1 THEN 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN 1 <=> 1 THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN 1 IS NOT DISTINCT FROM 1 THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN NOT (1 = 1) THEN 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN NOT (1 != 1) THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN (1 = 1) AND (2 = 2) THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN TRUE AND (1 = 1) THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN FALSE OR (1 = 1) THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN 1 = 1 AND TRUE THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN 1 IN (1) THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN 1 NOT IN (1) THEN 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+# The selected branch of each conditional makes the end NULL.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN if(TRUE, TRUE, FALSE) THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN nvl2('a', TRUE, FALSE) THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN coalesce(NULL, TRUE) THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+# Both arguments of NULLIF read the same projected value. Even rand()
+# supplies just one value per row, so its two references compare equal.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT lower(CAST(id AS STRING)) AS e, id FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT upper(CAST(id AS STRING)) AS e, id FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT substring(CAST(id AS STRING), 1, 1) AS e, id FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT trim(CAST(id AS STRING)) AS e, id FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT coalesce(CAST(id AS STRING), 'a') AS e, id FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           nullif(CAST(e AS STRING), CAST(e AS STRING))) END
+FROM (SELECT abs(id) AS e, id FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           nullif(CAST(e AS STRING), CAST(e AS STRING))) END
+FROM (SELECT -id AS e, id FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT date_add(DATE '2021-01-01', CAST(id AS INT)) AS e, id FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT CASE WHEN id >= 0 THEN CAST(id AS STRING) ELSE 'b' END AS e, id
+      FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT reverse(CAST(id AS STRING)) AS e, id FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           nullif(CAST(e AS STRING), CAST(e AS STRING))) END
+FROM (SELECT length(CAST(id AS STRING)) AS e, id FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT CAST(id AS STRING) || 'x' AS e, id FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT CAST(rand() AS STRING) AS e, id FROM range(0, 1) t(id)) u;
+----
+NULL
+
+# Check both a projected expression and the original key as they pass
+# through DISTINCT, aggregation, a window or a join.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT DISTINCT id, CAST(id AS STRING) e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           nullif(CAST(id AS STRING), CAST(id AS STRING))) END
+FROM (SELECT DISTINCT id, CAST(id AS STRING) e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT id, CAST(id AS STRING) e FROM range(0, 1) t(id) GROUP BY id) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           nullif(CAST(id AS STRING), CAST(id AS STRING))) END
+FROM (SELECT id, CAST(id AS STRING) e FROM range(0, 1) t(id) GROUP BY id) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT id, CAST(count(*) AS STRING) e FROM range(0, 1) t(id) GROUP BY id) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           nullif(CAST(id AS STRING), CAST(id AS STRING))) END
+FROM (SELECT id, CAST(count(*) AS STRING) e FROM range(0, 1) t(id) GROUP BY id) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT id, CAST(row_number() OVER (ORDER BY id) AS STRING) e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           nullif(CAST(id AS STRING), CAST(id AS STRING))) END
+FROM (SELECT id, CAST(row_number() OVER (ORDER BY id) AS STRING) e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT x.id, CAST(y.id AS STRING) e FROM range(0, 1) x(id) CROSS JOIN range(0, 1) y(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           nullif(CAST(id AS STRING), CAST(id AS STRING))) END
+FROM (SELECT x.id, CAST(y.id AS STRING) e FROM range(0, 1) x(id) CROSS JOIN range(0, 1) y(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT x.id, CAST(y.id AS STRING) e
+      FROM range(0, 1) x(id) JOIN range(0, 1) y(id) ON x.id = y.id) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           nullif(CAST(id AS STRING), CAST(id AS STRING))) END
+FROM (SELECT x.id, CAST(y.id AS STRING) e FROM range(0, 1) x(id) JOIN range(0, 1) y(id) ON x.id = y.id) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT 0 AS id, CAST(count(*) AS STRING) e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+# In contrast to a range key, a projected literal makes the outer CASE
+# constant. Spark attempts the start cast before simplifying NULLIF.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(id, id) AS STRING)) END
+FROM (SELECT 0 AS id FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(id, id) AS STRING)) END
+FROM (SELECT 0 AS id) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(id, id) AS STRING)) END
+FROM (SELECT 0 AS id, id AS k FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(id, id) AS STRING)) END
+FROM (SELECT 0 AS id, COUNT(*) AS k FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(id, id) AS STRING)) END
+FROM (SELECT 0 AS id FROM range(0, 1) t(id) LIMIT 1) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(id, id) AS STRING)) END
+FROM (SELECT 0 AS id, CAST(count(*) AS STRING) e FROM range(0, 1) t(id)) u;
+
+# EXISTS discards its SELECT list. An unused rand() must not prevent
+# the first UNION branch from propagating its NULL end.
+query I rowsort
+SELECT timestampdiff('DAY', q, t) AS y FROM (
+    SELECT id AS k, 'bad' q, CAST(NULL AS TIMESTAMP) t FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS t FROM range(1, 2) t(id)
+) u WHERE EXISTS (SELECT rand() FROM range(0, 1) g(id));
+----
+0
+NULL
+
+query I
+SELECT timestampdiff('DAY', q, t) AS y FROM (
+    SELECT id AS k, 'bad' q, CAST(NULL AS TIMESTAMP) t FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS t FROM range(1, 2) t(id)
+) u WHERE EXISTS (SELECT rand() FROM range(0, 1) g(id) WHERE id = u.k);
+----
+NULL
+
+query I
+SELECT timestampdiff('DAY', q, t) AS y FROM (
+    SELECT id AS k, 'bad' q, CAST(NULL AS TIMESTAMP) t FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS t FROM range(1, 2) t(id)
+) u WHERE EXISTS (
+    SELECT (SELECT rand() FROM range(0, 1) g(id))
+    FROM range(0, 1) g(id) WHERE id = u.k
+);
+----
+NULL
+
+query I rowsort
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS ts FROM range(1, 2) t(id)
+) u WHERE NOT EXISTS (SELECT rand() FROM range(0, 0) r(x));
+----
+0
+NULL
+
+query I rowsort
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS ts FROM range(1, 2) t(id)
+) u WHERE EXISTS (SELECT rand() FROM range(0, 2) r(x) WHERE x = u.k);
+----
+0
+NULL
+
+query I rowsort
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS ts FROM range(1, 2) t(id)
+) u WHERE EXISTS (SELECT rand() FROM range(0, 1) r(x) LIMIT 1);
+----
+0
+NULL
+
+# xfail spark<4.0: intended: Spark 3.5 rejects a correlated reference below LIMIT.
+query I
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS ts FROM range(1, 2) t(id)
+) u WHERE EXISTS (SELECT rand() FROM range(0, 1) r(x) WHERE x = u.k LIMIT 1);
+----
+NULL
+
+# Spark folds rand() > -1 to true before splitting the UNION.
+query I rowsort
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS ts FROM range(1, 2) t(id)
+) u WHERE EXISTS (SELECT 1 FROM range(0, 2) r(x) WHERE rand() > -1);
+----
+0
+NULL
+
+# Spark retains this comparison at the greatest DOUBLE below 1.
+# The subquery is empty but the volatile predicate prevents pushdown.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS ts FROM range(1, 2) t(id)
+) u WHERE NOT EXISTS (
+    SELECT 1 FROM range(0, 1) t(id) WHERE rand() > 0.9999999999999999
+);
+
+# TRIM preserves a non-null input but Spark does not propagate a
+# literal NULL through it before folding the start cast.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', trim(CAST(NULL AS STRING))) FROM range(0, 1) t(id);
+
+# Spark treats the result of floating-point to integer casts as nullable.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, CAST(CAST(id AS FLOAT) AS INT) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, CAST(CAST(id AS DOUBLE) AS BIGINT) AS e FROM range(0, 1) t(id)) u;
+
+# date_trunc requires simplification to execute in DataFusion.
+onlyif simplify
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, date_trunc('day', timestamp_micros(id)) AS e FROM range(0, 1) t(id)) u;
+
+# A failed conversion must survive a comparison on its projected result.
+query error (CAST_INVALID_INPUT|Error parsing timestamp from 'oops0')
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+    CASE WHEN e >= e THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM (SELECT id, CAST(concat('oops', CAST(id AS STRING)) AS TIMESTAMP) AS e
+      FROM range(0, 1) t(id)) u;
+
+# An outer join can make a non-nullable input nullable.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif(e, e)) END
+FROM (SELECT x.id, CAST(y.id AS STRING) AS e
+      FROM range(0, 1) x(id) LEFT JOIN range(1, 2) y(id) ON x.id = y.id) u;
+
+# Constant casts run even when no rows survive. A foldable NULLIF end
+# becomes NULL only after Spark attempts the start cast.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(0))
+FROM range(0, 0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(0))
+FROM range(0, 1) t(id) WHERE id > 2;
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', nullif('a', 'a'))
+FROM range(0, 0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', nullif('a', 'a'))
+FROM range(0, 1) t(id) WHERE id > 2;
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', timestamp_micros(0), 'bad')
+FROM range(0, 0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', timestamp_micros(0), 'bad')
+FROM range(0, 1) t(id) WHERE FALSE;
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', timestamp_micros(0), 'bad')
+FROM range(0, 1) t(id) WHERE id > 2;
+
+statement ok
 SET datafusion.execution.enable_ansi_mode = false;
 
 # The local reading fits but converting it to an instant adds one hour.
