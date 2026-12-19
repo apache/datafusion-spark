@@ -2,23 +2,133 @@
 # SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 # SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
-# This file was originally created by a porting script from:
-#   https://github.com/lakehq/sail/tree/43b6ed8221de5c4c4adbedbb267ae1351158b43c/crates/sail-spark-connect/tests/gold_data/function
-# This file is part of the implementation of the datafusion-spark function library.
-# For more information, please see:
-#   https://github.com/apache/datafusion/issues/15914
+# Spark SQL examples.
+query ?
+SELECT json_object_keys('{"f1":"abc","f2":{"f3":"a", "f4":"b"}}');
+----
+[f1, f2]
 
-## Original Query: SELECT json_object_keys('{"f1":"abc","f2":{"f3":"a", "f4":"b"}}');
-## PySpark 3.5.5 Result: {'json_object_keys({"f1":"abc","f2":{"f3":"a", "f4":"b"}})': ['f1', 'f2'], 'typeof(json_object_keys({"f1":"abc","f2":{"f3":"a", "f4":"b"}}))': 'array<string>', 'typeof({"f1":"abc","f2":{"f3":"a", "f4":"b"}})': 'string'}
-#query
-#SELECT json_object_keys('{"f1":"abc","f2":{"f3":"a", "f4":"b"}}'::string);
+query ?
+SELECT json_object_keys('{"key": "value"}');
+----
+[key]
 
-## Original Query: SELECT json_object_keys('{"key": "value"}');
-## PySpark 3.5.5 Result: {'json_object_keys({"key": "value"})': ['key'], 'typeof(json_object_keys({"key": "value"}))': 'array<string>', 'typeof({"key": "value"})': 'string'}
-#query
-#SELECT json_object_keys('{"key": "value"}'::string);
+# Document order and duplicate names survive. Nested keys do not appear.
+query ?
+SELECT json_object_keys('{"z":0,"a":{"b":1},"z":2}');
+----
+[z, a, z]
 
-## Original Query: SELECT json_object_keys('{}');
-## PySpark 3.5.5 Result: {'json_object_keys({})': [], 'typeof(json_object_keys({}))': 'array<string>', 'typeof({})': 'string'}
-#query
-#SELECT json_object_keys('{}'::string);
+query ?
+SELECT json_object_keys('{}');
+----
+[]
+
+query ?
+SELECT json_object_keys(NULL);
+----
+NULL
+
+# Ignore trailing input after the first complete object.
+query ?
+SELECT json_object_keys('  {"é":[true, false, null, -1.2e+3, {"x":0}]} trailing');
+----
+[é]
+
+# Spark accepts single quotes and raw control characters inside strings.
+query ?
+SELECT json_object_keys('{' || chr(39) || 'key' || chr(39) || ':"a' || chr(9) || 'b"}');
+----
+[key]
+
+# Build the escapes with chr so the SQL parser does not consume them.
+query ?
+SELECT json_object_keys('{"a' || chr(92) || '"b":0,"' || chr(92) || 'uD83D' || chr(92) || 'uDE00":1}');
+----
+[a"b, 😀]
+
+# A malformed row must not leak its keys into the next row.
+query ?
+SELECT json_object_keys(doc) FROM (VALUES
+    ('{"key":2, "bad":[1,]}'),
+    ('{"key":0,"key":1}'),
+    (NULL),
+    ('{}'),
+    ('{"k":{"x": 1},"b":[false,{"n":2}]}'),
+    ('{"a":1,"b"'),
+    ('{"after":null}')
+) AS t(doc);
+----
+NULL
+[key, key]
+NULL
+[]
+[k, b]
+NULL
+[after]
+
+query ?
+SELECT json_object_keys(doc) FROM (VALUES
+    (''),
+    ('  '),
+    ('null'),
+    ('true'),
+    ('42'),
+    ('[1,2]'),
+    ('{key:0}'),
+    ('{"a":01}'),
+    ('{"a":NaN}'),
+    ('{"a":/*comment*/1}'),
+    ('{"a":1,}'),
+    ('{"a":"unterminated}'),
+    ('{"a":1e}')
+) AS t(doc);
+----
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+
+# Jackson counts the root object as one nesting level.
+query ?
+SELECT json_object_keys('{"k":' || repeat('[', 999) || repeat(']', 999) || '}');
+----
+[k]
+
+query ?
+SELECT json_object_keys('{"k":' || repeat('[', 1000) || repeat(']', 1000) || '}');
+----
+NULL
+
+query ?
+SELECT json_object_keys('{"k":' || repeat('1', 1000) || '}');
+----
+[k]
+
+query ?
+SELECT json_object_keys('{"k":' || repeat('1', 1001) || '}');
+----
+NULL
+
+statement error DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE
+SELECT json_object_keys(200);
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = true;
+
+query ?
+SELECT json_object_keys('{"key": 45, "random_string"}');
+----
+NULL
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = false;

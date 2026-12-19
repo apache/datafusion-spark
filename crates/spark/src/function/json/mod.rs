@@ -5,6 +5,7 @@
 //! Spark JSON functions, such as `json_array_length` and `json_tuple`.
 
 pub mod json_array_length;
+pub mod json_object_keys;
 pub mod json_tuple;
 pub mod to_json;
 
@@ -13,6 +14,7 @@ use datafusion_functions::make_udf_function;
 use std::sync::Arc;
 
 make_udf_function!(json_array_length::JsonArrayLength, json_array_length);
+make_udf_function!(json_object_keys::JsonObjectKeys, json_object_keys);
 make_udf_function!(json_tuple::JsonTuple, json_tuple);
 make_udf_function!(to_json::SparkToJson, to_json);
 
@@ -22,6 +24,11 @@ pub mod expr_fn {
     export_functions!((
         json_array_length,
         "Returns the number of elements in the outermost JSON array, or NULL if the input is not a valid JSON array.",
+        arg1
+    ));
+    export_functions!((
+        json_object_keys,
+        "Returns the keys of the outermost JSON object in document order, including duplicates.",
         arg1
     ));
     export_functions!((
@@ -37,5 +44,10 @@ pub mod expr_fn {
 }
 
 pub fn functions() -> Vec<Arc<ScalarUDF>> {
-    vec![json_array_length(), json_tuple(), to_json()]
+    vec![
+        json_array_length(),
+        json_object_keys(),
+        json_tuple(),
+        to_json(),
+    ]
 }
