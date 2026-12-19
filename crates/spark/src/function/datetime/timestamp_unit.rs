@@ -13,7 +13,7 @@ pub(super) enum TimestampUnit {
 
 impl TimestampUnit {
     pub(super) fn parse(function: &str, unit: &str) -> Option<Self> {
-        Some(match unit.to_ascii_uppercase().as_str() {
+        Some(match unit.to_uppercase().as_str() {
             "MICROSECOND" => Self::Fixed(1),
             "MILLISECOND" => Self::Fixed(1_000),
             "SECOND" => Self::Fixed(MICROSECONDS),
@@ -27,5 +27,23 @@ impl TimestampUnit {
             "YEAR" => Self::Months(12),
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TimestampUnit;
+
+    #[test]
+    fn units_use_unicode_uppercase() {
+        // Spark's DataFrame API accepts a unit string without SQL tokenization.
+        assert!(matches!(
+            TimestampUnit::parse("timestampadd", "mınute"),
+            Some(TimestampUnit::Fixed(60_000_000))
+        ));
+        assert!(matches!(
+            TimestampUnit::parse("timestampdiff", "ſecond"),
+            Some(TimestampUnit::Fixed(1_000_000))
+        ));
     }
 }

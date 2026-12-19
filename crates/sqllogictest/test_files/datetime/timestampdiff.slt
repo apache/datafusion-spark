@@ -208,6 +208,74 @@ FROM range(0, 2) AS t(id);
 NULL
 NULL
 
+# Spark drops the unreachable concatenation before propagating NULL.
+query I
+SELECT timestampdiff('DAY', concat('bad', CAST(id AS STRING)),
+                     CASE WHEN true THEN CAST(NULL AS STRING) ELSE CAST(rand() AS STRING) || CAST(id AS STRING) END)
+FROM range(0, 1) AS t(id);
+----
+NULL
+
+# A constant first cast runs before Spark simplifies the CASE.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad',
+                     CASE WHEN true THEN CAST(NULL AS STRING) ELSE 'x' || CAST(id AS STRING) END)
+FROM range(0, 1) AS t(id);
+
+# The NULL end is local to the first branch of a nested UNION ALL.
+query I rowsort
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) AS t(id)
+    UNION ALL
+    SELECT '1970-01-01', timestamp_micros(0) FROM range(0, 1) AS t(id)
+    UNION ALL
+    SELECT '1969-12-30', timestamp_micros(0) FROM range(0, 1) AS t(id)
+) u WHERE q IS NOT NULL;
+----
+0
+1
+NULL
+
+# Raw VALUES supplies positional fields with different names.
+query II rowsort
+SELECT k, timestampdiff('DAY', q, ifnull(ts, ts)) FROM (
+    SELECT * FROM (
+        SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) AS t(id)
+        UNION ALL VALUES (1, '1970-01-01', timestamp_micros(0))
+    ) u LIMIT 2
+) limited;
+----
+0 NULL
+1 0
+
+# Apply the same rule to a predicate above the union.
+query I
+SELECT k FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) AS t(id)
+    UNION ALL
+    SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+) u WHERE timestampdiff('DAY', q, ts) IS NULL;
+----
+0
+
+# The comparison excludes a local branch with a known NULL end.
+query I
+SELECT k FROM (
+    SELECT 0 AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM (VALUES (0), (1)) AS t(id)
+    UNION ALL
+    SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+) u WHERE timestampdiff('DAY', q, ts) >= 0;
+----
+1
+
+# A VALUES branch evaluates its own projection before NULL propagation.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM (VALUES (0), (1)) AS t(id)
+    UNION ALL
+    SELECT '1970-01-01', timestamp_micros(0) FROM range(0, 1) AS t(id)
+) u;
+
 # Spark retains the cast when the other argument is a nonconstant concat.
 query error CAST_INVALID_INPUT
 SELECT timestampdiff('DAY', concat('bad', CAST(id AS STRING)),

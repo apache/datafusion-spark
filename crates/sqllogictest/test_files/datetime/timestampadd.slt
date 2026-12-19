@@ -225,6 +225,25 @@ query error CAST_INVALID_INPUT
 SELECT timestampadd('DAY', concat('bad', CAST(id AS STRING)), nullif('x', 'x'))
 FROM (VALUES (0), (1)) AS t(id);
 
+# An unreachable concat does not prevent folding the timestamp to NULL.
+query P
+SELECT timestampadd('DAY', concat('bad', CAST(id AS STRING)),
+                    CASE WHEN true THEN CAST(NULL AS STRING) ELSE 'x' || CAST(id AS STRING) END)
+FROM range(0, 1) AS t(id);
+----
+NULL
+
+# Push the projection into each branch, preserving its other output and aliases.
+query II
+SELECT k, unix_micros(timestampadd('DAY', q, ts)) AS result FROM (
+    SELECT 1 AS k, '1' AS q, timestamp_micros(0) AS ts FROM range(0, 1) AS t(id)
+    UNION ALL
+    SELECT 2 AS n, 'bad' AS amount, CAST(NULL AS TIMESTAMP) AS dt FROM range(0, 1) AS t(id)
+) u ORDER BY k;
+----
+1 86400000000
+2 NULL
+
 # Both branches supply a constant NULL even after limiting the input.
 query P
 SELECT timestampadd('DAY', concat('bad', CAST(id AS STRING)), ts)
