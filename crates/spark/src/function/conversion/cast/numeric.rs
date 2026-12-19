@@ -21,6 +21,7 @@ use arrow::temporal_conversions::MICROSECONDS;
 use datafusion_common::{DataFusionError, Result, internal_err};
 use num_traits::{AsPrimitive, Bounded, Float};
 
+use crate::function::decimal_utils::{decimal128_to_f64, java_big_decimal_text};
 use crate::function::float_utils::java_float_text;
 use crate::{EvalMode, SparkError};
 
@@ -616,6 +617,205 @@ impl FromDouble for i8 {
 
     fn exact(value: f64) -> Option<Self> {
         i32::exact(value).and_then(|value| i8::try_from(value).ok())
+    }
+}
+
+/// Casts a `DECIMAL` to an integral type, as Spark's `castToInt`, `castToLong`,
+/// `castToShort` and `castToByte` do:
+///
+/// | Mode   | Not in range                                                |
+/// |--------|-------------------------------------------------------------|
+/// | LEGACY | Truncates toward zero and keeps the low-order bits          |
+/// | ANSI   | `CAST_OVERFLOW`                                             |
+/// | TRY    | NULL                                                        |
+///
+/// LEGACY is `Decimal.toLong` and then `toInt`, `toShort` or `toByte`, which
+/// truncate exactly. ANSI and TRY to `BIGINT` are `roundToLong`, which also
+/// truncates exactly.
+///
+/// ANSI and TRY to `INT`, `SMALLINT` and `TINYINT` go through `roundToInt`,
+/// which depends on how Spark holds the decimal. A compact decimal, held in a
+/// `long`, truncates exactly. An expanded one, held in a `BigDecimal`, becomes
+/// the nearest double, is checked with `floor` and `ceil`, and is truncated as
+/// a double, so `1.99999999999999999999` gives 2 and `2147483647.9999999999`
+/// overflows `INT`. Spark reads a column of precision 18 or less as compact and
+/// a wider one as expanded, so this keys on the precision. A literal, which
+/// Spark always holds expanded, can still differ at precision 18 or less (see
+/// apache/datafusion-comet#7866).
+pub(super) fn cast_decimal_to_int(
+    array: &ArrayRef,
+    to_type: &DataType,
+    eval_mode: EvalMode,
+) -> Result<ArrayRef> {
+    let DataType::Decimal128(precision, scale) = *array.data_type() else {
+        return internal_err!("cast_decimal_to_int: unexpected {}", array.data_type());
+    };
+    let integral = DecimalIntegral::new(precision, scale)?;
+    let cast = DecimalToInt {
+        precision,
+        scale,
+        integral,
+        eval_mode,
+    };
+    match to_type {
+        DataType::Int8 => cast.round_to_int::<Int8Type>(array, "TINYINT"),
+        DataType::Int16 => cast.round_to_int::<Int16Type>(array, "SMALLINT"),
+        DataType::Int32 => cast.round_to_int::<Int32Type>(array, "INT"),
+        DataType::Int64 => cast.apply::<Int64Type>(array, "BIGINT", true, |value| {
+            integral
+                .exact(value)
+                .and_then(|value| i64::try_from(value).ok())
+        }),
+        other => internal_err!("cast_decimal_to_int: unexpected target {other}"),
+    }
+}
+
+struct DecimalToInt {
+    precision: u8,
+    scale: i8,
+    integral: DecimalIntegral,
+    eval_mode: EvalMode,
+}
+
+impl DecimalToInt {
+    /// `roundToInt` and then the range of the target. Above precision 18 the
+    /// decimal is expanded, so it goes through the nearest double, with the same
+    /// check as a `DOUBLE` cast.
+    fn round_to_int<T>(&self, array: &ArrayRef, to_type: &str) -> Result<ArrayRef>
+    where
+        T: ArrowPrimitiveType,
+        T::Native: Into<i128> + Bounded + FromDouble + TryFrom<i128>,
+        i128: AsPrimitive<T::Native>,
+    {
+        let (scale, integral) = (self.scale, self.integral);
+        if self.precision > 18 {
+            self.apply::<T>(array, to_type, false, |value| {
+                T::Native::exact(decimal128_to_f64(value, scale))
+            })
+        } else {
+            self.apply::<T>(array, to_type, true, |value| {
+                integral
+                    .exact(value)
+                    .and_then(|value| T::Native::try_from(value).ok())
+            })
+        }
+    }
+
+    /// `truncates` says whether `exact` truncates toward zero like LEGACY, so
+    /// that a value which fits gives the same result either way. Only then can
+    /// the checks below be skipped.
+    fn apply<T>(
+        &self,
+        array: &ArrayRef,
+        to_type: &str,
+        truncates: bool,
+        exact: impl Fn(i128) -> Option<T::Native>,
+    ) -> Result<ArrayRef>
+    where
+        T: ArrowPrimitiveType,
+        T::Native: Into<i128> + Bounded,
+        i128: AsPrimitive<T::Native>,
+    {
+        let (precision, scale, integral) = (self.precision, self.scale, self.integral);
+        let decimals = array.as_primitive::<Decimal128Type>();
+        let legacy = |value: i128| -> T::Native { integral.wrapping(value).as_() };
+
+        // When the largest integral part the type can hold, 10^(precision -
+        // scale) - 1, fits the target, every value does, and no check is needed.
+        let always_fits = truncates
+            && u32::try_from(i32::from(precision) - i32::from(scale))
+                .ok()
+                .and_then(|digits| 10_i128.checked_pow(digits))
+                .is_some_and(|limit| {
+                    limit - 1 <= T::Native::max_value().into()
+                        && 1 - limit >= T::Native::min_value().into()
+                });
+
+        // The division is most of the cost, so LEGACY uses `try_unary` with a
+        // closure that cannot fail. It skips the slots under nulls, which
+        // `unary` would divide.
+        let result: PrimitiveArray<T> = match self.eval_mode {
+            EvalMode::Legacy => {
+                decimals.try_unary(|value| Ok::<_, DataFusionError>(legacy(value)))?
+            }
+            EvalMode::Ansi | EvalMode::Try if always_fits => {
+                decimals.try_unary(|value| Ok::<_, DataFusionError>(legacy(value)))?
+            }
+            // Otherwise check every slot, including the slots under nulls, with a
+            // `fold` that does not short-circuit, so it vectorizes. Where a value
+            // fits, the LEGACY conversion gives the same result as the exact one.
+            EvalMode::Ansi | EvalMode::Try
+                if truncates
+                    && decimals
+                        .values()
+                        .iter()
+                        .fold(true, |fits, value| fits & exact(*value).is_some()) =>
+            {
+                decimals.unary(legacy)
+            }
+            EvalMode::Try => decimals.unary_opt(&exact),
+            // `try_unary` skips null slots, so a value under a null is not raised.
+            EvalMode::Ansi => decimals.try_unary(|value| {
+                exact(value).ok_or_else(|| {
+                    // Spark's `Literal.sql` for a decimal, such as `128.00BD`
+                    DataFusionError::from(SparkError::CastOverflow {
+                        value: format!(
+                            "{}BD",
+                            java_big_decimal_text(&value.to_string(), scale)
+                        ),
+                        from_type: format!("DECIMAL({precision},{scale})"),
+                        to_type: to_type.to_string(),
+                    })
+                })
+            })?,
+        };
+        Ok(Arc::new(result))
+    }
+}
+
+/// How the unscaled value of a `DECIMAL` becomes its integral part.
+#[derive(Debug, Clone, Copy)]
+enum DecimalIntegral {
+    /// Divide by `10^scale`, for a scale of 0 or more.
+    Divide(i128),
+    /// The same, for a precision of 18 or less, where the unscaled value fits
+    /// an `i64`. An `i64` division gives the same result as an `i128` one and
+    /// is much cheaper.
+    DivideNarrow(i64),
+    /// Multiply by `10^-scale`, for a negative scale, which Spark only allows
+    /// with `spark.sql.legacy.allowNegativeScaleOfDecimal`.
+    Multiply(i128),
+}
+
+impl DecimalIntegral {
+    fn new(precision: u8, scale: i8) -> Result<Self> {
+        match 10_i128.checked_pow(u32::from(scale.unsigned_abs())) {
+            Some(factor) if scale >= 0 && precision <= 18 => {
+                Ok(Self::DivideNarrow(factor as i64))
+            }
+            Some(factor) if scale >= 0 => Ok(Self::Divide(factor)),
+            Some(factor) => Ok(Self::Multiply(factor)),
+            None => internal_err!("unsupported decimal scale {scale}"),
+        }
+    }
+
+    /// Truncates toward zero. For a negative scale, the product keeps its
+    /// low-order bits, as `BigDecimal.longValue` does.
+    fn wrapping(self, value: i128) -> i128 {
+        match self {
+            Self::Divide(divisor) => value / divisor,
+            Self::DivideNarrow(divisor) => i128::from(value as i64 / divisor),
+            Self::Multiply(multiplier) => value.wrapping_mul(multiplier),
+        }
+    }
+
+    /// Truncates toward zero, or `None` if the integral part overflows.
+    fn exact(self, value: i128) -> Option<i128> {
+        match self {
+            Self::Divide(divisor) => Some(value / divisor),
+            Self::DivideNarrow(divisor) => Some(i128::from(value as i64 / divisor)),
+            Self::Multiply(multiplier) => value.checked_mul(multiplier),
+        }
     }
 }
 
@@ -1387,5 +1587,269 @@ mod tests {
                 "{eval_mode:?}"
             );
         }
+    }
+
+    fn decimal_array(values: Vec<Option<i128>>, precision: u8, scale: i8) -> ArrayRef {
+        Arc::new(decimals(values, precision, scale))
+    }
+
+    #[test]
+    fn test_decimal_to_int_legacy_truncates() {
+        // 123.45, -123.99
+        let values = decimal_array(vec![Some(12_345), Some(-12_399), None], 10, 2);
+        let result =
+            cast_decimal_to_int(&values, &DataType::Int32, EvalMode::Legacy).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int32Type>(),
+            &Int32Array::from(vec![Some(123), Some(-123), None])
+        );
+    }
+
+    /// LEGACY is `toLong` and then `toInt`, `toShort` or `toByte`, which keep the
+    /// low-order bits.
+    #[test]
+    fn test_decimal_to_int_legacy_wraps() {
+        let values = decimal_array(vec![Some(2_147_483_648), Some(300)], 20, 0);
+        let result =
+            cast_decimal_to_int(&values, &DataType::Int32, EvalMode::Legacy).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int32Type>(),
+            &Int32Array::from(vec![i32::MIN, 300])
+        );
+        let result =
+            cast_decimal_to_int(&values, &DataType::Int8, EvalMode::Legacy).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int8Type>(),
+            &Int8Array::from(vec![0, 44])
+        );
+        let big = decimal_array(vec![Some(1_i128 << 63)], 38, 0);
+        let result =
+            cast_decimal_to_int(&big, &DataType::Int64, EvalMode::Legacy).unwrap();
+        assert_eq!(result.as_primitive::<Int64Type>().value(0), i64::MIN);
+    }
+
+    /// The minimum of each type fits in ANSI mode (apache/datafusion-comet#7806).
+    #[test]
+    fn test_decimal_to_int_ansi_accepts_the_minimum() {
+        let cases: [(i128, DataType); 4] = [
+            (i128::from(i8::MIN), DataType::Int8),
+            (i128::from(i16::MIN), DataType::Int16),
+            (i128::from(i32::MIN), DataType::Int32),
+            (i128::from(i64::MIN), DataType::Int64),
+        ];
+        for (value, to_type) in cases {
+            let values = decimal_array(vec![Some(value)], 20, 0);
+            let result = cast_decimal_to_int(&values, &to_type, EvalMode::Ansi).unwrap();
+            let result = arrow::compute::cast(&result, &DataType::Int64).unwrap();
+            assert_eq!(
+                result.as_primitive::<Int64Type>().value(0) as i128,
+                value,
+                "{to_type}"
+            );
+        }
+    }
+
+    /// At precision 18 or less Spark's decimal is compact, and `roundToInt`
+    /// truncates exactly, so values just inside each bound fit.
+    #[test]
+    fn test_decimal_to_int_compact_truncates_exactly() {
+        // -2147483648.99999999 and 2147483647.99999999
+        let ints = decimal_array(
+            vec![
+                Some(-214_748_364_899_999_999),
+                Some(214_748_364_799_999_999),
+            ],
+            18,
+            8,
+        );
+        let result =
+            cast_decimal_to_int(&ints, &DataType::Int32, EvalMode::Ansi).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int32Type>(),
+            &Int32Array::from(vec![i32::MIN, i32::MAX])
+        );
+        // -32768.9999999999999
+        let shorts = decimal_array(vec![Some(-327_689_999_999_999_999)], 18, 13);
+        let result =
+            cast_decimal_to_int(&shorts, &DataType::Int16, EvalMode::Ansi).unwrap();
+        assert_eq!(result.as_primitive::<Int16Type>().value(0), i16::MIN);
+    }
+
+    /// Above precision 18 Spark's decimal is expanded, and `roundToInt` goes
+    /// through the nearest double, which can round past either bound.
+    #[test]
+    fn test_decimal_to_int_expanded_goes_through_double() {
+        // -2147483648.9999999999 and 2147483647.9999999999 round to -2^31 - 1 and
+        // 2^31
+        let ints = decimal_array(
+            vec![
+                Some(-21_474_836_489_999_999_999),
+                Some(21_474_836_479_999_999_999),
+            ],
+            20,
+            10,
+        );
+        for row in 0..2 {
+            let one = ints.slice(row, 1);
+            assert!(
+                cast_decimal_to_int(&one, &DataType::Int32, EvalMode::Ansi).is_err(),
+                "row {row}"
+            );
+            let result =
+                cast_decimal_to_int(&one, &DataType::Int32, EvalMode::Try).unwrap();
+            assert!(result.is_null(0), "row {row}");
+        }
+        // BIGINT still truncates exactly, with `roundToLong`, and LEGACY with
+        // `toLong`
+        let result =
+            cast_decimal_to_int(&ints, &DataType::Int64, EvalMode::Ansi).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int64Type>(),
+            &Int64Array::from(vec![-2_147_483_648, 2_147_483_647])
+        );
+        let result =
+            cast_decimal_to_int(&ints, &DataType::Int32, EvalMode::Legacy).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int32Type>(),
+            &Int32Array::from(vec![i32::MIN, i32::MAX])
+        );
+
+        // -32768.99999999999999999 rounds to -32769, out of SMALLINT's range
+        let shorts = decimal_array(vec![Some(-3_276_899_999_999_999_999_999)], 22, 17);
+        assert!(cast_decimal_to_int(&shorts, &DataType::Int16, EvalMode::Ansi).is_err());
+    }
+
+    /// The nearest double can also change a value inside the range:
+    /// 1.99999999999999999999 is 2.0 as a double.
+    #[test]
+    fn test_decimal_to_int_expanded_rounds_inside_the_range() {
+        let values = decimal_array(vec![Some(199_999_999_999_999_999_999), None], 22, 20);
+        for eval_mode in [EvalMode::Ansi, EvalMode::Try] {
+            let result =
+                cast_decimal_to_int(&values, &DataType::Int32, eval_mode).unwrap();
+            assert_eq!(
+                result.as_primitive::<Int32Type>(),
+                &Int32Array::from(vec![Some(2), None]),
+                "{eval_mode:?}"
+            );
+            let result =
+                cast_decimal_to_int(&values, &DataType::Int8, eval_mode).unwrap();
+            assert_eq!(
+                result.as_primitive::<Int8Type>().value(0),
+                2,
+                "{eval_mode:?}"
+            );
+        }
+        // LEGACY's `toLong` truncates exactly
+        let result =
+            cast_decimal_to_int(&values, &DataType::Int32, EvalMode::Legacy).unwrap();
+        assert_eq!(result.as_primitive::<Int32Type>().value(0), 1);
+
+        // Every DECIMAL(20, 11) fits an INT, but the result still comes from the
+        // double: 999999999.99999999999 is 1e9
+        let wide = decimal_array(vec![Some(99_999_999_999_999_999_999)], 20, 11);
+        let result =
+            cast_decimal_to_int(&wide, &DataType::Int32, EvalMode::Ansi).unwrap();
+        assert_eq!(result.as_primitive::<Int32Type>().value(0), 1_000_000_000);
+    }
+
+    /// The value in the error is Spark's `Literal.sql`, such as `128.00BD`.
+    #[test]
+    fn test_decimal_to_int_ansi_overflow_message() {
+        let cases: [(ArrayRef, DataType, &str); 3] = [
+            (
+                decimal_array(vec![Some(12_800)], 10, 2),
+                DataType::Int8,
+                "The value 128.00BD of the type \"DECIMAL(10,2)\" cannot be cast to \"TINYINT\" \
+                 due to an overflow.",
+            ),
+            (
+                decimal_array(vec![Some(2_147_483_648)], 12, 0),
+                DataType::Int32,
+                "The value 2147483648BD of the type \"DECIMAL(12,0)\" cannot be cast to \"INT\"",
+            ),
+            (
+                decimal_array(vec![Some(1_i128 << 63)], 38, 0),
+                DataType::Int64,
+                "The value 9223372036854775808BD of the type \"DECIMAL(38,0)\" cannot be cast \
+                 to \"BIGINT\"",
+            ),
+        ];
+        for (array, to_type, message) in cases {
+            let error =
+                cast_decimal_to_int(&array, &to_type, EvalMode::Ansi).unwrap_err();
+            assert_eq!(
+                SparkError::find(&error).map(SparkError::error_class),
+                Some("CAST_OVERFLOW"),
+                "{error}"
+            );
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn test_decimal_to_int_try_returns_null() {
+        let values = decimal_array(vec![Some(12_700), Some(12_800), None], 10, 2);
+        let result =
+            cast_decimal_to_int(&values, &DataType::Int8, EvalMode::Try).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int8Type>(),
+            &Int8Array::from(vec![Some(127), None, None])
+        );
+    }
+
+    /// Every DECIMAL(5, 2) fits an INT, so no value is checked, and a value
+    /// under a null that would not fit another type is not raised.
+    #[test]
+    fn test_decimal_to_int_when_every_value_fits() {
+        let values = decimal_array(vec![Some(99_999), Some(-99_999), None], 5, 2);
+        for eval_mode in [EvalMode::Legacy, EvalMode::Ansi, EvalMode::Try] {
+            let result =
+                cast_decimal_to_int(&values, &DataType::Int32, eval_mode).unwrap();
+            assert_eq!(
+                result.as_primitive::<Int32Type>(),
+                &Int32Array::from(vec![Some(999), Some(-999), None]),
+                "{eval_mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_decimal_to_int_ansi_ignores_value_under_null() {
+        let values = Decimal128Array::new(
+            vec![1_i128 << 100, 700].into(),
+            Some(NullBuffer::from(vec![false, true])),
+        )
+        .with_precision_and_scale(38, 2)
+        .unwrap();
+        let array: ArrayRef = Arc::new(values);
+        for eval_mode in [EvalMode::Ansi, EvalMode::Try] {
+            let result =
+                cast_decimal_to_int(&array, &DataType::Int32, eval_mode).unwrap();
+            assert_eq!(
+                result.as_primitive::<Int32Type>(),
+                &Int32Array::from(vec![None, Some(7)]),
+                "{eval_mode:?}"
+            );
+        }
+    }
+
+    /// A negative scale multiplies, and the error writes the value as Java's
+    /// `BigDecimal.toString` does, in scientific notation.
+    #[test]
+    fn test_decimal_to_int_negative_scale() {
+        // 123E2 is 12300
+        let values = decimal_array(vec![Some(123)], 5, -2);
+        let result =
+            cast_decimal_to_int(&values, &DataType::Int32, EvalMode::Ansi).unwrap();
+        assert_eq!(result.as_primitive::<Int32Type>().value(0), 12_300);
+        let error =
+            cast_decimal_to_int(&values, &DataType::Int8, EvalMode::Ansi).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("The value 1.23E+4BD of the type \"DECIMAL(5,-2)\""),
+            "{error}"
+        );
     }
 }
