@@ -582,23 +582,24 @@ impl CalendarStep {
     }
 
     fn instant(&self, i: i32) -> Result<i64> {
-        // An overlap keeps the original offset whenever it is still valid.
-        let overflow = || exec_datafusion_err!("long overflow");
-        let delta = i64::from(i)
-            .checked_mul(i64::from(self.days))
-            .and_then(|d| d.checked_mul(MICROSECONDS_IN_DAY))
-            .ok_or_else(overflow)?;
-        let candidate = self.start.checked_add(delta).ok_or_else(overflow)?;
-        let target = self.local_start.checked_add(delta).ok_or_else(overflow)?;
-        let shifted = if Self::local(self.zone, candidate)? == target {
-            candidate
-        } else {
-            self.zone.local_to_utc::<TimestampMicrosecondType>(target)?
+        // Spark converts to timestamp micros only after adding the elapsed
+        // hours. Either the start or those hours can offset a large day count.
+        let micros = |value: i128| {
+            i64::try_from(value).map_err(|_| exec_datafusion_err!("long overflow"))
         };
-        let elapsed = i64::from(i)
-            .checked_mul(self.elapsed)
-            .ok_or_else(overflow)?;
-        shifted.checked_add(elapsed).ok_or_else(overflow)
+        let i = i128::from(i);
+        let delta = i * i128::from(self.days) * i128::from(MICROSECONDS_IN_DAY);
+        let mut shifted = i128::from(self.start) + delta;
+        if self.zone.fixed_offset_seconds().is_none() {
+            // In an overlap, keep the original offset if it is still valid.
+            let target = micros(i128::from(self.local_start) + delta)?;
+            if Self::local(self.zone, micros(shifted)?)? != target {
+                shifted = i128::from(
+                    self.zone.local_to_utc::<TimestampMicrosecondType>(target)?,
+                );
+            }
+        }
+        micros(shifted + i * i128::from(self.elapsed))
     }
 
     fn len(&self) -> Result<i32> {
@@ -731,9 +732,7 @@ impl DayTimeStep {
         expr: &Expr,
         input: Option<&datafusion_expr::LogicalPlan>,
     ) -> bool {
-        use datafusion::functions_aggregate::min_max::{Max, Min};
         use datafusion_expr::Operator;
-        use datafusion_functions::core::coalesce::CoalesceFunc;
         match expr {
             Expr::Literal(ScalarValue::IntervalMonthDayNano(Some(v)), _) => v.months == 0,
             Expr::Literal(v, _) => v.is_null(),
@@ -746,19 +745,26 @@ impl DayTimeStep {
                 c.when_then_expr.iter().all(|(_, v)| self.check(v, input))
                     && c.else_expr.as_ref().is_none_or(|v| self.check(v, input))
             }
-            Expr::ScalarFunction(f) if f.func.inner().is::<CoalesceFunc>() => {
-                f.args.iter().all(|arg| self.check(arg, input))
-            }
-            Expr::AggregateFunction(f)
-                if f.func.inner().is::<Min>() || f.func.inner().is::<Max>() =>
-            {
-                f.params
-                    .args
-                    .first()
-                    .is_some_and(|arg| self.check(arg, input))
-            }
-            Expr::Cast(c) if matches!(c.expr.as_ref(), Expr::Literal(v, _) if v.is_null()) => {
-                true
+            Expr::ScalarFunction(f) => self.arguments(&f.args, input),
+            Expr::AggregateFunction(f) => self.arguments(&f.params.args, input),
+            Expr::WindowFunction(f) => self.arguments(&f.params.args, input),
+            Expr::ScalarSubquery(s) => self.column(&s.subquery, 0),
+            // Coercion can put a Duration in the same Arrow representation
+            // as an interval literal before arithmetic or selection.
+            Expr::Cast(c) => {
+                let empty = datafusion_common::DFSchema::empty();
+                let schema = input.map_or(&empty, |p| p.schema().as_ref());
+                match c.expr.get_type(schema) {
+                    Ok(
+                        DataType::Duration(_)
+                        | DataType::Interval(IntervalUnit::DayTime)
+                        | DataType::Null,
+                    ) => true,
+                    Ok(DataType::Interval(IntervalUnit::MonthDayNano)) => {
+                        self.check(&c.expr, input)
+                    }
+                    _ => matches!(c.expr.as_ref(), Expr::Literal(v, _) if v.is_null()),
+                }
             }
             Expr::Column(c) => {
                 let Some(plan) = input else { return false };
@@ -771,6 +777,42 @@ impl DayTimeStep {
         }
     }
 
+    // Follow interval values, not predicates, offsets or ordering keys. A
+    // selector preserves day-time semantics only if all its interval inputs
+    // do. Constructors such as make_interval take numbers, not intervals.
+    fn arguments(
+        &mut self,
+        args: &[Expr],
+        input: Option<&datafusion_expr::LogicalPlan>,
+    ) -> bool {
+        let empty = datafusion_common::DFSchema::empty();
+        let schema = input.map_or(&empty, |p| p.schema().as_ref());
+        // A selector may read the interval from an array, map or struct.
+        fn contains_interval(t: &DataType) -> bool {
+            match datafusion_common::utils::base_type(t) {
+                DataType::Interval(IntervalUnit::MonthDayNano) => true,
+                DataType::Map(f, _) => contains_interval(f.data_type()),
+                DataType::Struct(fields) => {
+                    fields.iter().any(|f| contains_interval(f.data_type()))
+                }
+                _ => false,
+            }
+        }
+        let mut found = false;
+        for arg in args {
+            let Ok(t) = arg.get_type(schema) else {
+                return false;
+            };
+            if contains_interval(&t) {
+                if !self.check(arg, input) {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        found
+    }
+
     fn column(&mut self, plan: &datafusion_expr::LogicalPlan, i: usize) -> bool {
         use datafusion_expr::{LogicalPlan, logical_plan::Distinct};
         let key = (std::ptr::from_ref(plan), i);
@@ -779,6 +821,17 @@ impl DayTimeStep {
         }
         let result = match plan {
             LogicalPlan::Distinct(Distinct::All(p)) => self.column(p, i),
+            LogicalPlan::Window(w) => {
+                // Window appends its results after the unchanged input fields.
+                let width = w.input.schema().fields().len();
+                if i < width {
+                    self.column(&w.input, i)
+                } else {
+                    w.window_expr
+                        .get(i - width)
+                        .is_some_and(|e| self.check(e, Some(&w.input)))
+                }
+            }
             LogicalPlan::Aggregate(a) => {
                 plan.columnized_output_exprs().is_ok_and(|exprs| {
                     exprs

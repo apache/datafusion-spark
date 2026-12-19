@@ -98,6 +98,55 @@ SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', make_interval(0, 0, 0, 0, 
 statement ok
 SET datafusion.execution.time_zone = 'America/Los_Angeles';
 
+# A window preserves both its input step and the interval selected by MAX.
+# Both still mean two whole days, even across the fall transition.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', s),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', max(s) OVER ())
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-04, 2024-11-06]
+
+# IFNULL must distinguish day-time inputs from calendar inputs.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', ifnull(s, s)),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', ifnull(c, c))
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s,
+             make_interval(0, 0, 0, 1, 24) AS c) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-04', max(s) OVER ())
+FROM (SELECT INTERVAL '24' HOUR AS s) t;
+----
+[2024-11-02, 2024-11-03, 2024-11-04]
+
+# Coercion to MonthDayNano must preserve a day-time duration.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', INTERVAL '1' DAY + make_dt_interval(0, 24)),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', ifnull(make_dt_interval(1, 24), INTERVAL '1' DAY));
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-04, 2024-11-06]
+
+# Access through a map keeps the distinction between the two step kinds.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', map(0, s)[0]),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', map(0, c)[0])
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s,
+             make_interval(0, 0, 0, 1, 24) AS c) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
+# IF requires simplification to CASE (https://github.com/apache/datafusion-spark/issues/305).
+skipif evaluate
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06',
+                if(id = 0, INTERVAL '1' DAY + INTERVAL '24' HOUR, INTERVAL '1' DAY))
+FROM range(0, 1) AS t(id);
+----
+[2024-11-02, 2024-11-04, 2024-11-06]
+
 # One calendar day plus 24 elapsed hours lands at 23:00 on November 3.
 # Two calendar days and a 48-hour day-time interval land at midnight on November 4.
 query ?
@@ -126,8 +175,22 @@ SELECT sequence(DATE '2024-03-12', DATE '2024-03-08', make_interval(0, 0, 0, -1,
 ----
 [2024-03-12, 2024-03-09, 2024-03-08]
 
+# The day delta exceeds i64 micros but both zone lookups are in range.
+query I
+SELECT size(sequence(date_from_unix_date(-20000000), DATE '1970-01-01',
+                     make_interval(0, 0, 0, 106751992, -24)));
+----
+1
+
 statement ok
 RESET datafusion.execution.time_zone;
+
+# In UTC, subtracting 24 elapsed hours brings the first excluded instant
+# back into range even though the calendar addition alone overflows.
+query ?
+SELECT sequence(DATE '1970-01-01', DATE '1970-01-04', make_interval(0, 0, 0, 106751992, -24));
+----
+[1970-01-01]
 
 # Unlike a pure DATE step, Spark evaluates the first excluded instant too.
 statement error long overflow
