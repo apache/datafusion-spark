@@ -787,6 +787,18 @@ impl DayTimeStep {
                 Ok(DataType::Interval(IntervalUnit::MonthDayNano)) => {
                     self.check(&c.expr, input)
                 }
+                // Coercing an array of entries can widen just the key
+                // by casting the whole struct. Follow an unchanged field
+                // only when the cast keeps its name, position and type.
+                Ok(DataType::Struct(from))
+                    if let DataType::Struct(to) = c.field.data_type()
+                        && let Some(&i) = self.fields.last()
+                        && let (Some(src), Some(dst)) = (from.get(i), to.get(i))
+                        && src.name() == dst.name()
+                        && src.data_type() == dst.data_type() =>
+                {
+                    self.check(&c.expr, input)
+                }
                 _ => matches!(c.expr.as_ref(), Expr::Literal(v, _) if v.is_null()),
             },
             Expr::Column(c) => input.iter().any(|plan| {
