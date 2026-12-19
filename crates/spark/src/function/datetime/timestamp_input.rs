@@ -401,7 +401,14 @@ impl TimestampLiterals {
             let name = names.save(&expr);
             let result = expr.transform_up(|expr| {
                 *volatile |= expr.is_volatile_node();
-                if filter && let Some(value) = Self::fold_rand_comparison(&expr) {
+                // EXISTS can appear inside a projection or an OR, where
+                // DataFusion cannot turn it into a semi join. Its SELECT
+                // list is still unused, even if the input is empty.
+                if let Expr::Exists(mut e) = expr {
+                    let changed = Self::prune_exists(&mut e.subquery.subquery)?;
+                    return Ok(Transformed::new_transformed(Expr::Exists(e), changed));
+                }
+                if filter && let Some(value) = Self::fold_rand_comparison(&expr, config) {
                     return Ok(Transformed::yes(value));
                 }
                 let Some(start) = Self::timestamp_start(&expr) else {
@@ -413,9 +420,38 @@ impl TimestampLiterals {
         })
     }
 
+    fn prune_exists(plan: &mut Arc<LogicalPlan>) -> Result<bool> {
+        match plan.as_ref() {
+            LogicalPlan::Projection(p)
+                if !Self::is_local(plan)
+                    && Self::node_contains(plan, |e| {
+                        Self::timestamp_start(e).is_some()
+                    })? =>
+            {
+                // A mark join may still request the first output column.
+                // Give it a literal instead of exposing an input column.
+                let output = datafusion_expr::logical_plan::Projection::try_new(
+                    vec![datafusion_expr::lit(1)],
+                    Arc::clone(&p.input),
+                )?;
+                *plan = Arc::new(LogicalPlan::Projection(output));
+                Ok(true)
+            }
+            LogicalPlan::Limit(l) => {
+                let mut limit = l.clone();
+                if Self::prune_exists(&mut limit.input)? {
+                    *plan = Arc::new(LogicalPlan::Limit(limit));
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
     // Spark's OptimizeRand removes inequalities outside [0, 1). Inside
     // that range a filter stays volatile, even at the last double below 1.
-    fn fold_rand_comparison(expr: &Expr) -> Option<Expr> {
+    fn fold_rand_comparison(expr: &Expr, config: &ConfigOptions) -> Option<Expr> {
         use datafusion::optimizer::simplify_expressions::ExprSimplifier;
         use datafusion_expr::{
             Operator::{Gt, GtEq, Lt, LtEq},
@@ -436,13 +472,24 @@ impl TimestampLiterals {
         } else {
             return None;
         };
-        if !matches!(op, Gt | GtEq | Lt | LtEq)
-            || bound.is_volatile()
-            || bound.any_column_refs()
-        {
+        // Only reduce literal arithmetic and coercions here. In
+        // particular, timestamp calls need their own ANSI checks.
+        let unsupported = |e: &Expr| {
+            Ok(!matches!(
+                e,
+                Expr::Literal(_, _)
+                    | Expr::Cast(_)
+                    | Expr::Negative(_)
+                    | Expr::BinaryExpr(_)
+            ))
+        };
+        if !matches!(op, Gt | GtEq | Lt | LtEq) || bound.exists(unsupported).ok()? {
             return None;
         }
-        let bound = ExprSimplifier::new(Default::default())
+        let context = datafusion_expr::simplify::SimplifyContext::builder()
+            .with_config_options(Arc::new(config.clone()))
+            .build();
+        let bound = ExprSimplifier::new(context)
             .simplify(bound.as_ref().clone())
             .ok()?;
         let value = match bound.as_literal()? {

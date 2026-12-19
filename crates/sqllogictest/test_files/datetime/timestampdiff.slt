@@ -1341,6 +1341,71 @@ query error CAST_INVALID_INPUT
 SELECT timestampdiff('DAY', timestamp_micros(0), 'bad')
 FROM range(0, 1) t(id) WHERE id > 2;
 
+# An EXISTS projection is unused even outside a top-level filter.
+query I
+SELECT 1 WHERE 1 = 0 OR EXISTS (
+    SELECT timestampdiff('DAY', 'bad', timestamp_micros(0)) FROM range(0, 1) t(id)
+);
+----
+1
+
+query I
+SELECT CAST(EXISTS (
+    SELECT timestampdiff('DAY', 'bad', timestamp_micros(0)) FROM range(0, 0) t(id)
+) AS INT);
+----
+0
+
+query I
+SELECT CAST(EXISTS (
+    SELECT timestampdiff('DAY', 'bad', timestamp_micros(id)) FROM range(0, 1) t(id)
+) AS INT);
+----
+1
+
+query I
+SELECT CAST(EXISTS (
+    SELECT timestampadd('DAY', 'bad', timestamp_micros(0)) FROM range(0, 1) t(id)
+    LIMIT 1 OFFSET 1
+) AS INT);
+----
+0
+
+# Local values are evaluated early. A sort can also read the projection.
+query error CAST_INVALID_INPUT
+SELECT CAST(EXISTS (
+    SELECT timestampdiff('DAY', 'bad', timestamp_micros(0)) FROM (VALUES (0)) t(id)
+) AS INT);
+
+query error CAST_INVALID_INPUT
+SELECT CAST(EXISTS (
+    SELECT timestampdiff('DAY', 'bad', timestamp_micros(0)) AS d FROM range(0, 2) t(id)
+    ORDER BY d LIMIT 1
+) AS INT);
+
+# RAND is in [0, 1). These bounds are 8 and -7 in Los Angeles, but
+# 0 and 1 in UTC. Folding them with the wrong session changes both rows.
+statement ok
+SET datafusion.execution.time_zone = 'America/Los_Angeles';
+
+query I
+SELECT 1 FROM range(0, 1) t(id)
+WHERE rand() < timestampdiff('HOUR', timestamp_micros(0), '1970-01-01');
+----
+1
+
+query I
+SELECT 1 FROM range(0, 1) t(id)
+WHERE rand() < timestampdiff('HOUR', '1970-01-01', timestamp_micros(3600000000));
+----
+
+query error CAST_INVALID_INPUT
+SELECT 1 FROM range(0, 1) t(id)
+WHERE rand() < timestampdiff('DAY', 'bad', timestamp_micros(0));
+
+statement ok
+SET datafusion.execution.time_zone = 'UTC';
+
 statement ok
 SET datafusion.execution.enable_ansi_mode = false;
 
