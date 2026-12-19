@@ -278,6 +278,147 @@ SELECT timestampdiff('DAY', nullif(timestampadd('DAY', 1, concat('oops', CAST(id
                      '2001-01-01')
 FROM range(0, 1) t(id);
 
+# A projected value can still fail. Folding NULLIF(e, e) would also
+# discard the projection that produces e.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', nullif(e, e), '2020-01-01')
+FROM (SELECT timestampadd('DAY', 1, concat('oops', CAST(id AS STRING))) AS e
+      FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', '2020-01-01', nullif(e, e))
+FROM (SELECT timestampadd('DAY', 1, concat('oops', CAST(id AS STRING))) AS e
+      FROM range(0, 1) t(id)) u;
+
+# An explicit cast reports Arrow's timestamp parser error in DataFusion.
+query error (CAST_INVALID_INPUT|Error parsing timestamp from 'oops0')
+SELECT timestampdiff('DAY', nullif(e, e), '2020-01-01')
+FROM (SELECT CAST(concat('oops', CAST(id AS STRING)) AS TIMESTAMP) AS e
+      FROM range(0, 1) t(id)) u;
+
+# Reading a range column is safe. The string cast preserves the NULL.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+    CAST(nullif(id, id) AS STRING)) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+# Spark removes the equality on non-nullable integer expressions.
+query II
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CAST(nullif(id + 1, id + 1) AS STRING)) END,
+       CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CAST(nullif(CAST(id AS INT), CAST(id AS INT)) AS STRING)) END
+FROM range(0, 1) t(id);
+----
+NULL NULL
+
+# Without an enclosing conditional Spark 4 evaluates the narrowing cast.
+# xfail spark<4.0: intended: Spark 3.5 inlines NULLIF before evaluating the cast.
+query error (?i)overflow|out of bounds|out of range|cast error
+SELECT timestampdiff('DAY', '2024-01-01',
+    CAST(nullif(CAST(id AS TINYINT), CAST(id AS TINYINT)) AS STRING))
+FROM range(128, 129) t(id);
+
+query I
+SELECT CASE WHEN id = 128 THEN timestampdiff('DAY', '2024-01-01',
+    CAST(nullif(CAST(id AS TINYINT), CAST(id AS TINYINT)) AS STRING)) END
+FROM range(128, 129) t(id);
+----
+NULL
+
+# The projected integer is non-nullable in Spark. Its self-comparison
+# can disappear before the expression that produces it is evaluated.
+query II
+SELECT CASE WHEN id = 128 THEN timestampdiff('DAY', 'bad',
+           nullif(CAST(e AS STRING), CAST(e AS STRING))) END,
+       timestampdiff('DAY', '2024-01-01', CAST(nullif(e, e) AS STRING))
+FROM (SELECT id, CAST(id AS TINYINT) AS e FROM range(128, 129) t(id)) u;
+----
+NULL NULL
+
+query I
+SELECT timestampdiff('DAY', nullif(e, e), '2020-01-01')
+FROM (SELECT timestampadd('DAY', id + 9223372036854775807, timestamp_micros(id)) AS e
+      FROM range(1, 2) t(id)) u;
+----
+NULL
+
+# Coercing a projected string preserves the result of pruning NULLIF.
+query I
+SELECT CASE id WHEN 0 THEN timestampdiff('DAY', 'bad', s) END
+FROM (SELECT id, nullif('a', 'a') AS s FROM range(0, 1) t(id)) u;
+----
+NULL
+
+# Simple CASE and a nested searched CASE both depend on the row.
+# The inner operands become NULL before the deferred cast is needed.
+query II
+SELECT CASE id WHEN 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN id IS NULL THEN 'x' END) END,
+       CASE id WHEN 0 THEN timestampdiff('DAY', 'bad', nullif('a', 'a')) END
+FROM range(0, 1) t(id);
+----
+NULL NULL
+
+query II
+SELECT CASE WHEN true THEN CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN id IS NULL THEN 'x' END) END END,
+       CASE WHEN true THEN CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           nullif('a', 'a')) END END
+FROM range(0, 1) t(id);
+----
+NULL NULL
+
+# Spark can simplify equal comparisons and boolean constants without
+# evaluating the failed timestamp cast. An arbitrary comparison differs.
+query IIII
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN 1 != 1 THEN 'bad' END) END,
+       CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN true AND false THEN 'bad' END) END,
+       CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN true OR false THEN CAST(NULL AS STRING) ELSE 'bad' END) END,
+       CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN CAST(1 AS INT) = 1 THEN CAST(NULL AS STRING) ELSE 'bad' END) END
+FROM range(0, 1) t(id);
+----
+NULL NULL NULL NULL
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN 1 = 2 THEN 'bad' END) END
+FROM range(0, 1) t(id);
+
+# A constant CASE can select NULL. NVL2 with two NULL results also
+# simplifies without evaluating the first timestamp argument.
+query II
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE 1 WHEN 1 THEN CAST(NULL AS STRING) ELSE 'foo' END) END,
+       CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           nvl2(NULL, CAST(NULL AS STRING), CAST(NULL AS STRING))) END
+FROM range(0, 1) t(id);
+----
+NULL NULL
+
+# Unlike identical arms, distinct NVL2 results still require folding the test.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+    nvl2(CAST(NULL AS STRING), 'valid', CAST(NULL AS STRING))) END
+FROM range(0, 1) t(id);
+
+# One NULL alternative cannot determine the result. TRY_CAST must run.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+    coalesce(NULL, TRY_CAST('x' AS TIMESTAMP))) END
+FROM range(0, 1) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+    nvl(TRY_CAST('x' AS TIMESTAMP), NULL)) END
+FROM range(0, 1) t(id);
+
 # The conditional can defer a failed fold while NULLIF is expanded.
 # A constant TRY_CAST, however, becomes NULL only after the first cast.
 query error CAST_INVALID_INPUT
@@ -294,6 +435,11 @@ query error CAST_INVALID_INPUT
 SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
     TRY_CAST(nullif('x', 'y') AS TIMESTAMP)) END
 FROM range(0, 1) t(id);
+
+# A constant start is folded independently of the rows on the right.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(id))
+FROM range(0, 0) t(id);
 
 # Spark discards an unused projection or LIMIT 0 before folding the end cast.
 query I
@@ -369,6 +515,44 @@ SELECT k, d, m FROM (
 ) z WHERE d IS NULL;
 ----
 0 NULL 0
+
+# Pruning r may inline s. Special timestamp strings only apply to
+# foldable arguments in the original plan, so this column must fail.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', s, timestamp_micros(0)) FROM (
+    SELECT 'epoch' AS s, rand() AS r FROM (
+        SELECT id FROM range(0, 1) t(id)
+        UNION ALL
+        SELECT id FROM range(1, 2) t(id)
+    ) u
+);
+
+# Both parents discard r. The first branch simplifies to NULL before
+# the cast of 'bad' and only the second branch contributes to count(d).
+query I rowsort
+SELECT d FROM (
+    SELECT timestampdiff('DAY', q, ts) AS d, (SELECT rand() FROM range(0, 1) g(id)) AS r
+    FROM (
+        SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) AS t(id)
+        UNION ALL
+        SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+    ) u
+) t;
+----
+0
+NULL
+
+query I
+SELECT count(d) FROM (
+    SELECT timestampdiff('DAY', q, ts) AS d, (SELECT rand() FROM range(0, 1) g(id)) AS r
+    FROM (
+        SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) AS t(id)
+        UNION ALL
+        SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+    ) u
+) t;
+----
+1
 
 # Spark leaves the volatile projection above UNION. The first cast
 # sees 'bad' even though that branch's end is NULL.

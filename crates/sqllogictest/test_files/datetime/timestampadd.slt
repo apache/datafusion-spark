@@ -243,6 +243,12 @@ SELECT timestampadd('DAY', 'bad', TRY_CAST('x' AS TIMESTAMP));
 query error CAST_INVALID_INPUT
 SELECT timestampadd('DAY', 'bad', if(true, CAST(NULL AS STRING), 'a'));
 
+# The quantity cast fails before TRY_CAST supplies the remaining NULL.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN unix_micros(timestampadd('DAY', 'bad',
+    coalesce(CAST(NULL AS TIMESTAMP), TRY_CAST('x' AS TIMESTAMP)))) END
+FROM range(0, 1) t(id);
+
 # A separate scalar subquery must not change the casts in either branch.
 query III
 SELECT k, unix_micros(timestampadd('DAY', q, ts)), (SELECT max(id) FROM range(0, 1) r(id))

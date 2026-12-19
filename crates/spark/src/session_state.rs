@@ -87,10 +87,6 @@ impl SessionStateBuilderSpark for SessionStateBuilder {
             extensions.insert(SparkOptions::default());
         }
 
-        self = self.with_analyzer_rule(Arc::new(
-            crate::function::datetime::timestamp_input::TimestampLiterals,
-        ));
-
         self.expr_planners()
             .get_or_insert_with(Vec::new)
             // planners are evaluated in order of insertion. Push Apache Spark function planner to the front
@@ -117,7 +113,11 @@ impl SessionStateBuilderSpark for SessionStateBuilder {
                     .map(|f| (f.name().to_string(), f)),
             );
 
-        self
+        // Run after rules that need the original arguments. This rule may
+        // prune projections and inline columns containing special strings.
+        self.with_analyzer_rule(Arc::new(
+            crate::function::datetime::timestamp_input::TimestampLiterals,
+        ))
     }
 }
 
