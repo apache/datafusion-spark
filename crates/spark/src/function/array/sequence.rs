@@ -776,37 +776,52 @@ impl DayTimeStep {
             Expr::AggregateFunction(f) => self.arguments(&f.params.args, input),
             Expr::WindowFunction(f) => self.arguments(&f.params.args, input),
             Expr::ScalarSubquery(s) => self.column(&s.subquery, 0),
-            // Coercion can put a Duration in the same Arrow representation
-            // as an interval literal before arithmetic or selection.
-            Expr::Cast(c) => match Self::data_type(&c.expr, input) {
-                Ok(
-                    DataType::Duration(_)
-                    | DataType::Interval(IntervalUnit::DayTime)
-                    | DataType::Null,
-                ) => true,
-                Ok(DataType::Interval(IntervalUnit::MonthDayNano)) => {
-                    self.check(&c.expr, input)
+            Expr::Cast(c) => {
+                let Ok(from) = Self::data_type(&c.expr, input) else {
+                    return false;
+                };
+                match Self::cast_source(&from, c.field.data_type(), &self.fields) {
+                    Some(
+                        DataType::Null
+                        | DataType::Duration(_)
+                        | DataType::Interval(IntervalUnit::DayTime),
+                    ) => true,
+                    Some(DataType::Interval(IntervalUnit::MonthDayNano)) => {
+                        self.check(&c.expr, input)
+                    }
+                    _ => matches!(c.expr.as_ref(), Expr::Literal(v, _) if v.is_null()),
                 }
-                // Coercing an array of entries can widen just the key
-                // by casting the whole struct. Follow an unchanged field
-                // only when the cast keeps its name, position and type.
-                Ok(DataType::Struct(from))
-                    if let DataType::Struct(to) = c.field.data_type()
-                        && let Some(&i) = self.fields.last()
-                        && let (Some(src), Some(dst)) = (from.get(i), to.get(i))
-                        && src.name() == dst.name()
-                        && src.data_type() == dst.data_type() =>
-                {
-                    self.check(&c.expr, input)
-                }
-                _ => matches!(c.expr.as_ref(), Expr::Literal(v, _) if v.is_null()),
-            },
+            }
             Expr::Column(c) => input.iter().any(|plan| {
                 plan.schema()
                     .index_of_column(c)
                     .is_ok_and(|i| self.column(plan, i))
             }),
             _ => false,
+        }
+    }
+
+    // Coercion may cast an entire container just to widen a key or a
+    // sibling field. Follow only the selected step through that cast.
+    // Lists preserve the path, and maps store a struct of key and value.
+    fn cast_source(from: &DataType, to: &DataType, path: &[usize]) -> Option<DataType> {
+        use datafusion_common::utils::base_type;
+        match (base_type(from), base_type(to)) {
+            (DataType::Null, _) => Some(DataType::Null),
+            (DataType::Map(src, _), DataType::Map(dst, _)) => {
+                Self::cast_source(src.data_type(), dst.data_type(), path)
+            }
+            (DataType::Struct(src), DataType::Struct(dst)) => {
+                let (&i, rest) = path.split_last()?;
+                let (a, b) = (src.get(i)?, dst.get(i)?);
+                // Arrow can reorder struct fields by name.
+                if a.name() != b.name() {
+                    return None;
+                }
+                Self::cast_source(a.data_type(), b.data_type(), rest)
+            }
+            (src, _) if path.is_empty() => Some(src),
+            _ => None,
         }
     }
 

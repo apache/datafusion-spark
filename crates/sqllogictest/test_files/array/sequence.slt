@@ -158,6 +158,43 @@ FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s,
 ----
 [2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
 
+# A cast on the NULL branch of CASE must not change the selected
+# interval from two whole days to a calendar day plus 24 hours.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06',
+                (CASE WHEN true THEN map(1, s) ELSE map(1, NULL) END)[1]),
+       sequence(DATE '2024-11-02', DATE '2024-11-06',
+                (CASE WHEN true THEN map(1, c) ELSE map(1, NULL) END)[1])
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s,
+             make_interval(0, 0, 0, 1, 24) AS c) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
+# A NULL-only map value or struct field also preserves a 24-hour step.
+query ??
+SELECT sequence(DATE '2024-01-01', DATE '2024-01-03',
+                coalesce(map(1, s), map(1, NULL))[1]),
+       sequence(DATE '2024-01-01', DATE '2024-01-03',
+                (CASE WHEN true THEN named_struct('step', s)
+                      ELSE named_struct('step', NULL) END)['step'])
+FROM (SELECT INTERVAL '24' HOUR AS s) t;
+----
+[2024-01-01, 2024-01-02, 2024-01-03] [2024-01-01, 2024-01-02, 2024-01-03]
+
+# Widening an entry key casts the whole array. Widening a sibling
+# field casts the whole entry. Neither changes the selected step.
+query ??
+SELECT sequence(DATE '2024-01-01', DATE '2024-01-03',
+                map_from_entries(CASE WHEN true THEN array(struct(CAST(1 AS BIGINT), s))
+                                      ELSE array(struct(CAST(2 AS INT), s)) END)[1]),
+       sequence(DATE '2024-01-01', DATE '2024-01-03',
+                map_from_entries(array(
+                    struct(1, named_struct('s', s, 'a', CAST(1 AS BIGINT))),
+                    struct(2, named_struct('s', s, 'a', CAST(2 AS INT)))))[1]['s'])
+FROM (SELECT INTERVAL '24' HOUR AS s) t;
+----
+[2024-01-01, 2024-01-02, 2024-01-03] [2024-01-01, 2024-01-02, 2024-01-03]
+
 # arrays_zip supplies the outer entry struct. Selecting its value must
 # leave the inner field index for the struct containing the actual step.
 query ??
