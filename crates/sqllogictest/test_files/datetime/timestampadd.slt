@@ -225,6 +225,31 @@ query error CAST_INVALID_INPUT
 SELECT timestampadd('DAY', concat('bad', CAST(id AS STRING)), nullif('x', 'x'))
 FROM (VALUES (0), (1)) AS t(id);
 
+# An explicit NULL makes substring NULL before Spark folds its other
+# arguments. TRY_CAST and IF yield NULL only after the first cast runs.
+query P
+SELECT timestampadd('DAY', 'bad', substring(NULL, nullif(0, 0), 1));
+----
+NULL
+
+query error CAST_INVALID_INPUT
+SELECT timestampadd('DAY', 'bad', TRY_CAST('x' AS TIMESTAMP));
+
+query error CAST_INVALID_INPUT
+SELECT timestampadd('DAY', 'bad', if(true, CAST(NULL AS STRING), 'a'));
+
+# A separate scalar subquery must not change the casts in either branch.
+query III
+SELECT k, unix_micros(timestampadd('DAY', q, ts)), (SELECT max(id) FROM range(0, 1) r(id))
+FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) AS t(id)
+    UNION ALL
+    SELECT id, '1', timestamp_micros(0) FROM range(1, 2) AS t(id)
+) u ORDER BY k;
+----
+0 NULL 0
+1 86400000000 0
+
 # An unreachable concat does not prevent folding the timestamp to NULL.
 query P
 SELECT timestampadd('DAY', concat('bad', CAST(id AS STRING)),

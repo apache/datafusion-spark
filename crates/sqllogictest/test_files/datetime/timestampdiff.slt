@@ -208,6 +208,89 @@ FROM range(0, 2) AS t(id);
 NULL
 NULL
 
+# An explicit NULL makes substring NULL before Spark folds its other
+# arguments. TRY_CAST and IF yield NULL only after the first cast runs.
+query I
+SELECT timestampdiff('DAY', 'bad', substring(NULL, nullif(0, 0), 1));
+----
+NULL
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', TRY_CAST('x' AS TIMESTAMP));
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', if(true, CAST(NULL AS STRING), 'a'));
+
+# Inlining the projected constant still leaves a foldable first cast.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', q, CASE WHEN true THEN CAST(NULL AS STRING) ELSE CAST(id AS STRING) END)
+FROM (SELECT id, 'bad' AS q FROM range(0, 1) t(id)) u;
+
+# The conditional references a column. The independent end cast folds first.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', CASE WHEN true THEN CAST(NULL AS STRING) ELSE CAST(id AS STRING) END, 'bad')
+FROM range(0, 1) t(id);
+
+# Inside an outer conditional Spark defers the failing fold. Pruning
+# the inner CASE then makes the call NULL before that cast executes.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY',
+    CASE WHEN true THEN CAST(NULL AS STRING) ELSE CAST(id AS STRING) END, 'bad') END
+FROM range(0, 1) t(id);
+----
+NULL
+
+# Spark folds constant casts under AND and OR even though execution
+# may short-circuit the predicate.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', CASE WHEN true THEN CAST(NULL AS STRING) ELSE CAST(id AS STRING) END) > 0 AND id > 0
+FROM range(0, 1) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', CASE WHEN true THEN CAST(NULL AS STRING) ELSE CAST(id AS STRING) END, 'bad') > 0 OR id > 0
+FROM range(0, 1) t(id);
+
+# Resolve the cast order in each UNION branch before folding TRY_CAST.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', q, TRY_CAST('x' AS TIMESTAMP)) FROM (
+    SELECT 'bad' AS q FROM range(0, 1) AS t(id)
+    UNION ALL
+    SELECT '1970-01-01' FROM range(1, 2) AS t(id)
+) u;
+
+# A separate scalar subquery and an unused random value must not change
+# which casts run in either branch.
+query III
+SELECT k, d, m FROM (
+    SELECT k, timestampdiff('DAY', q, ts) AS d, (SELECT max(id) FROM range(0, 1) r(id)) AS m
+    FROM (SELECT *, rand() AS r FROM (
+        SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) AS t(id)
+        UNION ALL
+        SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+    ) u) t
+) z WHERE d IS NULL;
+----
+0 NULL 0
+
+# LIMIT 2 cannot drop either row. The second LIMIT 2 must stay below the
+# filter. At most one selected row is valid regardless of union order.
+query II
+SELECT k, timestampdiff('DAY', q, ts) FROM (SELECT * FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) AS t(id)
+    UNION ALL
+    SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+) u LIMIT 2) z WHERE k >= 0 ORDER BY k;
+----
+0 NULL
+1 0
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', q, ts) FROM (SELECT * FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 2) AS t(id)
+    UNION ALL
+    SELECT id, '1970-01-01', timestamp_micros(0) FROM range(2, 3) AS t(id)
+) u LIMIT 2) z WHERE k >= 0;
+
 # Spark drops the unreachable concatenation before propagating NULL.
 query I
 SELECT timestampdiff('DAY', concat('bad', CAST(id AS STRING)),
