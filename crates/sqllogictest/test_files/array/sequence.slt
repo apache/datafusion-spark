@@ -131,7 +131,41 @@ SELECT sequence(d, DATE '2024-01-03', INTERVAL '2' DAY) FROM (VALUES ('2024-01-0
 [2024-01-01, 2024-01-03]
 NULL
 
-statement error Cannot cast string 'bad' to value of Int64 type
+# Spark reads the local calendar date without normalizing the suffix to UTC.
+query ?
+SELECT sequence(s, d) FROM (VALUES
+    ('2024-01-02 00:30:00+01:00', DATE '2024-01-01'),
+    ('2024', DATE '2024-01-01'), ('2024-01', DATE '2024-01-01')) t(s,d);
+----
+[2024-01-02, 2024-01-01]
+[2024-01-01]
+[2024-01-01]
+
+statement error CAST_INVALID_INPUT
+SELECT sequence(DATE '2024-01-01', '20240102');
+
+# Invalid strings must be cast in argument order.
+statement error CAST_INVALID_INPUT
+SELECT sequence('bad', CAST(NULL AS DATE));
+
+query ?
+SELECT sequence(d, s) FROM (VALUES (CAST(NULL AS DATE), 'bad'),
+    (DATE '2024-01-01', '2024-01-02')) t(d,s);
+----
+NULL
+[2024-01-01, 2024-01-02]
+
+query ?
+SELECT sequence(1, 2, chr(127) || '1');
+----
+[1, 2]
+
+query ?
+SELECT sequence(s, CAST(NULL AS STRING), CAST(1 AS BIGINT)) FROM (VALUES ('1')) t(s);
+----
+NULL
+
+statement error CAST_INVALID_INPUT
 SELECT sequence(CAST(1 AS INT), CAST(2 AS INT), 'bad');
 
 statement ok

@@ -11,17 +11,21 @@ use arrow::datatypes::{
     Int32Type, Int64Type, IntervalUnit,
 };
 use arrow::temporal_conversions::NANOSECONDS_IN_DAY;
-use datafusion_common::cast::{as_interval_mdn_array, as_primitive_array};
+use chrono::NaiveDate;
+use datafusion_common::cast::{
+    as_interval_mdn_array, as_primitive_array, as_string_view_array,
+};
 use datafusion_common::config::ConfigOptions;
-use datafusion_common::{Result, exec_datafusion_err, exec_err, plan_err};
+use datafusion_common::{Result, ScalarValue, exec_datafusion_err, exec_err, plan_err};
 use datafusion_expr::simplify::{ExprSimplifyResult, SimplifyContext};
 use datafusion_expr::{
-    ColumnarValue, Documentation, Expr, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
-    ScalarUDFImpl, Signature, Volatility,
+    ColumnarValue, Documentation, Expr, ExprSchemable, ReturnFieldArgs,
+    ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
 };
 use datafusion_macros::user_doc;
 use num_traits::AsPrimitive;
 
+use crate::SparkError;
 use crate::function::functions_nested_utils::make_scalar_function;
 use crate::function::nullability::SparkNullability;
 use crate::function::type_coercion::find_wider_common_type;
@@ -54,7 +58,7 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
         description = "Optional integer or whole-day interval. An integer step can be zero only when the bounds are equal."
     )
 )]
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SparkSequence {
     signature: Signature,
     ansi_mode: bool,
@@ -75,6 +79,28 @@ impl SparkSequence {
         Self {
             signature: Signature::user_defined(Volatility::Immutable),
             ansi_mode,
+        }
+    }
+
+    fn element_type(&self, types: &[DataType]) -> Result<DataType> {
+        if !matches!(types.len(), 2 | 3) {
+            return plan_err!("sequence expects two or three arguments");
+        }
+        // Spark widens the bounds together with an integral step. An interval
+        // is a distance between dates and does not participate in widening.
+        let interval = matches!(
+            find_wider_common_type(&types[2..], self.ansi_mode),
+            Some(DataType::Interval(_))
+        );
+        let operands = if interval { &types[..2] } else { types };
+        match find_wider_common_type(operands, self.ansi_mode) {
+            Some(t) if t.is_signed_integer() && !interval => Ok(t),
+            Some(DataType::Date32) if types.len() == 2 || interval => {
+                Ok(DataType::Date32)
+            }
+            _ => plan_err!(
+                "[DATATYPE_MISMATCH.SEQUENCE_WRONG_INPUT_TYPES] sequence requires integer arguments or DATE bounds and an optional interval"
+            ),
         }
     }
 }
@@ -99,36 +125,28 @@ impl ScalarUDFImpl for SparkSequence {
     }
 
     fn coerce_types(&self, types: &[DataType]) -> Result<Vec<DataType>> {
-        if !matches!(types.len(), 2 | 3) {
-            return plan_err!("sequence expects two or three arguments");
-        }
-        // Spark widens the bounds together with an integral step. An interval
-        // is a distance between dates and does not participate in widening.
-        let interval = matches!(
-            find_wider_common_type(&types[2..], self.ansi_mode),
-            Some(DataType::Interval(_))
-        );
-        let operands = if interval { &types[..2] } else { types };
-        match find_wider_common_type(operands, self.ansi_mode) {
-            Some(t) if t.is_signed_integer() && !interval => Ok(vec![t; types.len()]),
-            Some(DataType::Date32) if types.len() == 2 || interval => {
-                let mut result = vec![DataType::Date32; 2];
-                if interval {
-                    result.push(DataType::Interval(IntervalUnit::MonthDayNano));
+        let element = self.element_type(types)?;
+        // Preserve mixed strings for Spark's ANSI cast. An Arrow DATE cast
+        // normalizes time zone offsets before extracting the day.
+        Ok(types
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                if i == 2 && element == DataType::Date32 {
+                    DataType::Interval(IntervalUnit::MonthDayNano)
+                } else if string_input(t) {
+                    DataType::Utf8View
+                } else {
+                    element.clone()
                 }
-                Ok(result)
-            }
-            _ => plan_err!(
-                "[DATATYPE_MISMATCH.SEQUENCE_WRONG_INPUT_TYPES] sequence requires integer arguments or DATE bounds and an optional interval"
-            ),
-        }
+            })
+            .collect())
     }
 
     fn return_type(&self, arg_types: &[DataType]) -> Result<DataType> {
-        let types = self.coerce_types(arg_types)?;
         Ok(DataType::List(Arc::new(Field::new(
             "element",
-            types[0].clone(),
+            self.element_type(arg_types)?,
             false,
         ))))
     }
@@ -148,17 +166,21 @@ impl ScalarUDFImpl for SparkSequence {
             .iter()
             .position(|arg| matches!(arg, Expr::Literal(v, _) if v.is_null()))
         {
-            if args[..null]
-                .iter()
-                .all(|arg| matches!(arg, Expr::Literal(..) | Expr::Column(_)))
-            {
+            if args[..null].iter().all(|arg| {
+                matches!(arg, Expr::Literal(..) | Expr::Column(_))
+                    && arg.get_type(info.schema()).is_ok_and(|t| !t.is_string())
+            }) {
                 return NULLABILITY.simplify(self, args, info);
             }
             // A NULL stop still requires evaluating start, but never step.
-            // Both bounds already have the common type chosen with step.
-            if null == 1 && args.len() == 3 {
-                args.pop();
-                return Ok(ExprSimplifyResult::Simplified(super::sequence().call(args)));
+            // Keep the step's type because it may determine the element type.
+            if null == 1 && args.len() == 3 && !matches!(args[2], Expr::Literal(..)) {
+                args[2] = datafusion_expr::lit(ScalarValue::try_new_null(
+                    &args[2].get_type(info.schema())?,
+                )?);
+                return Ok(ExprSimplifyResult::Simplified(
+                    ScalarUDF::from(self.clone()).call(args),
+                ));
             }
         }
         Ok(ExprSimplifyResult::Original(args))
@@ -173,13 +195,34 @@ impl ScalarUDFImpl for SparkSequence {
         let DataType::List(field) = args.return_field.data_type() else {
             return exec_err!("sequence requires a list result");
         };
-        for (index, arg) in args.args.iter_mut().enumerate() {
+        for index in 0..args.args.len() {
+            let (prior, next) = args.args.split_at_mut(index);
+            let arg = &mut next[0];
             let target = if index == 2 && field.data_type() == &DataType::Date32 {
                 &DataType::Interval(IntervalUnit::MonthDayNano)
             } else {
                 field.data_type()
             };
-            if arg.data_type() != *target {
+            if string_input(&arg.data_type()) {
+                *arg = match target {
+                    DataType::Date32 => cast_string::<Date32Type>(
+                        arg,
+                        prior,
+                        args.number_rows,
+                        date_days,
+                    )?,
+                    DataType::Int64 => {
+                        cast_string::<Int64Type>(arg, prior, args.number_rows, |s| {
+                            s.parse().ok()
+                        })?
+                    }
+                    _ => {
+                        return exec_err!(
+                            "Unexpected sequence cast from string to {target}"
+                        );
+                    }
+                };
+            } else if arg.data_type() != *target {
                 *arg = arg.cast_to(target, None)?;
             }
         }
@@ -202,6 +245,99 @@ impl ScalarUDFImpl for SparkSequence {
             }
         })(&args.args)
     }
+}
+
+fn string_input(t: &DataType) -> bool {
+    match t {
+        DataType::Dictionary(_, value) => string_input(value),
+        _ => t.is_string(),
+    }
+}
+
+// String promotion occurs only in ANSI mode. Parse each scalar once and
+// ignore invalid values only where a preceding argument was already NULL.
+fn cast_string<T: ArrowPrimitiveType>(
+    arg: &ColumnarValue,
+    prior: &[ColumnarValue],
+    rows: usize,
+    parse: impl Fn(&str) -> Option<T::Native>,
+) -> Result<ColumnarValue> {
+    let skipped = |i| {
+        prior.iter().any(|v| match v {
+            ColumnarValue::Scalar(s) => s.is_null(),
+            ColumnarValue::Array(a) => i < a.len() && a.is_null(i),
+        })
+    };
+    let scalar = matches!(arg, ColumnarValue::Scalar(_));
+    let cast = |(i, v): (usize, Option<&str>)| {
+        let Some(raw) = v else { return Ok(None) };
+        let s = raw.trim_matches(|c: char| c <= ' ' || c == '\x7f');
+        if let Some(value) = parse(s) {
+            return Ok(Some(value));
+        }
+        let unused = if scalar {
+            (0..rows).all(skipped)
+        } else {
+            skipped(i)
+        };
+        if unused {
+            return Ok(None);
+        }
+        let value = format!("'{raw}'");
+        let from_type = "STRING".into();
+        Err(if T::DATA_TYPE == DataType::Date32 {
+            SparkError::InvalidInputInCastToDatetime {
+                value,
+                from_type,
+                to_type: "DATE".into(),
+            }
+        } else {
+            SparkError::CastInvalidValue {
+                value,
+                from_type,
+                to_type: "BIGINT".into(),
+            }
+        }
+        .into())
+    };
+    make_scalar_function(|arrays| {
+        let values = as_string_view_array(&arrays[0])?
+            .iter()
+            .enumerate()
+            .map(cast)
+            .collect::<Result<PrimitiveArray<T>>>()?;
+        Ok(Arc::new(values))
+    })(&[arg.cast_to(&DataType::Utf8View, None)?])
+}
+
+// SparkDateTimeUtils.stringToDate accepts partial dates and ignores the
+// suffix after a full date even when the suffix includes a time zone.
+fn date_days(s: &str) -> Option<i32> {
+    let (date, suffix) = s
+        .split_once([' ', 'T'])
+        .map_or((s, false), |(d, _)| (d, true));
+    let sign = if date.starts_with('-') { -1 } else { 1 };
+    let mut parts = date.strip_prefix(['+', '-']).unwrap_or(date).split('-');
+    let year = parts.next()?;
+    if !(4..=7).contains(&year.len()) || !year.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let year = sign * year.parse::<i32>().ok()?;
+    let mut part = || match parts.next() {
+        None if !suffix => Some(1),
+        Some(s) if s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit()) => {
+            s.parse().ok()
+        }
+        _ => None,
+    };
+    let d = NaiveDate::from_ymd_opt(year.rem_euclid(400), part()?, part()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    i32::try_from(
+        i64::from(year.div_euclid(400)) * 146_097 + i64::from(d.to_epoch_days()),
+    )
+    .ok()
 }
 
 /// Compute every offset before allocating the child array. Spark limits each
@@ -345,7 +481,9 @@ mod tests {
             Dictionary(Box::new(Int32), Box::new(Utf8)),
         ] {
             let args = [Int32, Int32, string];
-            assert_eq!(ansi.coerce_types(&args)?, vec![Int64; 3]);
+            assert_eq!(ansi.coerce_types(&args)?, vec![Int64, Int64, Utf8View]);
+            assert_eq!(ansi.element_type(&args)?, Int64);
+            assert_eq!(ansi.element_type(&[args[2].clone(), Date32])?, Date32);
             assert!(udf.coerce_types(&args).is_err());
         }
         assert!(ansi.coerce_types(&[Utf8, Utf8]).is_err());
