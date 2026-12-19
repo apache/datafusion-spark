@@ -650,7 +650,7 @@ impl Encoder for QuotedTextEncoder {
 }
 
 /// Floating point types that Spark serializes like Java's `Double.toString`.
-trait SparkFloat: Copy + LowerExp {
+trait SparkFloat: Copy + LowerExp + num_traits::Float {
     /// Java's text for a non-finite value (`NaN`, `Infinity`, `-Infinity`),
     /// or `None` if finite.
     fn non_finite_text(self) -> Option<&'static str>;
