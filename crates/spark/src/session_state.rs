@@ -93,6 +93,10 @@ impl SessionStateBuilderSpark for SessionStateBuilder {
             // to take precedence over others
             .insert(0, Arc::new(SparkFunctionPlanner));
 
+        self = self.with_analyzer_rule(Arc::new(
+            crate::function::array::sequence::SequenceDates,
+        ));
+
         self.scalar_functions()
             .get_or_insert_with(Vec::new)
             .extend(all_default_scalar_functions());

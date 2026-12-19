@@ -8,12 +8,468 @@
 # For more information, please see:
 #   https://github.com/apache/datafusion/issues/15914
 
-## Original Query: SELECT sequence(1, 5);
-## PySpark 3.5.5 Result: {'sequence(1, 5)': [1, 2, 3, 4, 5], 'typeof(sequence(1, 5))': 'array<int>', 'typeof(1)': 'int', 'typeof(5)': 'int'}
-#query
-#SELECT sequence(1::int, 5::int);
+query ?
+SELECT sequence(CAST(1 AS INT), CAST(5 AS INT));
+----
+[1, 2, 3, 4, 5]
 
-## Original Query: SELECT sequence(5, 1);
-## PySpark 3.5.5 Result: {'sequence(5, 1)': [5, 4, 3, 2, 1], 'typeof(sequence(5, 1))': 'array<int>', 'typeof(5)': 'int', 'typeof(1)': 'int'}
-#query
-#SELECT sequence(5::int, 1::int);
+query ?
+SELECT sequence(CAST(5 AS INT), CAST(1 AS INT));
+----
+[5, 4, 3, 2, 1]
+
+query ?
+SELECT sequence(CAST(-128 AS TINYINT), CAST(127 AS TINYINT), CAST(100 AS TINYINT));
+----
+[-128, -28, 72]
+
+query ?
+SELECT sequence(CAST(1 AS TINYINT), CAST(5 AS SMALLINT), CAST(2 AS INT));
+----
+[1, 3, 5]
+
+query ?
+SELECT sequence(CAST(a AS BIGINT), CAST(b AS BIGINT), CAST(s AS BIGINT))
+FROM (VALUES (1, 6, 2), (5, 1, -2), (2, 2, 0), (NULL, 4, 0), (2, NULL, 1), (1, 1, NULL)) AS t(a, b, s);
+----
+[1, 3, 5]
+[5, 3, 1]
+[2]
+NULL
+NULL
+NULL
+
+query ?
+SELECT sequence(CAST(a AS SMALLINT), CAST(2 AS SMALLINT))
+FROM (VALUES (1), (4), (NULL)) AS t(a);
+----
+[1, 2]
+[4, 3, 2]
+NULL
+
+query ?
+SELECT sequence(DATE '2024-02-02', DATE '2024-01-31');
+----
+[2024-02-02, 2024-02-01, 2024-01-31]
+
+query ?
+SELECT sequence(d, DATE '2024-03-03', INTERVAL '2' DAY)
+FROM (VALUES (DATE '2024-02-28'), (DATE '2024-03-02'), (NULL)) AS t(d);
+----
+[2024-02-28, 2024-03-01, 2024-03-03]
+[2024-03-02]
+NULL
+
+query ?
+SELECT sequence(DATE '2024-02-01', DATE '2024-02-07', INTERVAL '48' HOUR);
+----
+[2024-02-01, 2024-02-03, 2024-02-05, 2024-02-07]
+
+# SQL day-time intervals count whole days, even through a projection.
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-04', step)
+FROM (VALUES (INTERVAL '24' HOUR), (INTERVAL '48' HOUR)) t(step);
+----
+[2024-11-02, 2024-11-03, 2024-11-04]
+[2024-11-02, 2024-11-04]
+
+# Removing duplicates, grouping and picking the largest value preserve day-time steps.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-04', s),
+       sequence(DATE '2024-11-02', DATE '2024-11-04', max(s))
+FROM (SELECT DISTINCT coalesce(step, step) AS s
+      FROM (VALUES (INTERVAL '24' HOUR), (INTERVAL '24' HOUR)) t(step)) d
+GROUP BY s;
+----
+[2024-11-02, 2024-11-03, 2024-11-04] [2024-11-02, 2024-11-03, 2024-11-04]
+
+# Preserve the interval type across both UNION branches and NULL selection.
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-04', coalesce(step, INTERVAL '24' HOUR))
+FROM (SELECT INTERVAL '48' HOUR AS step UNION SELECT NULL) t ORDER BY step NULLS FIRST;
+----
+[2024-11-02, 2024-11-03, 2024-11-04]
+[2024-11-02, 2024-11-04]
+
+# A calendar interval with only hours has no day field.
+statement error sequence step must be an interval of day granularity
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', make_interval(0, 0, 0, 0, 24));
+
+statement ok
+SET datafusion.execution.time_zone = 'America/Los_Angeles';
+
+# A window preserves both its input step and the interval selected by MAX.
+# Both still mean two whole days, even across the fall transition.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', s),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', max(s) OVER ())
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-04, 2024-11-06]
+
+# IFNULL must distinguish day-time inputs from calendar inputs.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', ifnull(s, s)),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', ifnull(c, c))
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s,
+             make_interval(0, 0, 0, 1, 24) AS c) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-04', max(s) OVER ())
+FROM (SELECT INTERVAL '24' HOUR AS s) t;
+----
+[2024-11-02, 2024-11-03, 2024-11-04]
+
+# Coercion to MonthDayNano must preserve a day-time duration.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', INTERVAL '1' DAY + make_dt_interval(0, 24)),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', ifnull(make_dt_interval(1, 24), INTERVAL '1' DAY));
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-04, 2024-11-06]
+
+# Access through a map keeps the distinction between the two step kinds.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', map(0, s)[0]),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', map(0, c)[0])
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s,
+             make_interval(0, 0, 0, 1, 24) AS c) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
+# A map lookup selects the second field of each entry, even for positional structs.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', map_from_entries(array(struct('a', s)))['a']),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', map_from_entries(array(struct('a', c)))['a'])
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s,
+             make_interval(0, 0, 0, 1, 24) AS c) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
+# Coercing the entry keys to a common width leaves each value unchanged.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06',
+                map_from_entries(array(struct(1, s), struct(CAST(2 AS INT), s)))[1]),
+       sequence(DATE '2024-11-02', DATE '2024-11-06',
+                map_from_entries(array(struct(1, c), struct(CAST(2 AS INT), c)))[2])
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s,
+             make_interval(0, 0, 0, 1, 24) AS c) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
+# A cast on the NULL branch of CASE must not change the selected
+# interval from two whole days to a calendar day plus 24 hours.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06',
+                (CASE WHEN true THEN map(1, s) ELSE map(1, NULL) END)[1]),
+       sequence(DATE '2024-11-02', DATE '2024-11-06',
+                (CASE WHEN true THEN map(1, c) ELSE map(1, NULL) END)[1])
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s,
+             make_interval(0, 0, 0, 1, 24) AS c) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
+# A NULL-only map value or struct field also preserves a 24-hour step.
+query ??
+SELECT sequence(DATE '2024-01-01', DATE '2024-01-03',
+                coalesce(map(1, s), map(1, NULL))[1]),
+       sequence(DATE '2024-01-01', DATE '2024-01-03',
+                (CASE WHEN true THEN named_struct('step', s)
+                      ELSE named_struct('step', NULL) END)['step'])
+FROM (SELECT INTERVAL '24' HOUR AS s) t;
+----
+[2024-01-01, 2024-01-02, 2024-01-03] [2024-01-01, 2024-01-02, 2024-01-03]
+
+# Widening an entry key casts the whole array. Widening a sibling
+# field casts the whole entry. Neither changes the selected step.
+query ??
+SELECT sequence(DATE '2024-01-01', DATE '2024-01-03',
+                map_from_entries(CASE WHEN true THEN array(struct(CAST(1 AS BIGINT), s))
+                                      ELSE array(struct(CAST(2 AS INT), s)) END)[1]),
+       sequence(DATE '2024-01-01', DATE '2024-01-03',
+                map_from_entries(array(
+                    struct(1, named_struct('s', s, 'a', CAST(1 AS BIGINT))),
+                    struct(2, named_struct('s', s, 'a', CAST(2 AS INT)))))[1]['s'])
+FROM (SELECT INTERVAL '24' HOUR AS s) t;
+----
+[2024-01-01, 2024-01-02, 2024-01-03] [2024-01-01, 2024-01-02, 2024-01-03]
+
+# arrays_zip supplies the outer entry struct. Selecting its value must
+# leave the inner field index for the struct containing the actual step.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06',
+                map_from_entries(arrays_zip(array(1), array(named_struct('s', s, 'c', c))))[1]['s']),
+       sequence(DATE '2024-11-02', DATE '2024-11-06',
+                map_from_entries(arrays_zip(array(1), array(named_struct('c', c, 's', s))))[1]['c'])
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s,
+             make_interval(0, 0, 0, 1, 24) AS c) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
+# stack supplies rows of entries, with each value in the second column.
+# xfail spark: intended: stack returns a list of structs for unnest, Spark's generator returns rows
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06',
+                map_from_entries(stack(2, 1, v, 2, v))[2]['s'])
+FROM (SELECT named_struct('s', INTERVAL '1' DAY + INTERVAL '24' HOUR,
+                          'c', make_interval(0, 0, 0, 1, 24)) AS v) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06]
+
+# Both values are s. Intervals nested in the keys cannot affect their meaning.
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06',
+                map_values(map(named_struct('k', s), s, named_struct('k', s + s), s))[1])
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06]
+
+# Extracting keys from a map must ignore its calendar interval values.
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06',
+                map_from_arrays(array('a'), map_keys(m))['a'])
+FROM (SELECT map_from_arrays(array(INTERVAL '1' DAY + INTERVAL '24' HOUR),
+                             array(make_interval(0, 0, 0, 1, 24))) AS m) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06]
+
+# Both inputs are in scope inside ON, even when their step names match.
+# Only the two-day SQL interval reaches November 4.
+query I
+SELECT count(*)
+FROM (SELECT make_interval(0, 0, 0, 1, 24) AS s, DATE '2024-11-04' AS k) a
+JOIN (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s) b
+  ON array_contains(sequence(DATE '2024-11-02', DATE '2024-11-06', b.s), a.k)
+ AND NOT array_contains(sequence(DATE '2024-11-02', DATE '2024-11-06', a.s), a.k);
+----
+1
+
+# The NVL2 condition and sibling struct fields cannot supply the step.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', nvl2(z.c, z.s, z.s)),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', nvl2(z.s, z.c, z.c))
+FROM (SELECT named_struct('s', INTERVAL '1' DAY + INTERVAL '24' HOUR,
+                          'c', make_interval(0, 0, 0, 1, 24)) AS z) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
+# Quoting struct selects the positional constructor.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', z.c0),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', z.c1)
+FROM (SELECT `struct`(c0, c1) AS z
+      FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS c0,
+                   make_interval(0, 0, 0, 1, 24) AS c1) a) b;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
+# Identity scaling preserves the step even without optimizer simplification.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', s * 1.0),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', coalesce(c / CAST(1 AS DOUBLE), c))
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s,
+             make_interval(0, 0, 0, 1, 24) AS c) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
+# IF requires simplification to CASE (https://github.com/apache/datafusion-spark/issues/305).
+skipif evaluate
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06',
+                if(id = 0, INTERVAL '1' DAY + INTERVAL '24' HOUR, INTERVAL '1' DAY))
+FROM range(0, 1) AS t(id);
+----
+[2024-11-02, 2024-11-04, 2024-11-06]
+
+# One calendar day plus 24 elapsed hours lands at 23:00 on November 3.
+# Two calendar days and a 48-hour day-time interval land at midnight on November 4.
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06',
+                make_interval(0, 0, 0, CAST(d AS INT), CAST(h AS INT)))
+FROM (VALUES (1, 24), (2, 0), (NULL, 24)) t(d, h);
+----
+[2024-11-02, 2024-11-03, 2024-11-06]
+[2024-11-02, 2024-11-04, 2024-11-06]
+NULL
+
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', make_dt_interval(1, 24));
+----
+[2024-11-02, 2024-11-04, 2024-11-06]
+
+# Compare instants before converting back to dates. November 3 at 23:00
+# is already past the stop at the start of November 3.
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-03', make_interval(0, 0, 0, 1, 24));
+----
+[2024-11-02]
+
+query ?
+SELECT sequence(DATE '2024-03-12', DATE '2024-03-08', make_interval(0, 0, 0, -1, -24));
+----
+[2024-03-12, 2024-03-09, 2024-03-08]
+
+# The day delta exceeds i64 micros but both zone lookups are in range.
+query I
+SELECT size(sequence(date_from_unix_date(-20000000), DATE '1970-01-01',
+                     make_interval(0, 0, 0, 106751992, -24)));
+----
+1
+
+statement ok
+RESET datafusion.execution.time_zone;
+
+# In UTC, subtracting 24 elapsed hours brings the first excluded instant
+# back into range even though the calendar addition alone overflows.
+query ?
+SELECT sequence(DATE '1970-01-01', DATE '1970-01-04', make_interval(0, 0, 0, 106751992, -24));
+----
+[1970-01-01]
+
+# Unlike a pure DATE step, Spark evaluates the first excluded instant too.
+statement error long overflow
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', make_interval(0, 0, 0, 106751990, 24));
+
+# Timestamp subtraction and make_dt_interval return durations in different units.
+query ?
+SELECT sequence(DATE '2024-01-01', DATE '2024-01-03',
+                TIMESTAMP '2024-01-02' - TIMESTAMP '2024-01-01');
+----
+[2024-01-01, 2024-01-02, 2024-01-03]
+
+# A million days fits in microseconds but overflows i64 nanoseconds.
+query ?
+SELECT sequence(DATE '2024-01-03', DATE '2024-01-01', make_dt_interval(CAST(d AS INT)))
+FROM (VALUES (-1), (NULL), (-1000000)) AS t(d);
+----
+[2024-01-03, 2024-01-02, 2024-01-01]
+NULL
+[2024-01-03]
+
+statement error Illegal sequence boundaries: 5 to 2 by 1
+SELECT sequence(5, 2, 1);
+
+statement error Illegal sequence boundaries: 1 to 2 by 0
+SELECT sequence(1, 2, 0);
+
+statement error sequence step must be an interval day to second of day granularity
+SELECT sequence(DATE '2024-02-02', DATE '2024-02-02', INTERVAL '0' DAY);
+
+statement error COLLECTION_SIZE_LIMIT_EXCEEDED
+SELECT sequence(1, 2147483647);
+
+statement error SEQUENCE_WRONG_INPUT_TYPES
+SELECT sequence(NULL, NULL);
+
+# Spark evaluates start, stop and step from left to right. A later NULL must
+# not erase an earlier failure.
+statement error Illegal sequence boundaries: 5 to 2 by 1
+SELECT sequence(size(sequence(id, 2, 1)), CAST(NULL AS INT)) FROM range(5, 6) AS t(id);
+
+statement error Illegal sequence boundaries: 5 to 2 by 1
+SELECT sequence(1, size(sequence(id, 2, 1)), CAST(NULL AS INT)) FROM range(5, 6) AS t(id);
+
+# With NULL first, only the optimizer can skip the failing child. Direct
+# physical evaluation is eager, as in https://github.com/apache/datafusion-spark/issues/376.
+skipif evaluate
+query ?
+SELECT sequence(CAST(NULL AS INT), size(sequence(id, 2, 1))) FROM range(5, 6) AS t(id);
+----
+NULL
+
+# A NULL stop skips the step even when start itself needs evaluation.
+# Direct evaluation is eager (https://github.com/apache/datafusion-spark/issues/376).
+skipif evaluate
+query ?
+SELECT sequence(id + 1, CAST(NULL AS INT), size(sequence(id, 2, 1))) FROM range(5, 6) AS t(id);
+----
+NULL
+
+# Legacy mode widens mixed string inputs to STRING, an invalid sequence type.
+statement error SEQUENCE_WRONG_INPUT_TYPES
+SELECT sequence(CAST(1 AS INT), CAST(2 AS INT), '1');
+
+statement error SEQUENCE_WRONG_INPUT_TYPES
+SELECT sequence(DATE '2024-01-01', '2024-01-02');
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = true;
+
+# ANSI mode widens an integer and a string to BIGINT, and a DATE and a string to DATE.
+query ?
+SELECT sequence(CAST(1 AS INT), CAST(2 AS INT), '1');
+----
+[1, 2]
+
+query ?
+SELECT sequence(DATE '2024-01-01', '2024-01-02');
+----
+[2024-01-01, 2024-01-02]
+
+query ?
+SELECT sequence(d, DATE '2024-01-03', INTERVAL '2' DAY) FROM (VALUES ('2024-01-01'), (NULL)) AS t(d);
+----
+[2024-01-01, 2024-01-03]
+NULL
+
+# Spark resolves special date values in constant expressions only.
+query ?
+SELECT sequence(DATE '1970-01-02', 'epoch');
+----
+[1970-01-02, 1970-01-01]
+
+query ?
+SELECT sequence(concat('ep', 'och'), DATE '1970-01-02');
+----
+[1970-01-01, 1970-01-02]
+
+statement error CAST_INVALID_INPUT
+SELECT sequence(s, DATE '1970-01-01') FROM (VALUES ('epoch')) t(s);
+
+statement error CAST_INVALID_INPUT
+SELECT sequence(s, DATE '1970-01-01') FROM (SELECT 'epoch' AS s) t;
+
+# xfail spark<4.0: intended: Spark 3.5 inlines NULLIF, so its result is foldable during special date resolution.
+statement error CAST_INVALID_INPUT
+SELECT sequence(DATE '1970-01-02', nullif('epoch', 'other'));
+
+# Spark reads the local calendar date without normalizing the suffix to UTC.
+query ?
+SELECT sequence(s, d) FROM (VALUES
+    ('2024-01-02 00:30:00+01:00', DATE '2024-01-01'),
+    ('2024', DATE '2024-01-01'), ('2024-01', DATE '2024-01-01')) t(s,d);
+----
+[2024-01-02, 2024-01-01]
+[2024-01-01]
+[2024-01-01]
+
+statement error CAST_INVALID_INPUT
+SELECT sequence(DATE '2024-01-01', '20240102');
+
+# Invalid strings must be cast in argument order.
+statement error CAST_INVALID_INPUT
+SELECT sequence('bad', CAST(NULL AS DATE));
+
+query ?
+SELECT sequence(d, s) FROM (VALUES (CAST(NULL AS DATE), 'bad'),
+    (DATE '2024-01-01', '2024-01-02')) t(d,s);
+----
+NULL
+[2024-01-01, 2024-01-02]
+
+query ?
+SELECT sequence(1, 2, chr(127) || '1');
+----
+[1, 2]
+
+query ?
+SELECT sequence(s, CAST(NULL AS STRING), CAST(1 AS BIGINT)) FROM (VALUES ('1')) t(s);
+----
+NULL
+
+statement error CAST_INVALID_INPUT
+SELECT sequence(CAST(1 AS INT), CAST(2 AS INT), 'bad');
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = false;
