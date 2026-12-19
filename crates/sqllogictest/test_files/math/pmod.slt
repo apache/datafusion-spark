@@ -231,13 +231,24 @@ SELECT pmod(CAST(5.0 AS float8), CAST(2.5 AS float8)) as pmod_float_5;
 ----
 0
 
-# Spark 4.2.0 returns -0.0 because its `remainder < 0` check is false for -0.0.
-# DataFusion treats -0.0 as negative, adds the divisor and returns 0.
+# Spark's `remainder < 0` check is false for `-0.0`, so the remainder is
+# returned unchanged as `-0.0`.
 # https://github.com/apache/datafusion-spark/issues/343
-# query R
-# SELECT pmod(-5.0::float8, 2.5::float8) as pmod_float_6;
-# ----
-# -0
+query R
+SELECT pmod(-CAST(5.0 AS float8), CAST(2.5 AS float8)) as pmod_float_6;
+----
+-0
+
+query R
+SELECT pmod(a, b) FROM (VALUES
+  (-CAST(5.0 AS float8), CAST(2.5 AS float8)),
+  (-CAST(7.2 AS float8), CAST(3.0 AS float8)),
+  (CAST(5.0 AS float8), CAST(2.5 AS float8))
+) AS t(a, b);
+----
+-0
+1.7999999999999998
+0
 
 # PMOD tests with float32
 query R
@@ -259,6 +270,11 @@ query R
 SELECT CAST(pmod(-CAST(15.8 AS float4), CAST(4.2 AS float4)) AS DECIMAL(3,1)) as pmod_float32_4;
 ----
 1.0
+
+query R
+SELECT pmod(-CAST(5.0 AS float4), CAST(2.5 AS float4)) as pmod_float32_5;
+----
+-0
 
 # PMOD tests with special float values
 query R

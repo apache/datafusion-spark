@@ -234,7 +234,13 @@ pub fn spark_pmod(
     let right = &right;
     let zero = ScalarValue::new_zero(left.data_type())?.to_array_of_size(left.len())?;
     let result = try_rem(left, right, enable_ansi_mode)?;
-    let neg = lt(&result, &zero)?;
+    // Spark tests `remainder < 0`, which is false for `-0.0`. Arrow orders
+    // floats totally, so compare with `-0.0`: `-0.0 < -0.0` is false, while
+    // `-1.0 < -0.0` is true.
+    let neg = match negative_zero(result.data_type())? {
+        Some(neg_zero) => lt(&result, &Scalar::new(neg_zero))?,
+        None => lt(&result, &zero)?,
+    };
     let plus = zip(&neg, right, &zero)?;
     // Spark evaluates `(r + n) % n` with Java arithmetic. Java promotes `byte`
     // and `short` operands to `int`, so those widths never overflow, while
@@ -242,7 +248,7 @@ pub fn spark_pmod(
     // the promotion, and use the wrapping addition so that, for example,
     // `pmod(-1, -2147483648)` returns `2147483647` the way Spark does instead
     // of reporting an overflow.
-    let (result, plus, divisor) =
+    let (initial, plus, divisor) =
         if matches!(left.data_type(), DataType::Int8 | DataType::Int16) {
             (
                 cast(&result, &DataType::Int32)?,
@@ -252,8 +258,11 @@ pub fn spark_pmod(
         } else {
             (result, plus, Arc::clone(right))
         };
-    let result = add_wrapping(&plus, &result)?;
-    let result = try_rem(&result, &divisor, enable_ansi_mode)?;
+    let adjusted = add_wrapping(&plus, &initial)?;
+    let adjusted = try_rem(&adjusted, &divisor, enable_ansi_mode)?;
+    // Only negative remainders are adjusted. Selecting keeps the original
+    // `-0.0` for the others, whereas adding zero would return `0.0`.
+    let result = zip(&neg, &adjusted, &initial)?;
 
     // The remainder is bounded by the divisor, but the result type only carries
     // `min(p1 - s1, p2 - s2)` integer digits, so a remainder approaching a
@@ -1117,5 +1126,55 @@ mod test {
             remainder_decimal_result_type(38, 0, 38, 38),
             DataType::Decimal128(38, 38)
         );
+    }
+
+    #[test]
+    fn test_pmod_negative_zero_remainder() {
+        // `remainder < 0` is false for `-0.0`, so Spark returns `-0.0` (#343).
+        let left = Float64Array::from(vec![Some(-5.0), Some(5.0), Some(-7.2)]);
+        let right = Float64Array::from(vec![Some(2.5), Some(2.5), Some(3.0)]);
+
+        let left_value = ColumnarValue::Array(Arc::new(left));
+        let right_value = ColumnarValue::Array(Arc::new(right));
+        let return_type = left_value.data_type();
+
+        let result = spark_pmod(&[left_value, right_value], false, &return_type).unwrap();
+
+        if let ColumnarValue::Array(result_array) = result {
+            let result_float64 = result_array
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .unwrap();
+            assert_eq!(result_float64.value(0), 0.0);
+            assert!(result_float64.value(0).is_sign_negative()); // -5.0 pmod 2.5 = -0.0
+            assert!(result_float64.value(1).is_sign_positive()); // 5.0 pmod 2.5 = 0.0
+            assert!((result_float64.value(2) - 1.8).abs() < f64::EPSILON * 3.0); // -7.2 pmod 3.0 = 1.8
+        } else {
+            panic!("Expected array result");
+        }
+    }
+
+    #[test]
+    fn test_pmod_float32_negative_zero_remainder() {
+        let left = Float32Array::from(vec![Some(-5.0), Some(5.0)]);
+        let right = Float32Array::from(vec![Some(2.5), Some(2.5)]);
+
+        let left_value = ColumnarValue::Array(Arc::new(left));
+        let right_value = ColumnarValue::Array(Arc::new(right));
+        let return_type = left_value.data_type();
+
+        let result = spark_pmod(&[left_value, right_value], false, &return_type).unwrap();
+
+        if let ColumnarValue::Array(result_array) = result {
+            let result_float32 = result_array
+                .as_any()
+                .downcast_ref::<Float32Array>()
+                .unwrap();
+            assert_eq!(result_float32.value(0), 0.0);
+            assert!(result_float32.value(0).is_sign_negative()); // -5.0 pmod 2.5 = -0.0
+            assert!(result_float32.value(1).is_sign_positive()); // 5.0 pmod 2.5 = 0.0
+        } else {
+            panic!("Expected array result");
+        }
     }
 }
