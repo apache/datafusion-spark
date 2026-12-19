@@ -73,10 +73,20 @@ FROM (VALUES (INTERVAL '24' HOUR), (INTERVAL '48' HOUR)) t(step);
 [2024-11-02, 2024-11-03, 2024-11-04]
 [2024-11-02, 2024-11-04]
 
+# Removing duplicates, grouping and picking the largest value preserve day-time steps.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-04', s),
+       sequence(DATE '2024-11-02', DATE '2024-11-04', max(s))
+FROM (SELECT DISTINCT coalesce(step, step) AS s
+      FROM (VALUES (INTERVAL '24' HOUR), (INTERVAL '24' HOUR)) t(step)) d
+GROUP BY s;
+----
+[2024-11-02, 2024-11-03, 2024-11-04] [2024-11-02, 2024-11-03, 2024-11-04]
+
 # Preserve the interval type across both UNION branches and NULL selection.
 query ?
 SELECT sequence(DATE '2024-11-02', DATE '2024-11-04', coalesce(step, INTERVAL '24' HOUR))
-FROM (SELECT INTERVAL '48' HOUR AS step UNION ALL SELECT NULL) t ORDER BY step NULLS FIRST;
+FROM (SELECT INTERVAL '48' HOUR AS step UNION SELECT NULL) t ORDER BY step NULLS FIRST;
 ----
 [2024-11-02, 2024-11-03, 2024-11-04]
 [2024-11-02, 2024-11-04]

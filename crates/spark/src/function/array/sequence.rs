@@ -712,31 +712,50 @@ impl datafusion::optimizer::AnalyzerRule for SequenceDates {
 }
 
 #[cfg(feature = "core")]
-impl SequenceDates {
+#[derive(Default)]
+struct DayTimeStep {
+    // A projection can reference the same input repeatedly, e.g. coalesce(s, s).
+    // Cache by node identity for one immutable plan walk so nested projections
+    // don't double the work at every level.
+    columns:
+        std::collections::HashMap<(*const datafusion_expr::LogicalPlan, usize), bool>,
+}
+
+#[cfg(feature = "core")]
+impl DayTimeStep {
     // A SQL interval literal is day-time even when referenced through a column.
     // A calendar interval from make_interval or a physical input must retain
     // its distinct day and elapsed fields. Never inspect a folded value.
-    fn day_time(expr: &Expr, input: Option<&datafusion_expr::LogicalPlan>) -> bool {
+    fn check(
+        &mut self,
+        expr: &Expr,
+        input: Option<&datafusion_expr::LogicalPlan>,
+    ) -> bool {
+        use datafusion::functions_aggregate::min_max::{Max, Min};
         use datafusion_expr::Operator;
         use datafusion_functions::core::coalesce::CoalesceFunc;
         match expr {
             Expr::Literal(ScalarValue::IntervalMonthDayNano(Some(v)), _) => v.months == 0,
             Expr::Literal(v, _) => v.is_null(),
-            Expr::Alias(a) => Self::day_time(&a.expr, input),
-            Expr::Negative(e) => Self::day_time(e, input),
+            Expr::Alias(a) => self.check(&a.expr, input),
+            Expr::Negative(e) => self.check(e, input),
             Expr::BinaryExpr(b) if matches!(b.op, Operator::Plus | Operator::Minus) => {
-                Self::day_time(&b.left, input) && Self::day_time(&b.right, input)
+                self.check(&b.left, input) && self.check(&b.right, input)
             }
             Expr::Case(c) => {
-                c.when_then_expr
-                    .iter()
-                    .all(|(_, v)| Self::day_time(v, input))
-                    && c.else_expr
-                        .as_ref()
-                        .is_none_or(|v| Self::day_time(v, input))
+                c.when_then_expr.iter().all(|(_, v)| self.check(v, input))
+                    && c.else_expr.as_ref().is_none_or(|v| self.check(v, input))
             }
             Expr::ScalarFunction(f) if f.func.inner().is::<CoalesceFunc>() => {
-                f.args.iter().all(|arg| Self::day_time(arg, input))
+                f.args.iter().all(|arg| self.check(arg, input))
+            }
+            Expr::AggregateFunction(f)
+                if f.func.inner().is::<Min>() || f.func.inner().is::<Max>() =>
+            {
+                f.params
+                    .args
+                    .first()
+                    .is_some_and(|arg| self.check(arg, input))
             }
             Expr::Cast(c) if matches!(c.expr.as_ref(), Expr::Literal(v, _) if v.is_null()) => {
                 true
@@ -746,17 +765,29 @@ impl SequenceDates {
                 let Ok(index) = plan.schema().index_of_column(c) else {
                     return false;
                 };
-                Self::day_time_column(plan, index)
+                self.column(plan, index)
             }
             _ => false,
         }
     }
 
-    fn day_time_column(plan: &datafusion_expr::LogicalPlan, i: usize) -> bool {
-        use datafusion_expr::LogicalPlan;
-        match plan {
-            LogicalPlan::SubqueryAlias(a) => Self::day_time_column(&a.input, i),
-            LogicalPlan::Union(u) => u.inputs.iter().all(|p| Self::day_time_column(p, i)),
+    fn column(&mut self, plan: &datafusion_expr::LogicalPlan, i: usize) -> bool {
+        use datafusion_expr::{LogicalPlan, logical_plan::Distinct};
+        let key = (std::ptr::from_ref(plan), i);
+        if let Some(&result) = self.columns.get(&key) {
+            return result;
+        }
+        let result = match plan {
+            LogicalPlan::Distinct(Distinct::All(p)) => self.column(p, i),
+            LogicalPlan::Aggregate(a) => {
+                plan.columnized_output_exprs().is_ok_and(|exprs| {
+                    exprs
+                        .get(i)
+                        .is_some_and(|(expr, _)| self.check(expr, Some(&a.input)))
+                })
+            }
+            LogicalPlan::SubqueryAlias(a) => self.column(&a.input, i),
+            LogicalPlan::Union(u) => u.inputs.iter().all(|p| self.column(p, i)),
             LogicalPlan::Join(_)
             | LogicalPlan::Filter(_)
             | LogicalPlan::Limit(_)
@@ -766,17 +797,20 @@ impl SequenceDates {
                 plan.inputs().iter().any(|p| {
                     p.schema()
                         .index_of_column_by_name(qualifier, field.name())
-                        .is_some_and(|j| Self::day_time_column(p, j))
+                        .is_some_and(|j| self.column(p, j))
                 })
             }
-            LogicalPlan::Projection(p) => Self::day_time(&p.expr[i], Some(&p.input)),
-            LogicalPlan::Values(v) => {
-                v.values.iter().all(|r| Self::day_time(&r[i], None))
-            }
+            LogicalPlan::Projection(p) => self.check(&p.expr[i], Some(&p.input)),
+            LogicalPlan::Values(v) => v.values.iter().all(|r| self.check(&r[i], None)),
             _ => false,
-        }
+        };
+        self.columns.insert(key, result);
+        result
     }
+}
 
+#[cfg(feature = "core")]
+impl SequenceDates {
     fn rewrite(
         mut expr: Expr,
         schema: &datafusion_common::DFSchema,
@@ -798,7 +832,7 @@ impl SequenceDates {
                 step.get_type(schema),
                 Ok(DataType::Interval(IntervalUnit::MonthDayNano))
             )
-            && Self::day_time(step, input)
+            && DayTimeStep::default().check(step, input)
         {
             call.func = Arc::new(ScalarUDF::from(SparkSequence {
                 day_time_step: true,
