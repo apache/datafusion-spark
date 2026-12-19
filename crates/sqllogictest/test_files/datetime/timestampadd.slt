@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# DataFusion takes a string literal where Spark SQL takes a unit keyword.
+query PPP
+SELECT timestampadd('month', 1, TIMESTAMP '2024-01-31 12:30:00'),
+       timestampadd('QUARTER', -1, TIMESTAMP '2024-01-31 12:30:00'),
+       timestampadd('YEAR', 1, TIMESTAMP '2024-02-29 12:30:00');
+----
+2024-02-29T12:30:00 2023-10-31T12:30:00 2025-02-28T12:30:00
+
+query PP
+SELECT timestampadd('WEEK', -1, DATE '2024-03-01'),
+       timestampadd('DAYOFYEAR', 1, '2024-02-28 20:30:00');
+----
+2024-02-23T00:00:00Z 2024-02-29T20:30:00Z
+
+query PPPP
+SELECT timestampadd('MINUTE', 1.9, ts), timestampadd('SECOND', '2', ts),
+       timestampadd('MILLISECOND', 1, ts), timestampadd('MICROSECOND', -1, ts)
+FROM (VALUES (TIMESTAMP '1970-01-01 00:00:00'), (NULL)) AS t(ts);
+----
+1970-01-01T00:01:00 1970-01-01T00:00:02 1970-01-01T00:00:00.001 1969-12-31T23:59:59.999999
+NULL NULL NULL NULL
+
+# Quantities are 64-bit and NULL on either side suppresses the calculation.
+# xfail spark<4.0: intended: Spark 3.5 narrows the quantity to INT. Spark 4.0 and later use BIGINT.
+query PP
+SELECT timestampadd('MICROSECOND', q, TIMESTAMP '1970-01-01 00:00:00'),
+       timestampadd('DAY', q, ts)
+FROM (VALUES (10000000000, NULL), (-1, TIMESTAMP '2024-03-01 00:00:00'),
+             (NULL, TIMESTAMP '2024-03-01 12:30:00')) AS t(q, ts);
+----
+1970-01-01T02:46:40 NULL
+1969-12-31T23:59:59.999999 2024-02-29T00:00:00
+NULL NULL
+
+query PP
+SELECT timestampadd('DAY', NULL, timestamp_micros(0)), timestampadd('DAY', 1, NULL);
+----
+NULL NULL
+
+# Exercise the full epoch range without formatting years beyond the formatter's range.
+query I
+SELECT unix_micros(timestampadd('MONTH', -1, timestamp_micros(9223372036854775807)));
+----
+9223369358454775807
+
+query error DATETIME_OVERFLOW
+SELECT timestampadd('MICROSECOND', 1, timestamp_micros(9223372036854775807));
+
+query error DATETIME_OVERFLOW
+SELECT timestampadd('QUARTER', 1431655764, TIMESTAMP '1970-01-01 00:00:00');
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = true;
+
+query error DATETIME_OVERFLOW
+SELECT timestampadd('MILLISECOND', 9223372036854775807, TIMESTAMP '1970-01-01 00:00:00');
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = false;
+
+query error INVALID_PARAMETER_VALUE.DATETIME_UNIT
+SELECT timestampadd('CENTURY', 1, TIMESTAMP '2024-01-01 00:00:00');
+
+query error timestampadd requires a string literal unit
+SELECT timestampadd(u, 1, TIMESTAMP '2024-01-01 00:00:00') FROM (VALUES ('DAY'), ('HOUR')) AS t(u);
+
+statement ok
+SET datafusion.execution.time_zone = 'America/Los_Angeles';
+
+# Adding a local day across the spring transition advances the instant by 23 hours.
+# An invalid local target in the gap moves forward by its duration.
+query PPP
+SELECT timestampadd('DAY', 1, timestamp_micros(1709983800000000)),
+       timestampadd('HOUR', 24, timestamp_micros(1709983800000000)),
+       timestampadd('DAY', 1, timestamp_micros(1709980200000000));
+----
+2024-03-10T03:30:00-07:00 2024-03-10T04:30:00-07:00 2024-03-10T03:30:00-07:00
+
+# Both offsets exist at 01:30 in the fall overlap. Retain the input offset.
+query II
+SELECT unix_micros(timestampadd('DAY', 1, timestamp_micros(1730536200000000))),
+       unix_micros(timestampadd('DAY', -1, timestamp_micros(1730712600000000)));
+----
+1730622600000000 1730626200000000
+
+# A timestamp without a zone can represent 02:30 even on the day of the gap.
+query P
+SELECT timestampadd('DAY', 1, arrow_cast('2024-03-09 02:30:00', 'Timestamp(Microsecond, None)'));
+----
+2024-03-10T02:30:00
+
+statement ok
+SET datafusion.execution.time_zone = 'UTC';

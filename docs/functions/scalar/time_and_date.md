@@ -39,6 +39,8 @@ Part of the [datafusion-spark function reference](../README.md).
 - [second](#second)
 - [time_trunc](#time_trunc)
 - [timestamp_micros](#timestamp_micros)
+- [timestampadd](#timestampadd)
+- [timestampdiff](#timestampdiff)
 - [to_utc_timestamp](#to_utc_timestamp)
 - [trunc](#trunc)
 - [unix_date](#unix_date)
@@ -623,6 +625,50 @@ timestamp_micros(microseconds)
 1969-12-31T23:59:59.999999Z
 > SELECT timestamp_micros(NULL);
 NULL
+```
+
+## `timestampadd`
+
+Adds a quantity to a timestamp at microsecond precision. Use a quoted unit here where Spark SQL uses a keyword. Hours and smaller units add elapsed time. Days and larger units use the local calendar in the session time zone (`datafusion.execution.time_zone`) for timestamps with a zone. Timestamps without a zone use wall-clock arithmetic without daylight saving changes. Month additions clamp to the end of the month. A NULL quantity or timestamp gives NULL. Overflow raises an error even when ANSI mode is off.
+
+```sql
+timestampadd(unit, quantity, timestamp)
+```
+
+### Arguments
+
+- **unit**: Case-insensitive string literal. Supported units are YEAR, QUARTER, MONTH, WEEK, DAY, DAYOFYEAR, HOUR, MINUTE, SECOND, MILLISECOND and MICROSECOND.
+- **quantity**: Number of units, cast to BIGINT. Negative values subtract.
+- **timestamp**: Timestamp to shift. Dates and strings are cast to timestamps in the session time zone.
+
+### Example
+
+```sql
+> SELECT timestampadd('MONTH', 1, TIMESTAMP '2024-01-31 12:30:00');
+2024-02-29T12:30:00
+```
+
+## `timestampdiff`
+
+Returns the number of whole units from `start` to `end` as a BIGINT, truncating toward zero. Spark measures local clock readings in the session time zone (`datafusion.execution.time_zone`, default UTC). For example, 01:00 to 03:00 on a spring daylight saving transition counts as two hours even if only one elapsed. Calendar months count only after a full month has passed. NULL timestamps return NULL. DataFusion takes the unit as a string literal where Spark SQL uses a keyword.
+
+```sql
+timestampdiff(unit, start, end)
+```
+
+### Arguments
+
+- **unit**: Case-insensitive literal: YEAR, QUARTER, MONTH, WEEK, DAY, HOUR, MINUTE, SECOND, MILLISECOND or MICROSECOND.
+- **start**: Starting timestamp, date or timestamp string.
+- **end**: Ending timestamp, date or timestamp string.
+
+### Example
+
+```sql
+> SELECT timestampdiff('DAY', DATE '2024-02-28', '2024-03-01');
+2
+> SELECT timestampdiff('MONTH', TIMESTAMP '2024-01-31 00:00:00', TIMESTAMP '2024-02-29 00:00:00');
+0
 ```
 
 ## `to_utc_timestamp`

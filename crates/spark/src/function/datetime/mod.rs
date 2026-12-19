@@ -26,6 +26,9 @@ pub mod monthname;
 pub mod next_day;
 pub mod time_trunc;
 pub mod timestamp_micros;
+mod timestamp_unit;
+pub mod timestampadd;
+pub mod timestampdiff;
 pub(crate) mod timezone;
 pub mod to_utc_timestamp;
 pub mod trunc;
@@ -64,6 +67,8 @@ make_udf_function!(monthname::SparkMonthName, monthname);
 make_udf_function!(next_day::SparkNextDay, next_day);
 make_udf_function!(time_trunc::SparkTimeTrunc, time_trunc);
 make_udf_function!(timestamp_micros::SparkTimestampMicros, timestamp_micros);
+make_udf_function!(timestampadd::SparkTimestampAdd, timestampadd);
+make_udf_function!(timestampdiff::SparkTimestampDiff, timestampdiff);
 make_udf_function!(to_utc_timestamp::SparkToUtcTimestamp, to_utc_timestamp);
 make_udf_function!(trunc::SparkTrunc, trunc);
 make_udf_function!(unix::SparkUnixDate, unix_date);
@@ -201,6 +206,16 @@ pub mod expr_fn {
         microseconds
     ));
     export_functions!((
+        timestampadd,
+        "Adds a quantity of the given unit to a timestamp.",
+        unit quantity timestamp
+    ));
+    export_functions!((
+        timestampdiff,
+        "Returns whole units from start to end in the session time zone.",
+        unit start end
+    ));
+    export_functions!((
         to_utc_timestamp,
         "Interpret a given timestamp `ts` in timezone `tz` and then convert it to UTC timezone.",
         ts tz
@@ -256,6 +271,8 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
         second(),
         time_trunc(),
         timestamp_micros(),
+        timestampadd(),
+        timestampdiff(),
         to_utc_timestamp(),
         trunc(),
         unix_date(),

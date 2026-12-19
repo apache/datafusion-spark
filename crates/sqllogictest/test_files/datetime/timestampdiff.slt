@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# Spark SQL uses an unquoted unit keyword. DataFusion takes the equivalent
+# string literal used by Spark's DataFrame API.
+query IIIIIII
+SELECT timestampdiff('WEEK', a, b), timestampdiff('DAY', a, b),
+       timestampdiff('Hour', a, b), timestampdiff('MINUTE', a, b),
+       timestampdiff('SECOND', a, b), timestampdiff('MILLISECOND', a, b),
+       timestampdiff('MICROSECOND', a, b)
+FROM (VALUES (TIMESTAMP '2024-02-27 10:00:00', TIMESTAMP '2024-03-05 09:59:59.999999')) t(a,b);
+----
+0 6 167 10079 604799 604799999 604799999999
+
+# Java adjusts the end date for an incomplete day before counting calendar
+# months. Jan 31 noon to Mar 1 before noon stops at Feb 29 (zero months).
+# Reversed, the adjusted end is Feb 1, one full month before Mar 1.
+query III
+SELECT timestampdiff('MONTH', a, b), timestampdiff('QUARTER', a, b), timestampdiff('YEAR', a, b)
+FROM (VALUES
+    (TIMESTAMP '2024-01-31 00:00:00', TIMESTAMP '2024-02-29 00:00:00'),
+    (TIMESTAMP '2024-01-31 12:00:00', TIMESTAMP '2024-03-01 11:59:59'),
+    (TIMESTAMP '2024-01-31 12:00:00', TIMESTAMP '2024-03-01 12:00:00'),
+    (TIMESTAMP '2024-03-01 11:59:59', TIMESTAMP '2024-01-31 12:00:00'),
+    (TIMESTAMP '2022-02-01 10:00:00', TIMESTAMP '2023-03-01 10:00:00'),
+    (TIMESTAMP '2023-03-01 10:00:00', TIMESTAMP '2022-02-01 10:00:00')) t(a,b);
+----
+0 0 0
+0 0 0
+1 0 0
+-1 0 0
+13 4 1
+-13 -4 -1
+
+query IIII
+SELECT timestampdiff('DAY', DATE '2024-02-28', '2024-03-01'),
+       timestampdiff('DAY', NULL, DATE '2024-01-01'),
+       timestampdiff('DAY', DATE '2024-01-01', CAST(NULL AS TIMESTAMP)),
+       timestampdiff('DAYOFYEAR', NULL, DATE '2024-01-01');
+----
+2 NULL NULL NULL
+
+# Scalars on either side of a column. Negative differences truncate toward zero.
+query II
+SELECT timestampdiff('SECOND', timestamp_micros(0), timestamp_micros(x)),
+       timestampdiff('SECOND', timestamp_micros(x), timestamp_micros(0))
+FROM (VALUES (-1999999), (0), (1999999), (NULL)) t(x);
+----
+-1 1
+0 0
+1 -1
+NULL NULL
+
+statement ok
+SET datafusion.execution.time_zone = 'America/Los_Angeles';
+
+# Across the spring gap 09:00 and 10:00 UTC are 01:00 and 03:00 local.
+# In the autumn overlap, two different instants both read 01:30 local.
+query II
+SELECT timestampdiff('HOUR', timestamp_micros(1710061200000000), timestamp_micros(1710064800000000)),
+       timestampdiff('MINUTE', timestamp_micros(1730622600000000), timestamp_micros(1730626200000000));
+----
+2 0
+
+# As in Spark's implicit NTZ to TIMESTAMP cast, 02:30 in the gap becomes 03:30.
+query I
+SELECT timestampdiff('MINUTE', arrow_cast('2024-03-10 02:30:00', 'Timestamp(µs)'), timestamp_micros(1710064800000000));
+----
+-30
+
+statement ok
+RESET datafusion.execution.time_zone;
+
+query error literal
+SELECT timestampdiff(unit, DATE '2024-01-01', DATE '2024-01-03') FROM (VALUES ('DAY')) t(unit);
+
+query error INVALID_PARAMETER_VALUE.DATETIME_UNIT
+SELECT timestampdiff('DAYOFYEAR', DATE '2024-01-01', DATE '2024-01-03');
+
+# The intermediate difference exceeds i64 but both final results fit.
+query II
+SELECT timestampdiff('YEAR', a, b), timestampdiff('MILLISECOND', a, b)
+FROM (VALUES (timestamp_micros(CAST(-9223372036854775808 AS BIGINT)), timestamp_micros(9223372036854775807))) t(a, b);
+----
+584554 18446744073709551
+
+query error long overflow
+SELECT timestampdiff('MICROSECOND', timestamp_micros(-1), timestamp_micros(9223372036854775807));
