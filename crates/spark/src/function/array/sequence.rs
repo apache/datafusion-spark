@@ -4,16 +4,23 @@
 
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, ListArray, PrimitiveArray, new_empty_array};
+use arrow::array::{
+    Array, ArrayRef, IntervalMonthDayNanoArray, ListArray, PrimitiveArray,
+    new_empty_array,
+};
 use arrow::buffer::{NullBuffer, OffsetBuffer};
 use arrow::datatypes::{
     ArrowPrimitiveType, DataType, Date32Type, Field, FieldRef, Int8Type, Int16Type,
-    Int32Type, Int64Type, IntervalUnit,
+    Int32Type, Int64Type, IntervalUnit, TimeUnit,
 };
-use arrow::temporal_conversions::NANOSECONDS_IN_DAY;
+use arrow::temporal_conversions::{
+    MICROSECONDS_IN_DAY, MILLISECONDS_IN_DAY, NANOSECONDS_IN_DAY, SECONDS_IN_DAY,
+};
 use chrono::NaiveDate;
 use datafusion_common::cast::{
-    as_interval_mdn_array, as_primitive_array, as_string_view_array,
+    as_duration_microsecond_array, as_duration_millisecond_array,
+    as_duration_nanosecond_array, as_duration_second_array, as_interval_mdn_array,
+    as_primitive_array, as_string_view_array,
 };
 use datafusion_common::config::ConfigOptions;
 use datafusion_common::{Result, ScalarValue, exec_datafusion_err, exec_err, plan_err};
@@ -88,10 +95,7 @@ impl SparkSequence {
         }
         // Spark widens the bounds together with an integral step. An interval
         // is a distance between dates and does not participate in widening.
-        let interval = matches!(
-            find_wider_common_type(&types[2..], self.ansi_mode),
-            Some(DataType::Interval(_))
-        );
+        let interval = types.get(2).and_then(date_step_type).is_some();
         let operands = if interval { &types[..2] } else { types };
         match find_wider_common_type(operands, self.ansi_mode) {
             Some(t) if t.is_signed_integer() && !interval => Ok(t),
@@ -133,7 +137,7 @@ impl ScalarUDFImpl for SparkSequence {
             .enumerate()
             .map(|(i, t)| {
                 if i == 2 && element == DataType::Date32 {
-                    DataType::Interval(IntervalUnit::MonthDayNano)
+                    date_step_type(t).unwrap_or(t).clone()
                 } else if string_input(t) {
                     DataType::Utf8View
                 } else {
@@ -198,12 +202,13 @@ impl ScalarUDFImpl for SparkSequence {
         for index in 0..args.args.len() {
             let (prior, next) = args.args.split_at_mut(index);
             let arg = &mut next[0];
+            let source = arg.data_type();
             let target = if index == 2 && field.data_type() == &DataType::Date32 {
-                &DataType::Interval(IntervalUnit::MonthDayNano)
+                date_step_type(&source).unwrap_or(&source)
             } else {
                 field.data_type()
             };
-            if string_input(&arg.data_type()) {
+            if string_input(&source) {
                 *arg = match target {
                     DataType::Date32 => cast_string::<Date32Type>(
                         arg,
@@ -222,7 +227,7 @@ impl ScalarUDFImpl for SparkSequence {
                         );
                     }
                 };
-            } else if arg.data_type() != *target {
+            } else if source != *target {
                 *arg = arg.cast_to(target, None)?;
             }
         }
@@ -244,6 +249,17 @@ impl ScalarUDFImpl for SparkSequence {
                 other => exec_err!("Unsupported sequence type {other}"),
             }
         })(&args.args)
+    }
+}
+
+// A duration in microseconds can span more days than fit in i64 nanoseconds.
+// Keep its original unit instead of casting it to MonthDayNano.
+fn date_step_type(t: &DataType) -> Option<&DataType> {
+    match t {
+        DataType::Dictionary(_, value) => date_step_type(value),
+        DataType::Duration(_) => Some(t),
+        DataType::Interval(_) => Some(&DataType::Interval(IntervalUnit::MonthDayNano)),
+        _ => None,
     }
 }
 
@@ -358,12 +374,35 @@ where
         stop.nulls(),
         step.and_then(|s| s.nulls()),
     ]);
-    let (interval, integer) = match step {
-        Some(s) if T::DATA_TYPE == DataType::Date32 => {
-            (Some(as_interval_mdn_array(s)?), None)
+    enum Step<'a, T: ArrowPrimitiveType> {
+        Default,
+        Integer(&'a PrimitiveArray<T>),
+        Interval(&'a IntervalMonthDayNanoArray),
+        Duration(&'a [i64], i64),
+    }
+    let step = match step {
+        None => Step::Default,
+        Some(s) if T::DATA_TYPE != DataType::Date32 => {
+            Step::Integer(as_primitive_array::<T>(s)?)
         }
-        Some(s) => (None, Some(as_primitive_array::<T>(s)?)),
-        None => (None, None),
+        Some(s) => match s.data_type() {
+            DataType::Duration(TimeUnit::Second) => {
+                Step::Duration(as_duration_second_array(s)?.values(), SECONDS_IN_DAY)
+            }
+            DataType::Duration(TimeUnit::Millisecond) => Step::Duration(
+                as_duration_millisecond_array(s)?.values(),
+                MILLISECONDS_IN_DAY,
+            ),
+            DataType::Duration(TimeUnit::Microsecond) => Step::Duration(
+                as_duration_microsecond_array(s)?.values(),
+                MICROSECONDS_IN_DAY,
+            ),
+            DataType::Duration(TimeUnit::Nanosecond) => Step::Duration(
+                as_duration_nanosecond_array(s)?.values(),
+                NANOSECONDS_IN_DAY,
+            ),
+            _ => Step::Interval(as_interval_mdn_array(s)?),
+        },
     };
     let mut offsets = Vec::with_capacity(start.len() + 1);
     let mut steps = Vec::with_capacity(start.len());
@@ -375,26 +414,15 @@ where
         } else {
             let first = start.value(i).into();
             let last = stop.value(i).into();
-            let stride = if let Some(step) = integer {
-                step.value(i).into()
-            } else if let Some(step) = interval {
-                let interval = step.value(i);
-                if interval.months != 0 || interval.nanoseconds % NANOSECONDS_IN_DAY != 0
-                {
-                    return exec_err!("sequence only supports whole-day steps for dates");
+            let stride = match step {
+                Step::Default if first <= last => 1,
+                Step::Default => -1,
+                Step::Integer(values) => values.value(i).into(),
+                Step::Duration(values, per_day) => whole_days(0, 0, values[i], per_day)?,
+                Step::Interval(values) => {
+                    let v = values.value(i);
+                    whole_days(v.months, v.days, v.nanoseconds, NANOSECONDS_IN_DAY)?
                 }
-                let days =
-                    i64::from(interval.days) + interval.nanoseconds / NANOSECONDS_IN_DAY;
-                if days == 0 {
-                    return exec_err!(
-                        "sequence step must be an interval day to second of day granularity if start and end values are dates"
-                    );
-                }
-                days
-            } else if first <= last {
-                1
-            } else {
-                -1
             };
             let len = sequence_length(first, last, stride)?;
             total = total.checked_add(len).ok_or_else(|| {
@@ -426,6 +454,19 @@ where
     )?))
 }
 
+fn whole_days(months: i32, days: i32, ticks: i64, per_day: i64) -> Result<i64> {
+    if months != 0 || ticks % per_day != 0 {
+        return exec_err!("sequence only supports whole-day steps for dates");
+    }
+    let days = i64::from(days) + ticks / per_day;
+    if days == 0 {
+        return exec_err!(
+            "sequence step must be an interval day to second of day granularity if start and end values are dates"
+        );
+    }
+    Ok(days)
+}
+
 /// Spark's Sequence.sequenceLength checks direction and uses wide arithmetic
 /// to report the exact count if signed subtraction or division overflows.
 fn sequence_length(start: i64, stop: i64, step: i64) -> Result<i32> {
@@ -450,6 +491,60 @@ fn sequence_length(start: i64, stop: i64, step: i64) -> Result<i32> {
         return exec_err!("Unreachable code reached.");
     }
     Ok(len as i32)
+}
+
+#[cfg(feature = "core")]
+#[derive(Debug)]
+pub(crate) struct SequenceDates;
+
+#[cfg(feature = "core")]
+impl datafusion_expr::expr_rewriter::FunctionRewrite for SequenceDates {
+    fn name(&self) -> &str {
+        "SequenceDates"
+    }
+
+    fn rewrite(
+        &self,
+        mut expr: Expr,
+        schema: &datafusion_common::DFSchema,
+        config: &ConfigOptions,
+    ) -> Result<datafusion_common::tree_node::Transformed<Expr>> {
+        use crate::function::datetime::special::SpecialDateTime;
+        use crate::function::datetime::timezone::TimeZoneRules;
+        use datafusion_common::tree_node::Transformed;
+        let Expr::ScalarFunction(call) = &mut expr else {
+            return Ok(Transformed::no(expr));
+        };
+        if !config.execution.enable_ansi_mode
+            || !call.func.inner().is::<SparkSequence>()
+            || call.args.len() < 2
+        {
+            return Ok(Transformed::no(expr));
+        }
+        // Only a string promoted to DATE by ANSI coercion can be special.
+        let bounds = [
+            call.args[0].get_type(schema)?,
+            call.args[1].get_type(schema)?,
+        ];
+        if find_wider_common_type(&bounds, true) != Some(DataType::Date32) {
+            return Ok(Transformed::no(expr));
+        }
+        let Some(index) = bounds.iter().position(string_input) else {
+            return Ok(Transformed::no(expr));
+        };
+        let arg = &mut call.args[index];
+        let Some(value) = SpecialDateTime::from_expr(arg, schema, config) else {
+            return Ok(Transformed::no(expr));
+        };
+        let tz = config
+            .execution
+            .time_zone
+            .as_ref()
+            .map_or("UTC", |tz| tz.as_str());
+        let day = value.date(TimeZoneRules::parse(tz)?)?;
+        *arg = datafusion_expr::lit(ScalarValue::Date32(Some(day)));
+        Ok(Transformed::yes(expr))
+    }
 }
 
 #[cfg(test)]
@@ -519,6 +614,34 @@ mod tests {
                 .into_array(0)?
                 .is_empty()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn duration_date_steps() -> Result<()> {
+        use arrow::array::{Date32Array, DurationMillisecondArray, DurationSecondArray};
+        let start = Arc::new(Date32Array::from(vec![0])) as ArrayRef;
+        let stop = Arc::new(Date32Array::from(vec![2])) as ArrayRef;
+        for step in [
+            Arc::new(DurationSecondArray::from(vec![86_400])) as ArrayRef,
+            Arc::new(DurationMillisecondArray::from(vec![86_400_000])),
+        ] {
+            let result = sequence::<Date32Type>(&start, &stop, Some(&step))?;
+            let list = result.as_any().downcast_ref::<ListArray>().unwrap();
+            assert_eq!(
+                list.values().as_ref(),
+                &Date32Array::from(vec![0, 1, 2]) as &dyn Array
+            );
+        }
+        for (seconds, message) in [
+            (0, "day granularity"),
+            (86_399, "whole-day"),
+            (-86_400, "Illegal sequence boundaries"),
+        ] {
+            let step = Arc::new(DurationSecondArray::from(vec![seconds])) as ArrayRef;
+            let err = sequence::<Date32Type>(&start, &stop, Some(&step)).unwrap_err();
+            assert!(err.to_string().contains(message));
+        }
         Ok(())
     }
 

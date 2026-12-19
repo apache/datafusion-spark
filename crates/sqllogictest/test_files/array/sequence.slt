@@ -65,6 +65,22 @@ SELECT sequence(DATE '2024-02-01', DATE '2024-02-07', INTERVAL '48' HOUR);
 ----
 [2024-02-01, 2024-02-03, 2024-02-05, 2024-02-07]
 
+# Timestamp subtraction and make_dt_interval return durations in different units.
+query ?
+SELECT sequence(DATE '2024-01-01', DATE '2024-01-03',
+                TIMESTAMP '2024-01-02' - TIMESTAMP '2024-01-01');
+----
+[2024-01-01, 2024-01-02, 2024-01-03]
+
+# A million days fits in microseconds but overflows i64 nanoseconds.
+query ?
+SELECT sequence(DATE '2024-01-03', DATE '2024-01-01', make_dt_interval(CAST(d AS INT)))
+FROM (VALUES (-1), (NULL), (-1000000)) AS t(d);
+----
+[2024-01-03, 2024-01-02, 2024-01-01]
+NULL
+[2024-01-03]
+
 statement error Illegal sequence boundaries: 5 to 2 by 1
 SELECT sequence(5, 2, 1);
 
@@ -130,6 +146,23 @@ SELECT sequence(d, DATE '2024-01-03', INTERVAL '2' DAY) FROM (VALUES ('2024-01-0
 ----
 [2024-01-01, 2024-01-03]
 NULL
+
+# Spark resolves special date values in constant expressions only.
+query ?
+SELECT sequence(DATE '1970-01-02', 'epoch');
+----
+[1970-01-02, 1970-01-01]
+
+query ?
+SELECT sequence(concat('ep', 'och'), DATE '1970-01-02');
+----
+[1970-01-01, 1970-01-02]
+
+statement error CAST_INVALID_INPUT
+SELECT sequence(s, DATE '1970-01-01') FROM (VALUES ('epoch')) t(s);
+
+statement error CAST_INVALID_INPUT
+SELECT sequence(s, DATE '1970-01-01') FROM (SELECT 'epoch' AS s) t;
 
 # Spark reads the local calendar date without normalizing the suffix to UTC.
 query ?
