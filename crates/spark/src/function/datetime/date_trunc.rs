@@ -5,14 +5,16 @@
 use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field, FieldRef, TimeUnit};
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::types::{NativeType, logical_string};
 use datafusion_common::utils::take_function_args;
-use datafusion_common::{Result, ScalarValue, internal_err, plan_err};
+use datafusion_common::{Result, ScalarValue, exec_err, internal_err, plan_err};
 use datafusion_expr::expr::ScalarFunction;
 use datafusion_expr::simplify::{ExprSimplifyResult, SimplifyContext};
 use datafusion_expr::{
     Coercion, ColumnarValue, Documentation, Expr, ExprSchemable, ReturnFieldArgs,
-    ScalarFunctionArgs, ScalarUDFImpl, Signature, TypeSignatureClass, Volatility,
+    ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, TypeSignatureClass,
+    Volatility,
 };
 use datafusion_macros::user_doc;
 
@@ -103,9 +105,56 @@ impl ScalarUDFImpl for SparkDateTrunc {
         )))
     }
 
-    fn invoke_with_args(&self, _args: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        internal_err!(
-            "spark date_trunc should have been simplified to standard date_trunc"
+    /// Runs the same steps as `simplify` on the evaluated arguments
+    fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let ScalarFunctionArgs {
+            args,
+            number_rows,
+            config_options,
+            ..
+        } = args;
+        let [fmt, ts] = take_function_args(self.name(), args)?;
+        let fmt = match &fmt {
+            ColumnarValue::Scalar(fmt) => parse_fmt(Some(fmt)),
+            ColumnarValue::Array(_) => None,
+        };
+        let Some(fmt) = fmt else {
+            return exec_err!("{FMT_ERROR}");
+        };
+
+        let ts = if is_sub_second(&fmt) {
+            ts
+        } else {
+            let DataType::Timestamp(unit, tz) = ts.data_type() else {
+                return internal_err!(
+                    "date_trunc expects a timestamp, got {}",
+                    ts.data_type()
+                );
+            };
+            let ts = match &config_options.execution.time_zone {
+                Some(session_tz) => ts.cast_to(
+                    &DataType::Timestamp(
+                        TimeUnit::Microsecond,
+                        Some(Arc::from(session_tz.as_str())),
+                    ),
+                    None,
+                )?,
+                None => ts,
+            };
+            let local_time = invoke_udf(
+                &datafusion_functions::datetime::to_local_time(),
+                vec![ts],
+                number_rows,
+                &config_options,
+            )?;
+            local_time.cast_to(&DataType::Timestamp(unit, tz), None)?
+        };
+
+        invoke_udf(
+            &datafusion_functions::datetime::date_trunc(),
+            vec![ColumnarValue::Scalar(ScalarValue::new_utf8(fmt)), ts],
+            number_rows,
+            &config_options,
         )
     }
 
@@ -116,24 +165,10 @@ impl ScalarUDFImpl for SparkDateTrunc {
     ) -> Result<ExprSimplifyResult> {
         let [fmt_expr, ts_expr] = take_function_args(self.name(), args)?;
 
-        let fmt = match fmt_expr.as_literal() {
-            Some(ScalarValue::Utf8(Some(v)))
-            | Some(ScalarValue::Utf8View(Some(v)))
-            | Some(ScalarValue::LargeUtf8(Some(v))) => v.to_lowercase(),
-            _ => {
-                return plan_err!(
-                    "First argument of `DATE_TRUNC` must be non-null scalar Utf8"
-                );
-            }
+        let Some(fmt) = parse_fmt(fmt_expr.as_literal()) else {
+            return plan_err!("{FMT_ERROR}");
         };
-
-        // Map Spark-specific fmt aliases to datafusion ones
-        let fmt = match fmt.as_str() {
-            "yy" | "yyyy" => "year",
-            "mm" | "mon" => "month",
-            "dd" => "day",
-            other => other,
-        };
+        let fmt = fmt.as_str();
 
         let session_tz = info.config_options().execution.time_zone.clone();
         let ts_type = ts_expr.get_type(info.schema())?;
@@ -146,7 +181,7 @@ impl ScalarUDFImpl for SparkDateTrunc {
         // adjustment is unnecessary since timezone offsets are whole seconds.
         let ts_expr = match (&ts_type, fmt) {
             // Sub-second truncations don't need timezone adjustment
-            (_, "second" | "millisecond" | "microsecond") => ts_expr,
+            (_, fmt) if is_sub_second(fmt) => ts_expr,
 
             // convert to session timezone, strip timezone and convert back to original timezone
             (DataType::Timestamp(unit, tz), _) => {
@@ -184,4 +219,55 @@ impl ScalarUDFImpl for SparkDateTrunc {
             ),
         )))
     }
+}
+
+const FMT_ERROR: &str = "First argument of `DATE_TRUNC` must be non-null scalar Utf8";
+
+/// The lower-cased unit of a non-null string `fmt`, with Spark's aliases mapped
+/// to DataFusion's names
+fn parse_fmt(fmt: Option<&ScalarValue>) -> Option<String> {
+    let fmt = fmt?.try_as_str()??.to_lowercase();
+    let unit = match fmt.as_str() {
+        "yy" | "yyyy" => "year",
+        "mm" | "mon" => "month",
+        "dd" => "day",
+        _ => return Some(fmt),
+    };
+    Some(unit.to_string())
+}
+
+/// Time zone offsets are whole seconds, so these units need no time zone adjustment
+fn is_sub_second(unit: &str) -> bool {
+    matches!(unit, "second" | "millisecond" | "microsecond")
+}
+
+/// Runs a DataFusion function on evaluated arguments
+fn invoke_udf(
+    udf: &ScalarUDF,
+    args: Vec<ColumnarValue>,
+    number_rows: usize,
+    config_options: &Arc<ConfigOptions>,
+) -> Result<ColumnarValue> {
+    let arg_fields: Vec<FieldRef> = args
+        .iter()
+        .map(|arg| Arc::new(Field::new(udf.name(), arg.data_type(), true)))
+        .collect();
+    let scalar_arguments: Vec<Option<&ScalarValue>> = args
+        .iter()
+        .map(|arg| match arg {
+            ColumnarValue::Scalar(scalar) => Some(scalar),
+            ColumnarValue::Array(_) => None,
+        })
+        .collect();
+    let return_field = udf.return_field_from_args(ReturnFieldArgs {
+        arg_fields: &arg_fields,
+        scalar_arguments: &scalar_arguments,
+    })?;
+    udf.invoke_with_args(ScalarFunctionArgs {
+        args,
+        arg_fields,
+        number_rows,
+        return_field,
+        config_options: Arc::clone(config_options),
+    })
 }
