@@ -232,7 +232,7 @@ format_string(format[, arg1[, ..., argN]])
 Hello World 100 days
 > SELECT format_string('%2$s %1$d', 42, 'test');
 test 42
-> SELECT format_string('Precision: %.2f', 3.14159);
+> SELECT format_string('Precision: %.2f', CAST(3.14159 AS DOUBLE));
 Precision: 3.14
 > SELECT format_string('Value: %s', NULL);
 Value: null
