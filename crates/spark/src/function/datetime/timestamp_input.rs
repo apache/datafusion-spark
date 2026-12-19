@@ -416,7 +416,33 @@ impl TimestampLiterals {
                 // DataFusion cannot turn it into a semi join. Its SELECT
                 // list is still unused, even if the input is empty.
                 if let Expr::Exists(mut e) = expr {
-                    let changed = Self::prune_exists(&mut e.subquery.subquery, false)?;
+                    use datafusion_expr::logical_plan::Projection;
+                    let plan = &mut e.subquery.subquery;
+                    if !Self::contains(plan, |v| {
+                        Self::timestamp_start(v).is_some() || v.is_volatile_node()
+                    })? {
+                        return Ok(Transformed::no(Expr::Exists(e)));
+                    }
+                    let mut keep_local_row = false;
+                    let mut changed =
+                        Self::prune_exists(plan, false, config, &mut keep_local_row)?;
+                    if keep_local_row {
+                        // Spark evaluates the local projection before pruning
+                        // unused fields. A mark join can retain just the first
+                        // field, so make it depend on the full local row.
+                        let fields = plan
+                            .schema()
+                            .columns()
+                            .into_iter()
+                            .map(Expr::Column)
+                            .collect();
+                        let row = datafusion_functions::core::expr_fn::r#struct(fields);
+                        *plan = Arc::new(LogicalPlan::Projection(Projection::try_new(
+                            vec![row],
+                            Arc::clone(plan),
+                        )?));
+                        changed = true;
+                    }
                     return Ok(Transformed::new_transformed(Expr::Exists(e), changed));
                 }
                 if filter && let Some(value) = Self::fold_rand_comparison(&expr, config) {
@@ -431,33 +457,90 @@ impl TimestampLiterals {
         })
     }
 
-    fn prune_exists(plan: &mut Arc<LogicalPlan>, in_union: bool) -> Result<bool> {
+    fn prune_exists(
+        plan: &mut Arc<LogicalPlan>,
+        in_union: bool,
+        config: &ConfigOptions,
+        keep_local_row: &mut bool,
+    ) -> Result<bool> {
+        use datafusion::optimizer::{
+            OptimizerContext, OptimizerRule, optimize_projections::OptimizeProjections,
+        };
         use datafusion_expr::{
             lit,
             logical_plan::{Projection, Union},
         };
+        let placeholders = || -> Result<Vec<Expr>> {
+            if in_union {
+                plan.schema()
+                    .iter()
+                    .map(|(q, f)| {
+                        Ok(lit(ScalarValue::try_new_null(f.data_type())?)
+                            .alias_qualified(q.cloned(), f.name()))
+                    })
+                    .collect::<Result<_>>()
+            } else {
+                Ok(vec![lit(1)])
+            }
+        };
+        // An ORDER BY on an unselected field has a projection above the
+        // sort to hide that field. Both shapes have the same live keys.
+        let sorted = match plan.as_ref() {
+            LogicalPlan::Projection(p) => &p.input,
+            _ => &*plan,
+        };
+        if let LogicalPlan::Sort(sort) = sorted.as_ref() {
+            if Self::is_local(&sort.input) {
+                return Ok(false);
+            }
+            // Make the unused SELECT list explicit. Let DataFusion trace
+            // the sort keys through aliases and keep only their producers.
+            let expr = placeholders()?;
+            let out =
+                LogicalPlan::Projection(Projection::try_new(expr, Arc::clone(sorted))?);
+            let context =
+                OptimizerContext::new_with_config_options(Arc::new(config.clone()));
+            let mut out = OptimizeProjections::new().rewrite(out, &context)?.data;
+            // Spark drops a single-row sort after constant folding. Keep a
+            // failing key intact for normal analysis and the LIMIT 0 retry.
+            if let LogicalPlan::Projection(p) = &mut out
+                && let LogicalPlan::Sort(s) = p.input.as_ref()
+                && Self::max_rows(&s.input).is_some_and(|n| n <= 1)
+                && let LogicalPlan::Projection(keys) = s.input.as_ref()
+                && Self::node_contains(&s.input, |e| Self::timestamp_start(e).is_some())?
+                && Self::propagate(
+                    s.input.as_ref().clone(),
+                    config,
+                    None,
+                    keys.input.schema(),
+                )
+                .is_ok()
+                && s.fetch != Some(0)
+            {
+                p.input = Arc::clone(&keys.input);
+            }
+            *plan = Arc::new(out);
+            return Ok(true);
+        }
         match plan.as_ref() {
-            LogicalPlan::Projection(p) if !Self::is_local(plan) => {
-                // A mark join may still request the first output. Under
-                // UNION ALL replace only the dead timestamp outputs, with
-                // matching names and types. Wrapping an untouched branch in
-                // SELECT 1 can hide a required local cast or ORDER BY key.
-                let mut expr = None;
-                for (i, e) in p.expr.iter().enumerate() {
-                    if e.exists(|v| Ok(Self::timestamp_start(v).is_some()))? {
-                        if !in_union {
-                            expr = Some(vec![lit(1)]);
-                            break;
-                        }
-                        let (qualifier, field) = p.schema.qualified_field(i);
-                        let null = ScalarValue::try_new_null(field.data_type())?;
-                        expr.get_or_insert_with(|| p.expr.clone())[i] =
-                            lit(null).alias_qualified(qualifier.cloned(), field.name());
-                    }
+            LogicalPlan::Projection(p) => {
+                if Self::is_local(plan) {
+                    *keep_local_row |= config.execution.enable_ansi_mode
+                        && p.expr.len() > 1
+                        && Self::node_contains(plan, |e| {
+                            Self::timestamp_start(e).is_some()
+                        })?;
+                    return Ok(false);
                 }
-                if let Some(expr) = expr {
+
+                // UNION ALL uses field positions. A local sibling may
+                // need every output, but none of this branch's values
+                // are observed. Preserve the names and types only.
+                if in_union
+                    || Self::node_contains(plan, |e| Self::timestamp_start(e).is_some())?
+                {
                     *plan = Arc::new(LogicalPlan::Projection(Projection::try_new(
-                        expr,
+                        placeholders()?,
                         Arc::clone(&p.input),
                     )?));
                     return Ok(true);
@@ -466,7 +549,8 @@ impl TimestampLiterals {
             }
             LogicalPlan::Limit(l) => {
                 let mut limit = l.clone();
-                if Self::prune_exists(&mut limit.input, in_union)? {
+                if Self::prune_exists(&mut limit.input, in_union, config, keep_local_row)?
+                {
                     *plan = Arc::new(LogicalPlan::Limit(limit));
                     return Ok(true);
                 }
@@ -476,7 +560,7 @@ impl TimestampLiterals {
                 let mut inputs = u.inputs.clone();
                 let mut changed = false;
                 for input in &mut inputs {
-                    changed |= Self::prune_exists(input, true)?;
+                    changed |= Self::prune_exists(input, true, config, keep_local_row)?;
                 }
                 if changed {
                     *plan = Arc::new(LogicalPlan::Union(Union::try_new(inputs)?));
@@ -584,6 +668,7 @@ impl TimestampLiterals {
             return Ok(Transformed::yes(rewritten));
         }
         let names = NamePreserver::new(&plan);
+        let mut inputs = NullPropagation::default();
         plan.map_expressions(|expr| {
             let name = names.save(&expr);
             // Constant folding defers errors inside a conditional, where
@@ -591,10 +676,34 @@ impl TimestampLiterals {
             let depth = std::cell::Cell::new(0usize);
             let row_branch = std::cell::Cell::new(false);
             let result = expr.transform_down_up(
-                |expr| {
+                |mut expr| {
+                    // A single remaining COALESCE argument is unconditional.
+                    // Remove the wrapper before counting conditional depth.
+                    use datafusion_functions::core::{
+                        coalesce::CoalesceFunc, nvl::NVLFunc,
+                    };
+                    let mut changed = false;
+                    while !local
+                        && config.execution.enable_ansi_mode
+                        && let Expr::ScalarFunction(f) = &expr
+                        && (f.func.inner().is::<CoalesceFunc>()
+                            || f.func.inner().is::<NVLFunc>())
+                        && expr.exists(|e| Ok(Self::timestamp_start(e).is_some()))?
+                    {
+                        let mut args = f.args.iter().filter(|v| {
+                            !matches!(
+                                inputs.operand(v, input.as_deref(), config, true),
+                                Operand::Null
+                            )
+                        });
+                        let (Some(only), None) = (args.next(), args.next()) else {
+                            break;
+                        };
+                        expr = only.clone();
+                        changed = true;
+                    }
                     if Self::conditional(&expr) {
                         if depth.get() == 0 {
-                            let mut inputs = NullPropagation::default();
                             row_branch.set(inputs.row_dependent(
                                 &expr,
                                 schema,
@@ -604,7 +713,7 @@ impl TimestampLiterals {
                         }
                         depth.set(depth.get() + 1);
                     }
-                    Ok(Transformed::no(expr))
+                    Ok(Transformed::new_transformed(expr, changed))
                 },
                 |expr| {
                     if Self::conditional(&expr) {
@@ -1094,7 +1203,7 @@ impl TimestampLiterals {
                 if operand.is_null() && !matches!(operand, RowNull) {
                     break;
                 }
-                if let Constant(v) = operand {
+                if let Literal(v) | Constant(v) = operand {
                     if quantity {
                         super::timestampadd::cast_quantity(
                             ColumnarValue::Scalar(v.clone()),
@@ -1113,7 +1222,7 @@ impl TimestampLiterals {
         }
         // The first constant cast must still run if the second input
         // only becomes NULL during constant folding or CASE pruning.
-        if let Constant(v) = &left
+        if let Literal(v) | Constant(v) = &left
             && !v.is_null()
             && right.is_null()
             && !matches!(right, Null)
@@ -1169,6 +1278,9 @@ fn inherits_nullability(udf: &datafusion_expr::ScalarUDF) -> bool {
 #[derive(Clone, Default)]
 enum Operand {
     Null,
+    // A literal can be used to prune a comparison before general
+    // constant folding. A computed constant can require a cast first.
+    Literal(ScalarValue),
     Constant(ScalarValue),
     // A foldable input can also become NULL by simplifying a conditional
     // after Spark defers a failing fold in an enclosing branch.
@@ -1188,7 +1300,7 @@ impl Operand {
     fn is_null(&self) -> bool {
         match self {
             Self::Null | Self::PrunedNull | Self::RowNull => true,
-            Self::Constant(v) => v.is_null(),
+            Self::Literal(v) | Self::Constant(v) => v.is_null(),
             Self::Input | Self::Required | Self::Row => false,
         }
     }
@@ -1238,7 +1350,7 @@ impl NullPropagation {
                 // A projected literal remains foldable when Spark inlines
                 // it into the outer conditional.
                 Expr::Column(c) => match self.lookup(input, c, config) {
-                    Operand::Constant(_) | Operand::Null => Jump,
+                    Operand::Literal(_) | Operand::Constant(_) | Operand::Null => Jump,
                     _ => Stop,
                 },
                 _ if e.is_volatile_node() => Stop,
@@ -1531,11 +1643,24 @@ impl NullPropagation {
                 return if v.is_null() {
                     Null
                 } else {
-                    Constant(v.clone())
+                    Literal(v.clone())
                 };
             }
             Expr::Alias(a) => return self.operand(&a.expr, input, config, guarded),
             Expr::Column(c) => return self.lookup(input, c, config),
+            // A literal IF guard exposes its selected literal before
+            // comparison pruning. A successful cast still needs folding.
+            Expr::ScalarFunction(f)
+                if f.func.name() == "if"
+                    && let [cond, yes, no] = f.args.as_slice()
+                    && let Some(ScalarValue::Boolean(test)) = cond.as_literal()
+                    && let Some(v) =
+                        (if *test == Some(true) { yes } else { no }).as_literal()
+                    && !v.is_null()
+                    && !arg.any_column_refs() =>
+            {
+                return Literal(v.clone());
+            }
             _ => {}
         }
         let mut context =
@@ -1567,6 +1692,22 @@ impl NullPropagation {
                     let mut args = f.args.clone();
                     args[0] = datafusion_expr::lit(true);
                     return Ok(Transformed::yes(f.func.call(args)));
+                }
+                // Spark turns a comparison with a literal NULL into a
+                // null check before it can eliminate self-comparisons.
+                Expr::BinaryExpr(b)
+                    if matches!(
+                        b.op,
+                        Operator::IsDistinctFrom | Operator::IsNotDistinctFrom
+                    ) && (is_null(&b.left) || is_null(&b.right)) =>
+                {
+                    let other = if is_null(&b.left) { &b.right } else { &b.left };
+                    let other = other.as_ref().clone();
+                    return Ok(Transformed::yes(if b.op == Operator::IsDistinctFrom {
+                        other.is_not_null()
+                    } else {
+                        other.is_null()
+                    }));
                 }
                 Expr::Cast(c) => is_null(&c.expr),
                 Expr::TryCast(c) => is_null(&c.expr),
@@ -1713,6 +1854,15 @@ impl NullPropagation {
                     if is_null(&f.args[0]) {
                         return PrunedNull;
                     }
+                    if let Expr::Column(c) = &f.args[0]
+                        && f.args[0] == f.args[1]
+                        && matches!(
+                            self.lookup(input, c, config),
+                            Literal(_) | PrunedNull
+                        )
+                    {
+                        return PrunedNull;
+                    }
                     if f.args[0] == f.args[1]
                         && (guarded || matches!(f.args[0], Expr::Column(_)))
                         && f.args[0].any_column_refs()
@@ -1733,12 +1883,15 @@ impl NullPropagation {
         // than one with a literal test and a column only in its arms.
         let row_test = matches!(inner, Expr::Case(c)
             if c.when_then_expr.iter().any(|(test,_)|test.any_column_refs()));
+        let pruned = Self::prunes_to_null(&early.data, context.schema());
         let mut foldable = !early.data.is_volatile();
         let mut required = false;
         let Ok(expr) = early.data.transform_up(|e| {
             if let Expr::Column(c) = &e {
                 match self.lookup(input, c, config) {
-                    Constant(v) => return Ok(Transformed::yes(datafusion_expr::lit(v))),
+                    Literal(v) | Constant(v) => {
+                        return Ok(Transformed::yes(datafusion_expr::lit(v)));
+                    }
                     kind @ (RowNull | PrunedNull) => {
                         foldable &= matches!(kind, PrunedNull);
                         return Ok(Transformed::yes(datafusion_expr::lit(
@@ -1793,13 +1946,7 @@ impl NullPropagation {
         {
             return Row;
         }
-        let schema = Arc::clone(context.schema());
-        if !foldable
-            && guarded
-            && row_test
-            && Self::prunes_to_null(arg, &schema)
-            && !arg.is_volatile()
-        {
+        if !foldable && guarded && row_test && pruned && !arg.is_volatile() {
             use datafusion_common::tree_node::TreeNodeRecursion::{Continue, Jump, Stop};
             // Null-safe self-comparisons have a fixed result even on
             // nullable columns. Other comparisons still require a proof
@@ -1832,11 +1979,7 @@ impl NullPropagation {
             return Row;
         };
         match folded {
-            Expr::Literal(v, _)
-                if v.is_null() && foldable && Self::prunes_to_null(arg, &schema) =>
-            {
-                PrunedNull
-            }
+            Expr::Literal(v, _) if v.is_null() && foldable && pruned => PrunedNull,
             Expr::Literal(v, _) if foldable => Constant(v),
             Expr::Literal(v, _) if v.is_null() => RowNull,
             Expr::Case(c)

@@ -1799,6 +1799,142 @@ FROM range(0, 1) t(id);
 ----
 NULL
 
+# Spark evaluates a local VALUES projection before EXISTS discards
+# unused fields. The second field must still raise the cast error.
+query error CAST_INVALID_INPUT
+SELECT CAST(EXISTS (
+    SELECT id, timestampdiff('DAY', 'bad', timestamp_micros(0)) d FROM (VALUES (0)) t(id)
+    UNION ALL
+    SELECT 1, NULL
+) AS INT);
+
+# A projected literal NULL makes the comparison foldable. Spark tries
+# the invalid start cast before it folds the inner CASE to NULL.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'oops' END) END
+FROM (SELECT id, CAST(NULL AS INT) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS NOT DISTINCT FROM e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, CAST(NULL AS INT) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 128 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'oops' END) END
+FROM (SELECT id, CAST(NULL AS INT) AS e FROM range(128, 129) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 128 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS NOT DISTINCT FROM e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, CAST(NULL AS INT) AS e FROM range(128, 129) t(id)) u;
+
+# Removing the literal NULL leaves a required cast, even on empty input.
+query error CAST_INVALID_INPUT
+SELECT coalesce(CAST(NULL AS INT), timestampdiff('DAY', 'bad', timestamp_micros(id)))
+FROM range(0, 0) t(id);
+
+# Both reads of the projected IF yield the same non-null value.
+query I
+SELECT CASE WHEN id = 128 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, if(TRUE, 'a', 'b') AS e FROM range(128, 129) t(id)) u;
+----
+NULL
+
+# A one-row input needs no sort. EXISTS can discard the timestamp
+# output in either UNION branch, even when it was the sort key.
+query I
+SELECT CAST(EXISTS (
+    (SELECT timestampdiff('DAY', concat('bad', CAST(id AS STRING)), timestamp_micros(0)) d
+     FROM range(0, 1) t(id) ORDER BY d LIMIT 1)
+    UNION ALL
+    SELECT CAST(NULL AS BIGINT) d
+) AS INT);
+----
+1
+
+query I
+SELECT CAST(EXISTS (
+    SELECT CAST(NULL AS BIGINT) d
+    UNION ALL
+    (SELECT timestampdiff('DAY', concat('bad', CAST(id AS STRING)), timestamp_micros(0)) d
+     FROM range(0, 1) t(id) ORDER BY d LIMIT 1)
+) AS INT);
+----
+1
+
+# Sorting two rows by id does not require the timestamp output.
+query I
+SELECT CAST(EXISTS (
+    (SELECT timestampdiff('DAY', 'bad', timestamp_micros(0)) d
+     FROM range(0, 2) t(id) ORDER BY id LIMIT 1)
+    UNION ALL
+    SELECT NULL
+) AS INT);
+----
+1
+
+# The sort reads x, so the unused random output cannot prevent
+# evaluating the timestamp expression separately on each UNION input.
+query I rowsort
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS ts FROM range(1, 2) t(id)
+) u WHERE EXISTS (SELECT rand() FROM range(0, 2) r(x) ORDER BY x LIMIT 1);
+----
+0
+NULL
+
+# A required local field must not keep unused casts in a range branch.
+query I
+SELECT CAST(EXISTS (
+    SELECT id x, 1 d, CAST(concat('bad', CAST(id AS STRING)) AS BIGINT) z
+    FROM range(0, 2) t(id)
+    UNION ALL
+    SELECT id k, timestampdiff('DAY', timestamp_micros(0), timestamp_micros(id)) d, 1 z
+    FROM (VALUES (0)) t(id)
+) AS INT);
+----
+1
+
+# A one-row sort still checks a constant cast. A two-row sort needs
+# its key even when the timestamp text depends on the row.
+query error CAST_INVALID_INPUT
+SELECT CAST(EXISTS (
+    SELECT timestampdiff('DAY', 'bad', timestamp_micros(id)) d
+    FROM range(0, 1) t(id) ORDER BY d LIMIT 1
+) AS INT);
+
+query error CAST_INVALID_INPUT
+SELECT CAST(EXISTS (
+    SELECT timestampdiff('DAY', concat('bad', CAST(id AS STRING)), timestamp_micros(0)) d
+    FROM range(0, 2) t(id) ORDER BY d LIMIT 1
+) AS INT);
+
+# Removing literal NULLs still leaves two COALESCE alternatives.
+query I
+SELECT coalesce(NULL, timestampdiff('DAY', 'bad', timestamp_micros(id)), 1)
+FROM range(0, 0) t(id);
+----
+
+# A successful conversion is not a literal during comparison pruning.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, TRY_CAST('1' AS INT) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, if(TRUE, CAST('1' AS INT), NULL) AS e FROM range(0, 1) t(id)) u;
+
+# Keep the row-dependent IF inside the conditional.
+query I
+SELECT coalesce(timestampdiff('DAY', 'bad', if(TRUE, CAST(NULL AS STRING), CAST(id AS STRING))), 1)
+FROM range(0, 1) t(id);
+----
+1
+
 # An EXISTS projection is unused even outside a top-level filter.
 query I
 SELECT 1 WHERE 1 = 0 OR EXISTS (
