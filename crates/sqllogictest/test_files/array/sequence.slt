@@ -138,6 +138,45 @@ FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s,
 ----
 [2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
 
+# Both inputs are in scope inside ON, even when their step names match.
+# Only the two-day SQL interval reaches November 4.
+query I
+SELECT count(*)
+FROM (SELECT make_interval(0, 0, 0, 1, 24) AS s, DATE '2024-11-04' AS k) a
+JOIN (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s) b
+  ON array_contains(sequence(DATE '2024-11-02', DATE '2024-11-06', b.s), a.k)
+ AND NOT array_contains(sequence(DATE '2024-11-02', DATE '2024-11-06', a.s), a.k);
+----
+1
+
+# The NVL2 condition and sibling struct fields cannot supply the step.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', nvl2(z.c, z.s, z.s)),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', nvl2(z.s, z.c, z.c))
+FROM (SELECT named_struct('s', INTERVAL '1' DAY + INTERVAL '24' HOUR,
+                          'c', make_interval(0, 0, 0, 1, 24)) AS z) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
+# Quoting struct selects the positional constructor.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', z.c0),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', z.c1)
+FROM (SELECT `struct`(c0, c1) AS z
+      FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS c0,
+                   make_interval(0, 0, 0, 1, 24) AS c1) a) b;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
+# Identity scaling preserves the step even without optimizer simplification.
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', s * 1.0),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', coalesce(c / CAST(1 AS DOUBLE), c))
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s,
+             make_interval(0, 0, 0, 1, 24) AS c) t;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
 # IF requires simplification to CASE (https://github.com/apache/datafusion-spark/issues/305).
 skipif evaluate
 query ?

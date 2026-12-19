@@ -29,6 +29,8 @@ use datafusion_expr::{
     ColumnarValue, Documentation, Expr, ExprSchemable, ReturnFieldArgs,
     ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
 };
+#[cfg(feature = "core")]
+use datafusion_expr::{LogicalPlan, Operator};
 use datafusion_macros::user_doc;
 use num_traits::AsPrimitive;
 
@@ -680,31 +682,28 @@ impl datafusion::optimizer::AnalyzerRule for SequenceDates {
         "SequenceDates"
     }
 
-    fn analyze(
-        &self,
-        plan: datafusion_expr::LogicalPlan,
-        config: &ConfigOptions,
-    ) -> Result<datafusion_expr::LogicalPlan> {
+    fn analyze(&self, plan: LogicalPlan, config: &ConfigOptions) -> Result<LogicalPlan> {
         use datafusion::optimizer::utils::NamePreserver;
         use datafusion_common::tree_node::TreeNode;
-        use datafusion_expr::LogicalPlan;
 
         plan.transform_up_with_subqueries(|plan| {
             let schema = datafusion_expr::utils::merge_schema(&plan.inputs());
-            let input = match &plan {
-                LogicalPlan::Projection(p) => Some(Arc::clone(&p.input)),
-                LogicalPlan::Filter(f) => Some(Arc::clone(&f.input)),
-                LogicalPlan::Aggregate(a) => Some(Arc::clone(&a.input)),
-                LogicalPlan::Sort(s) => Some(Arc::clone(&s.input)),
-                LogicalPlan::Window(w) => Some(Arc::clone(&w.input)),
-                _ => None,
+            // ON expressions see both inputs, including the side that is
+            // absent from the output of a semi or anti join.
+            let inputs: &[Arc<LogicalPlan>] = match &plan {
+                LogicalPlan::Projection(p) => &[Arc::clone(&p.input)],
+                LogicalPlan::Filter(f) => &[Arc::clone(&f.input)],
+                LogicalPlan::Aggregate(a) => &[Arc::clone(&a.input)],
+                LogicalPlan::Sort(s) => &[Arc::clone(&s.input)],
+                LogicalPlan::Window(w) => &[Arc::clone(&w.input)],
+                LogicalPlan::Join(j) => &[Arc::clone(&j.left), Arc::clone(&j.right)],
+                _ => &[],
             };
             let names = NamePreserver::new(&plan);
             plan.map_expressions(|expr| {
                 let name = names.save(&expr);
-                let result = expr.transform_up(|expr| {
-                    Self::rewrite(expr, &schema, input.as_deref(), config)
-                })?;
+                let result = expr
+                    .transform_up(|expr| Self::rewrite(expr, &schema, inputs, config))?;
                 Ok(result.update_data(|expr| name.restore(expr)))
             })
         })
@@ -718,8 +717,10 @@ struct DayTimeStep {
     // A projection can reference the same input repeatedly, e.g. coalesce(s, s).
     // Cache by node identity for one immutable plan walk so nested projections
     // don't double the work at every level.
-    columns:
-        std::collections::HashMap<(*const datafusion_expr::LogicalPlan, usize), bool>,
+    columns: std::collections::HashMap<(*const LogicalPlan, usize, Vec<usize>), bool>,
+    // A struct can hold both kinds. Follow only the fields read by get_field,
+    // keeping the outermost field at the end of this stack.
+    fields: Vec<usize>,
 }
 
 #[cfg(feature = "core")]
@@ -727,12 +728,7 @@ impl DayTimeStep {
     // A SQL interval literal is day-time even when referenced through a column.
     // A calendar interval from make_interval or a physical input must retain
     // its distinct day and elapsed fields. Never inspect a folded value.
-    fn check(
-        &mut self,
-        expr: &Expr,
-        input: Option<&datafusion_expr::LogicalPlan>,
-    ) -> bool {
-        use datafusion_expr::Operator;
+    fn check(&mut self, expr: &Expr, input: &[Arc<LogicalPlan>]) -> bool {
         match expr {
             Expr::Literal(ScalarValue::IntervalMonthDayNano(Some(v)), _) => v.months == 0,
             Expr::Literal(v, _) => v.is_null(),
@@ -741,52 +737,104 @@ impl DayTimeStep {
             Expr::BinaryExpr(b) if matches!(b.op, Operator::Plus | Operator::Minus) => {
                 self.check(&b.left, input) && self.check(&b.right, input)
             }
+            Expr::BinaryExpr(b)
+                if matches!(b.op, Operator::Multiply | Operator::Divide) =>
+            {
+                // Scaling by a number leaves the interval kind unchanged.
+                self.check(&b.left, input)
+            }
             Expr::Case(c) => {
                 c.when_then_expr.iter().all(|(_, v)| self.check(v, input))
                     && c.else_expr.as_ref().is_none_or(|v| self.check(v, input))
             }
-            Expr::ScalarFunction(f) => self.arguments(&f.args, input),
+            Expr::ScalarFunction(f) => self.scalar(f, input),
             Expr::AggregateFunction(f) => self.arguments(&f.params.args, input),
             Expr::WindowFunction(f) => self.arguments(&f.params.args, input),
             Expr::ScalarSubquery(s) => self.column(&s.subquery, 0),
             // Coercion can put a Duration in the same Arrow representation
             // as an interval literal before arithmetic or selection.
-            Expr::Cast(c) => {
-                let empty = datafusion_common::DFSchema::empty();
-                let schema = input.map_or(&empty, |p| p.schema().as_ref());
-                match c.expr.get_type(schema) {
-                    Ok(
-                        DataType::Duration(_)
-                        | DataType::Interval(IntervalUnit::DayTime)
-                        | DataType::Null,
-                    ) => true,
-                    Ok(DataType::Interval(IntervalUnit::MonthDayNano)) => {
-                        self.check(&c.expr, input)
-                    }
-                    _ => matches!(c.expr.as_ref(), Expr::Literal(v, _) if v.is_null()),
+            Expr::Cast(c) => match Self::data_type(&c.expr, input) {
+                Ok(
+                    DataType::Duration(_)
+                    | DataType::Interval(IntervalUnit::DayTime)
+                    | DataType::Null,
+                ) => true,
+                Ok(DataType::Interval(IntervalUnit::MonthDayNano)) => {
+                    self.check(&c.expr, input)
                 }
+                _ => matches!(c.expr.as_ref(), Expr::Literal(v, _) if v.is_null()),
+            },
+            Expr::Column(c) => input.iter().any(|plan| {
+                plan.schema()
+                    .index_of_column(c)
+                    .is_ok_and(|i| self.column(plan, i))
+            }),
+            _ => false,
+        }
+    }
+
+    fn data_type(expr: &Expr, input: &[Arc<LogicalPlan>]) -> Result<DataType> {
+        match input {
+            [p] => expr.get_type(p.schema()),
+            [l, r] => expr.get_type(&datafusion_expr::utils::merge_schema(&[l, r])),
+            _ => expr.get_type(&datafusion_common::DFSchema::empty()),
+        }
+    }
+
+    fn scalar(
+        &mut self,
+        f: &datafusion_expr::expr::ScalarFunction,
+        input: &[Arc<LogicalPlan>],
+    ) -> bool {
+        use datafusion_functions::core::{
+            getfield::GetFieldFunc, named_struct::NamedStructFunc, nullif::NullIfFunc,
+            nvl2::NVL2Func, r#struct::StructFunc,
+        };
+        let func = f.func.inner();
+        match f.args.as_slice() {
+            [_, yes, no] if func.is::<NVL2Func>() => {
+                self.check(yes, input) && self.check(no, input)
             }
-            Expr::Column(c) => {
-                let Some(plan) = input else { return false };
-                let Ok(index) = plan.schema().index_of_column(c) else {
+            [value, _] if func.is::<NullIfFunc>() => self.check(value, input),
+            [base, key] if func.is::<GetFieldFunc>() => {
+                let Ok(DataType::Struct(fields)) = Self::data_type(base, input) else {
+                    // A map lookup returns a value, never the lookup key.
+                    return self.check(base, input);
+                };
+                let Some((index, _)) = key
+                    .as_literal()
+                    .and_then(|v| v.try_as_str().flatten())
+                    .and_then(|name| fields.find(name))
+                else {
                     return false;
                 };
-                self.column(plan, index)
+                self.fields.push(index);
+                let result = self.check(base, input);
+                self.fields.pop();
+                result
             }
-            _ => false,
+            args if func.is::<NamedStructFunc>() || func.is::<StructFunc>() => {
+                let Some(i) = self.fields.pop() else {
+                    return false;
+                };
+                // Only named_struct interleaves field names with the values.
+                let arg = if func.is::<NamedStructFunc>() {
+                    2 * i + 1
+                } else {
+                    i
+                };
+                let result = args.get(arg).is_some_and(|e| self.check(e, input));
+                self.fields.push(i);
+                result
+            }
+            args => self.arguments(args, input),
         }
     }
 
     // Follow interval values, not predicates, offsets or ordering keys. A
     // selector preserves day-time semantics only if all its interval inputs
     // do. Constructors such as make_interval take numbers, not intervals.
-    fn arguments(
-        &mut self,
-        args: &[Expr],
-        input: Option<&datafusion_expr::LogicalPlan>,
-    ) -> bool {
-        let empty = datafusion_common::DFSchema::empty();
-        let schema = input.map_or(&empty, |p| p.schema().as_ref());
+    fn arguments(&mut self, args: &[Expr], input: &[Arc<LogicalPlan>]) -> bool {
         // A selector may read the interval from an array, map or struct.
         fn contains_interval(t: &DataType) -> bool {
             match datafusion_common::utils::base_type(t) {
@@ -800,7 +848,7 @@ impl DayTimeStep {
         }
         let mut found = false;
         for arg in args {
-            let Ok(t) = arg.get_type(schema) else {
+            let Ok(t) = Self::data_type(arg, input) else {
                 return false;
             };
             if contains_interval(&t) {
@@ -813,9 +861,9 @@ impl DayTimeStep {
         found
     }
 
-    fn column(&mut self, plan: &datafusion_expr::LogicalPlan, i: usize) -> bool {
-        use datafusion_expr::{LogicalPlan, logical_plan::Distinct};
-        let key = (std::ptr::from_ref(plan), i);
+    fn column(&mut self, plan: &LogicalPlan, i: usize) -> bool {
+        use datafusion_expr::logical_plan::Distinct;
+        let key = (std::ptr::from_ref(plan), i, self.fields.clone());
         if let Some(&result) = self.columns.get(&key) {
             return result;
         }
@@ -829,14 +877,14 @@ impl DayTimeStep {
                 } else {
                     w.window_expr
                         .get(i - width)
-                        .is_some_and(|e| self.check(e, Some(&w.input)))
+                        .is_some_and(|e| self.check(e, std::slice::from_ref(&w.input)))
                 }
             }
             LogicalPlan::Aggregate(a) => {
                 plan.columnized_output_exprs().is_ok_and(|exprs| {
-                    exprs
-                        .get(i)
-                        .is_some_and(|(expr, _)| self.check(expr, Some(&a.input)))
+                    exprs.get(i).is_some_and(|(expr, _)| {
+                        self.check(expr, std::slice::from_ref(&a.input))
+                    })
                 })
             }
             LogicalPlan::SubqueryAlias(a) => self.column(&a.input, i),
@@ -853,8 +901,10 @@ impl DayTimeStep {
                         .is_some_and(|j| self.column(p, j))
                 })
             }
-            LogicalPlan::Projection(p) => self.check(&p.expr[i], Some(&p.input)),
-            LogicalPlan::Values(v) => v.values.iter().all(|r| self.check(&r[i], None)),
+            LogicalPlan::Projection(p) => {
+                self.check(&p.expr[i], std::slice::from_ref(&p.input))
+            }
+            LogicalPlan::Values(v) => v.values.iter().all(|r| self.check(&r[i], &[])),
             _ => false,
         };
         self.columns.insert(key, result);
@@ -864,10 +914,22 @@ impl DayTimeStep {
 
 #[cfg(feature = "core")]
 impl SequenceDates {
+    fn is_one(expr: &Expr) -> bool {
+        // Every floating-point type represents integer one exactly.
+        let literal = match expr {
+            Expr::Cast(c) if c.field.data_type().is_floating() => c.expr.as_ref(),
+            _ => expr,
+        };
+        literal.as_literal().is_some_and(|v| {
+            v.data_type().is_numeric()
+                && ScalarValue::new_one(&v.data_type()).is_ok_and(|one| one == *v)
+        })
+    }
+
     fn rewrite(
         mut expr: Expr,
         schema: &datafusion_common::DFSchema,
-        input: Option<&datafusion_expr::LogicalPlan>,
+        input: &[Arc<LogicalPlan>],
         config: &ConfigOptions,
     ) -> Result<datafusion_common::tree_node::Transformed<Expr>> {
         use crate::function::datetime::special::SpecialDateTime;
@@ -879,19 +941,38 @@ impl SequenceDates {
             return Ok(Transformed::no(expr));
         };
         let mut changed = false;
-        if let Some(step) = call.args.get(2)
-            && !sequence.day_time_step
+        if let Some(step) = call.args.get_mut(2)
             && matches!(
                 step.get_type(schema),
                 Ok(DataType::Interval(IntervalUnit::MonthDayNano))
             )
-            && DayTimeStep::default().check(step, input)
         {
-            call.func = Arc::new(ScalarUDF::from(SparkSequence {
-                day_time_step: true,
-                ..sequence.clone()
-            }));
-            changed = true;
+            // Arrow cannot evaluate interval * 1 or interval / 1. Remove
+            // identity scaling even inside a selector, without simplifying
+            // away the interval constructors that tell us the step kind.
+            use datafusion_common::tree_node::TreeNode;
+            let result = std::mem::take(step).transform_up(|expr| match expr {
+                Expr::BinaryExpr(b)
+                    if matches!(b.op, Operator::Multiply | Operator::Divide)
+                        && Self::is_one(&b.right)
+                        && matches!(
+                            b.left.get_type(schema),
+                            Ok(DataType::Interval(IntervalUnit::MonthDayNano))
+                        ) =>
+                {
+                    Ok(Transformed::yes(*b.left))
+                }
+                _ => Ok(Transformed::no(expr)),
+            })?;
+            *step = result.data;
+            changed = result.transformed;
+            if !sequence.day_time_step && DayTimeStep::default().check(step, input) {
+                call.func = Arc::new(ScalarUDF::from(SparkSequence {
+                    day_time_step: true,
+                    ..sequence.clone()
+                }));
+                changed = true;
+            }
         }
         // Only a string promoted to DATE by ANSI coercion can be special.
         if config.execution.enable_ansi_mode
