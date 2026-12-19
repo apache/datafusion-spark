@@ -311,40 +311,89 @@ impl datafusion::optimizer::AnalyzerRule for TimestampLiterals {
 
 #[cfg(feature = "core")]
 impl TimestampLiterals {
-    // Outside LocalRelation, Spark's null propagation can also see the
-    // result of folding a constant or inlining a projected constant.
+    // Outside LocalRelation, Spark can inline a constant column and discard
+    // unreachable CASE branches before propagating NULL to the whole call.
+    fn null_column(
+        plan: &datafusion_expr::LogicalPlan,
+        index: usize,
+        config: &datafusion_common::config::ConfigOptions,
+    ) -> bool {
+        use datafusion_expr::LogicalPlan;
+        match plan {
+            LogicalPlan::Projection(p) => {
+                Self::folds_to_null(&p.expr[index], Some(&p.input), config)
+            }
+            LogicalPlan::SubqueryAlias(a) => Self::null_column(&a.input, index, config),
+            LogicalPlan::Limit(l) => Self::null_column(&l.input, index, config),
+            LogicalPlan::Sort(s) => Self::null_column(&s.input, index, config),
+            LogicalPlan::Filter(f) => Self::null_column(&f.input, index, config),
+            LogicalPlan::Union(u) => {
+                u.inputs.iter().all(|p| Self::null_column(p, index, config))
+            }
+            _ => false,
+        }
+    }
+
     fn folds_to_null(
         arg: &datafusion_expr::Expr,
         input: Option<&datafusion_expr::LogicalPlan>,
         config: &datafusion_common::config::ConfigOptions,
     ) -> bool {
         use datafusion::optimizer::simplify_expressions::ExprSimplifier;
-        use datafusion_expr::{Expr, LogicalPlan, simplify::SimplifyContext};
+        use datafusion_common::tree_node::TreeNode;
+        use datafusion_expr::{Expr, Operator, simplify::SimplifyContext};
 
         match arg {
-            Expr::Literal(value, _) => value.is_null(),
-            Expr::Alias(alias) => Self::folds_to_null(&alias.expr, input, config),
+            Expr::Literal(value, _) => return value.is_null(),
+            Expr::Alias(alias) => return Self::folds_to_null(&alias.expr, input, config),
             Expr::Column(column) => {
-                let Some(plan) = input else { return false };
-                let Ok(i) = plan.schema().index_of_column(column) else {
-                    return false;
-                };
-                let mut source = plan;
-                while let LogicalPlan::SubqueryAlias(a) = source {
-                    source = &a.input;
+                return input.is_some_and(|plan| {
+                    plan.schema()
+                        .index_of_column(column)
+                        .is_ok_and(|i| Self::null_column(plan, i, config))
+                });
+            }
+            _ => {}
+        }
+        // Check once for constants and branches the simplifier can discard.
+        // Spark treats || as concat, which does not propagate a literal NULL
+        // through a nonconstant argument. DataFusion's binary || does.
+        let mut has_column = false;
+        let mut has_concat = false;
+        let mut has_null_or_case = false;
+        let volatile = arg
+            .exists(|e| {
+                match e {
+                    Expr::Column(_) => has_column = true,
+                    Expr::BinaryExpr(b) if b.op == Operator::StringConcat => {
+                        has_concat = true
+                    }
+                    Expr::Literal(v, _) if v.is_null() => has_null_or_case = true,
+                    Expr::Case(_) => has_null_or_case = true,
+                    _ => {}
                 }
-                matches!(source, LogicalPlan::Projection(p)
-                    if Self::folds_to_null(&p.expr[i], Some(&p.input), config))
+                Ok(e.is_volatile_node())
+            })
+            .unwrap_or(true);
+        if volatile || (has_column && (has_concat || !has_null_or_case)) {
+            return false;
+        }
+        let mut context =
+            SimplifyContext::builder().with_config_options(Arc::new(config.clone()));
+        if let Some(plan) = input {
+            context = context.with_schema(Arc::clone(plan.schema()));
+        }
+        let simplifier = ExprSimplifier::new(context.build());
+        let Ok(folded) = simplifier.simplify(arg.clone()) else {
+            return false;
+        };
+        let is_null = |e: &Expr| e.as_literal().is_some_and(ScalarValue::is_null);
+        match &folded {
+            Expr::Case(c) => {
+                c.when_then_expr.iter().all(|(_, v)| is_null(v))
+                    && c.else_expr.as_deref().is_none_or(is_null)
             }
-            _ if arg.is_volatile() || !arg.column_refs().is_empty() => false,
-            _ => {
-                let context = SimplifyContext::builder()
-                    .with_config_options(Arc::new(config.clone()))
-                    .build();
-                ExprSimplifier::new(context)
-                    .simplify(arg.clone())
-                    .is_ok_and(|expr| expr.as_literal().is_some_and(ScalarValue::is_null))
-            }
+            _ => is_null(&folded),
         }
     }
 

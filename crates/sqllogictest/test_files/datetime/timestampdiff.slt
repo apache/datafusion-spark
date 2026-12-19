@@ -189,15 +189,30 @@ NULL
 
 # The same distinction applies when the last input folds to NULL.
 query I
-SELECT timestampdiff('DAY', concat('bad', CAST(id AS STRING)), CASE WHEN true THEN CAST(NULL AS TIMESTAMP) END)
+SELECT timestampdiff('DAY', concat('bad', CAST(id AS STRING)), CASE WHEN true THEN CAST(NULL AS TIMESTAMP) ELSE timestamp_micros(id) END)
 FROM range(0, 2) AS t(id);
 ----
 NULL
 NULL
 
 query error CAST_INVALID_INPUT
-SELECT timestampdiff('DAY', concat('bad', CAST(id AS STRING)), CASE WHEN true THEN CAST(NULL AS TIMESTAMP) END)
+SELECT timestampdiff('DAY', concat('bad', CAST(id AS STRING)), CASE WHEN true THEN CAST(NULL AS TIMESTAMP) ELSE timestamp_micros(id) END)
 FROM (VALUES (0), (1)) AS t(id);
+
+# A NULL result on every branch can also eliminate the cast.
+query I
+SELECT timestampdiff('DAY', concat('bad', CAST(id AS STRING)),
+                     CASE WHEN id > 0 THEN CAST(NULL AS TIMESTAMP) END)
+FROM range(0, 2) AS t(id);
+----
+NULL
+NULL
+
+# Spark retains the cast when the other argument is a nonconstant concat.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', concat('bad', CAST(id AS STRING)),
+                     CAST(NULL AS STRING) || CAST(id AS STRING))
+FROM range(0, 2) AS t(id);
 
 query error CAST_INVALID_INPUT
 SELECT timestampdiff('DAY', a, b)

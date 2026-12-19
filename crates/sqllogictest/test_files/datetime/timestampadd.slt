@@ -225,6 +225,25 @@ query error CAST_INVALID_INPUT
 SELECT timestampadd('DAY', concat('bad', CAST(id AS STRING)), nullif('x', 'x'))
 FROM (VALUES (0), (1)) AS t(id);
 
+# Both branches supply a constant NULL even after limiting the input.
+query P
+SELECT timestampadd('DAY', concat('bad', CAST(id AS STRING)), ts)
+FROM (SELECT id, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) AS t(id)
+      UNION ALL
+      SELECT id, CAST(NULL AS TIMESTAMP) AS ts FROM range(1, 2) AS t(id)
+      LIMIT 2) u;
+----
+NULL
+NULL
+
+query P
+SELECT timestampadd('DAY', concat('bad', CAST(id AS STRING)),
+                    substr(CAST(NULL AS STRING), 1, CAST(id AS INT)))
+FROM range(0, 2) AS t(id);
+----
+NULL
+NULL
+
 query error CAST_INVALID_INPUT
 SELECT timestampadd('DAY', q, ts)
 FROM (VALUES ('1', '2024-01-01'), ('bad', NULL)) t(q, ts);
