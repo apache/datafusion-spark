@@ -747,6 +747,31 @@ impl DayTimeStep {
                 c.when_then_expr.iter().all(|(_, v)| self.check(v, input))
                     && c.else_expr.as_ref().is_none_or(|v| self.check(v, input))
             }
+            // stack returns rows of positional fields. The same field
+            // in each row can supply the step, including a map entry.
+            Expr::ScalarFunction(f)
+                if f.func
+                    .inner()
+                    .is::<crate::function::generator::stack::SparkStack>() =>
+            {
+                let Ok(DataType::List(item)) = Self::data_type(expr, input) else {
+                    return false;
+                };
+                let DataType::Struct(fields) = item.data_type() else {
+                    return false;
+                };
+                let Some(i) = self.fields.pop() else {
+                    return false;
+                };
+                let result = i < fields.len()
+                    && f.args
+                        .iter()
+                        .skip(1 + i)
+                        .step_by(fields.len())
+                        .all(|value| self.check(value, input));
+                self.fields.push(i);
+                result
+            }
             Expr::ScalarFunction(f) => self.scalar(f, input),
             Expr::AggregateFunction(f) => self.arguments(&f.params.args, input),
             Expr::WindowFunction(f) => self.arguments(&f.params.args, input),
@@ -792,8 +817,8 @@ impl DayTimeStep {
             nvl2::NVL2Func, r#struct::StructFunc,
         };
         use datafusion_functions_nested::{
-            map::MapFunc, map_extract::MapExtract, map_keys::MapKeysFunc,
-            map_values::map_values_udf,
+            arrays_zip::ArraysZip, map::MapFunc, map_extract::MapExtract,
+            map_keys::MapKeysFunc, map_values::map_values_udf,
         };
 
         let func = f.func.inner();
@@ -824,9 +849,11 @@ impl DayTimeStep {
                     _ => false,
                 }
             }
-            // Both map constructors take separate key and value arrays.
+            // arrays_zip builds one struct field per array. Map constructors
+            // likewise take separate arrays for keys and values.
             args if func.is::<NamedStructFunc>()
                 || func.is::<StructFunc>()
+                || func.is::<ArraysZip>()
                 || func.is::<MapFunc>()
                 || func.is::<MapFromArrays>() =>
             {
