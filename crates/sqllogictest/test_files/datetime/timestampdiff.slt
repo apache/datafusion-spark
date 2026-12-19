@@ -2039,6 +2039,306 @@ query error CAST_INVALID_INPUT
 SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
 FROM (SELECT id, CASE WHEN 1 < 2 THEN 7 END AS e FROM range(0, 1) t(id)) u;
 
+# Spark can reduce a nested NULLIF to NULL on both sides of the
+# comparison before it tries the invalid timestamp or quantity.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'oops' END) END
+FROM (SELECT id, nullif(nullif(1, 1), 1) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS NOT DISTINCT FROM e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, nullif(nullif(1, 1), 1) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN unix_micros(timestampadd('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'oops' END)) END
+FROM (SELECT id, nullif(nullif(1, 1), 1) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN unix_micros(timestampadd('DAY', 'bad',
+           CASE WHEN e IS NOT DISTINCT FROM e THEN CAST(NULL AS STRING) ELSE 'oops' END)) END
+FROM (SELECT id, nullif(nullif(1, 1), 1) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+# Selecting a Boolean literal proves that e is non-null, even when
+# the other branch is NULL. NULLIF(e, e) can then disappear.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, if(FALSE, NULL, TRUE) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, CASE WHEN TRUE THEN TRUE END AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, CASE WHEN TRUE THEN FALSE END AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, if(1 = 1, TRUE, NULL) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN unix_micros(timestampadd('DAY', 'bad',
+           CAST(nullif(e, e) AS STRING))) END
+FROM (SELECT id, if(FALSE, NULL, TRUE) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+# An identity cast or a cast that preserves the selected value's
+# nullability lets Spark remove the same comparison.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, TRY_CAST(TRUE AS BOOLEAN) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, CAST(CASE WHEN TRUE THEN 1 ELSE NULL END AS STRING) AS e
+      FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, CAST(if(TRUE, 1, NULL) AS BIGINT) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, CAST(if(TRUE, 1, NULL) AS STRING) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN unix_micros(timestampadd('DAY', 'bad',
+           CAST(nullif(e, e) AS STRING))) END
+FROM (SELECT id, TRY_CAST(TRUE AS BOOLEAN) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN unix_micros(timestampadd('DAY', 'bad',
+           CAST(nullif(e, e) AS STRING))) END
+FROM (SELECT id, CAST(CASE WHEN TRUE THEN 1 ELSE NULL END AS STRING) AS e
+      FROM range(0, 1) t(id)) u;
+----
+NULL
+
+# Spark pushes the comparison into the remaining branches of CASE
+# or IF, including through casts. It still tries the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'oops' END) END
+FROM (SELECT id, CAST(CASE WHEN 1 < 2 THEN 1 END AS STRING) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'oops' END) END
+FROM (SELECT id, CAST(if(1 < 2, 1, NULL) AS STRING) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'oops' END) END
+FROM (SELECT id, if(TRUE, nullif(1, 1), 7) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'oops' END) END
+FROM (SELECT id, CASE WHEN TRUE THEN nullif(1, 1) ELSE NULL END AS e
+      FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS NOT DISTINCT FROM e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, CAST(CASE WHEN 1 < 2 THEN 1 END AS STRING) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS NOT DISTINCT FROM e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, CAST(if(1 < 2, 1, NULL) AS STRING) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS NOT DISTINCT FROM e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, if(TRUE, nullif(1, 1), 7) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS NOT DISTINCT FROM e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, CASE WHEN TRUE THEN nullif(1, 1) ELSE NULL END AS e
+      FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN unix_micros(timestampadd('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'oops' END)) END
+FROM (SELECT id, CAST(CASE WHEN 1 < 2 THEN 1 END AS STRING) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN unix_micros(timestampadd('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'oops' END)) END
+FROM (SELECT id, if(TRUE, nullif(1, 1), 7) AS e FROM range(0, 1) t(id)) u;
+
+# Both branches produce a non-null value. Each reference to e reads
+# the same projection, even when rand() determines which branch wins.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e = e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, CASE WHEN rand() < 0.5 THEN 'a' ELSE 'b' END AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, CASE WHEN rand() < 0.5 THEN 'a' ELSE 'b' END AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e = e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, if(id = 0, 1, 2) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e = e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, if(rand() < 0.5, 'a', 'b') AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, if(rand() < 0.5, 'a', 'b') AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+# Ordinary equality needs a non-null input. The projected expression
+# determines whether Spark can simplify e = e before casting 'bad'.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e = e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, CAST('7' AS INT) AS e FROM range(0, 1) t(id)) u;
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e = e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, TRY_CAST(1 AS BIGINT) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e = e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, CAST('2000-01-01' AS DATE) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e = e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, CAST('2000-01-01' AS TIMESTAMP) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e = e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, CAST(1.5 AS INT) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e = e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, 1 % 2 AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e = e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, date_trunc('day', timestamp_micros(0)) AS e FROM range(0, 1) t(id)) u;
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e = e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, CASE WHEN 1 = 1 THEN 1 ELSE NULL END AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e = e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, if(1 = 1, 7, NULL) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e = e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, trim('abc') AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN unix_micros(timestampadd('DAY', 'bad',
+           CASE WHEN e = e THEN CAST(NULL AS STRING) ELSE 'oops' END)) END
+FROM (SELECT id, CAST('7' AS INT) AS e FROM range(0, 1) t(id)) u;
+
+query I
+SELECT CASE WHEN id = 0 THEN unix_micros(timestampadd('DAY', 'bad',
+           CASE WHEN e = e THEN CAST(NULL AS STRING) ELSE 'oops' END)) END
+FROM (SELECT id, TRY_CAST(1 AS BIGINT) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+# Casts can preserve nullability while changing a selected value.
+# Reusing the original integer in NULLIF would give NULL in both cases.
+query I
+SELECT unix_micros(timestampadd('MICROSECOND', nullif(e, 3), timestamp_micros(0)))
+FROM (SELECT CAST(CAST(CASE WHEN TRUE THEN 3 END AS BOOLEAN) AS BIGINT) AS e
+      FROM range(0, 1) t(id)) u;
+----
+1
+
+query I
+SELECT unix_micros(timestampadd('MICROSECOND', nullif(e, 16777217), timestamp_micros(0)))
+FROM (SELECT CAST(CAST(CASE WHEN TRUE THEN 16777217 END AS FLOAT) AS BIGINT) AS e
+      FROM range(0, 1) t(id)) u;
+----
+16777216
+
+# With a comparison as the guard, the inner NULLIF also simplifies
+# before Spark selects the branch.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'oops' END) END
+FROM (SELECT id, if(3 <> 3, 7, nullif(8, 8)) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+# An unknown Boolean keeps its NOT. NULLIF(NOT b, b) is false for b = true.
+query I
+SELECT CASE WHEN id = 0 THEN unix_micros(timestampadd('MICROSECOND',
+           CAST(CASE WHEN id <> 0 THEN NULL ELSE nullif(NOT b, b) END AS BIGINT),
+           timestamp_micros(30))) END
+FROM (SELECT id, id = 0 AS b FROM range(0, 1) t(id)) u;
+----
+30
+
 # An EXISTS projection is unused even outside a top-level filter.
 query I
 SELECT 1 WHERE 1 = 0 OR EXISTS (
