@@ -116,6 +116,7 @@ fn object_keys<'a>(
     rows.push(0);
     let mut bytes = Vec::new();
     let mut offsets = vec![0];
+    let mut discarded_keys = false;
     // Jackson counts the outer object toward its limit of 1,000 containers.
     let mut stack = [b'}'; 1000];
     for doc in docs {
@@ -141,7 +142,8 @@ fn object_keys<'a>(
                 })
                 .is_some()
         });
-        if !valid {
+        if !valid && offsets.len() != start.1 {
+            discarded_keys = true;
             bytes.truncate(start.0);
             offsets.truncate(start.1);
         }
@@ -152,6 +154,16 @@ fn object_keys<'a>(
             exec_datafusion_err!("json_object_keys output exceeds List offset capacity")
         })?);
         validity.append(valid);
+    }
+    // Later rows can reuse the discarded space. Before Arrow takes ownership,
+    // release any buffer capacity beyond the usual doubling from Vec growth.
+    if discarded_keys {
+        if bytes.capacity() > 2 * bytes.len() {
+            bytes.shrink_to_fit();
+        }
+        if offsets.capacity() > 2 * offsets.len() {
+            offsets.shrink_to_fit();
+        }
     }
     let keys = StringArray::new(OffsetBuffer::new(offsets.into()), bytes.into(), None);
     Ok(Arc::new(ListArray::new(
@@ -410,6 +422,23 @@ mod tests {
                 ])
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_row_releases_discarded_key_buffers() -> Result<()> {
+        let malformed = format!("{{{}", r#""field":1,"#.repeat(4096));
+        let result =
+            object_keys([Some(malformed.as_str()), Some(r#"{"x":1}"#)].into_iter())?;
+        let lists = result.as_list::<i32>();
+        assert!(lists.is_null(0));
+        assert_eq!(lists.value_offsets(), &[0, 0, 1]);
+        let keys = lists.values().as_string::<i32>();
+        assert_eq!(keys.value(0), "x");
+        // The one remaining key needs one byte and two i32 offsets. Either
+        // discarded buffer alone would retain at least 16 KiB.
+        let retained = keys.get_buffer_memory_size();
+        assert!(retained < 1024, "retained {retained} bytes");
         Ok(())
     }
 
