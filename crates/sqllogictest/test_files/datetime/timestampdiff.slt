@@ -1341,6 +1341,390 @@ query error CAST_INVALID_INPUT
 SELECT timestampdiff('DAY', timestamp_micros(0), 'bad')
 FROM range(0, 1) t(id) WHERE id > 2;
 
+# A selected CASE branch and the first COALESCE argument still require
+# their constant casts when the range or filter produces no rows.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN TRUE THEN timestampdiff('DAY', 'bad', timestamp_micros(0)) ELSE 1 END
+FROM range(0, 0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT coalesce(timestampdiff('DAY', 'bad', timestamp_micros(0)), 1)
+FROM range(0, 0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id IS NOT NULL THEN timestampdiff('DAY', 'bad', timestamp_micros(0)) END
+FROM range(0, 0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN TRUE THEN timestampdiff('DAY', 'bad', timestamp_micros(0)) ELSE 1 END
+FROM range(0, 1) t(id) WHERE FALSE;
+
+query error CAST_INVALID_INPUT
+SELECT coalesce(timestampdiff('DAY', 'bad', timestamp_micros(0)), 1)
+FROM range(0, 1) t(id) WHERE FALSE;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id IS NOT NULL THEN timestampdiff('DAY', 'bad', timestamp_micros(0)) END
+FROM range(0, 1) t(id) WHERE FALSE;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN TRUE THEN timestampdiff('DAY', 'bad', timestamp_micros(0)) ELSE 1 END
+FROM range(0, 1) t(id) WHERE id > 2;
+
+query error CAST_INVALID_INPUT
+SELECT coalesce(timestampdiff('DAY', 'bad', timestamp_micros(0)), 1)
+FROM range(0, 1) t(id) WHERE id > 2;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id IS NOT NULL THEN timestampdiff('DAY', 'bad', timestamp_micros(0)) END
+FROM range(0, 1) t(id) WHERE id > 2;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN TRUE THEN unix_micros(timestampadd('DAY', 'bad', timestamp_micros(0))) ELSE 1 END
+FROM range(0, 0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT coalesce(unix_micros(timestampadd('DAY', 'bad', timestamp_micros(0))), 1)
+FROM range(0, 0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id IS NOT NULL THEN
+    unix_micros(timestampadd('DAY', 'bad', timestamp_micros(0))) END
+FROM range(0, 0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN TRUE THEN unix_micros(timestampadd('DAY', 'bad', timestamp_micros(0))) ELSE 1 END
+FROM range(0, 1) t(id) WHERE FALSE;
+
+query error CAST_INVALID_INPUT
+SELECT coalesce(unix_micros(timestampadd('DAY', 'bad', timestamp_micros(0))), 1)
+FROM range(0, 1) t(id) WHERE FALSE;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id IS NOT NULL THEN
+    unix_micros(timestampadd('DAY', 'bad', timestamp_micros(0))) END
+FROM range(0, 1) t(id) WHERE FALSE;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN TRUE THEN unix_micros(timestampadd('DAY', 'bad', timestamp_micros(0))) ELSE 1 END
+FROM range(0, 1) t(id) WHERE id > 2;
+
+query error CAST_INVALID_INPUT
+SELECT coalesce(unix_micros(timestampadd('DAY', 'bad', timestamp_micros(0))), 1)
+FROM range(0, 1) t(id) WHERE id > 2;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id IS NOT NULL THEN
+    unix_micros(timestampadd('DAY', 'bad', timestamp_micros(0))) END
+FROM range(0, 1) t(id) WHERE id > 2;
+
+# Spark 4 folds the invalid cast over an empty range before it removes
+# the outer LIMIT 0. The value can feed a projection, sort or filter.
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT * FROM (
+    SELECT timestampdiff('DAY', 'bad', timestamp_micros(0)) AS v, id
+    FROM range(0, 0) t(id)
+) r LIMIT 0;
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT id FROM (
+    SELECT timestampdiff('DAY', 'bad', timestamp_micros(0)) AS v, id
+    FROM range(0, 0) t(id)
+) r ORDER BY v LIMIT 0;
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT id FROM (
+    SELECT timestampdiff('DAY', 'bad', timestamp_micros(0)) AS v, id
+    FROM range(0, 0) t(id)
+) r WHERE v = 0 LIMIT 0;
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT 1 WHERE NOT EXISTS (
+    SELECT 1 FROM (
+        SELECT timestampdiff('DAY', 'bad', timestamp_micros(0)) AS v, id
+        FROM range(0, 0) t(id)
+    ) r WHERE v = 0 LIMIT 0
+);
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT * FROM (
+    SELECT unix_micros(timestampadd('DAY', 'bad', timestamp_micros(id))) AS v, id
+    FROM range(0, 0) t(id)
+) r LIMIT 0;
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT id FROM (
+    SELECT unix_micros(timestampadd('DAY', 'bad', timestamp_micros(id))) AS v, id
+    FROM range(0, 0) t(id)
+) r ORDER BY v LIMIT 0;
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT id FROM (
+    SELECT unix_micros(timestampadd('DAY', 'bad', timestamp_micros(id))) AS v, id
+    FROM range(0, 0) t(id)
+) r WHERE v = 0 LIMIT 0;
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT 1 WHERE NOT EXISTS (
+    SELECT 1 FROM (
+        SELECT unix_micros(timestampadd('DAY', 'bad', timestamp_micros(id))) AS v, id
+        FROM range(0, 0) t(id)
+    ) r WHERE v = 0 LIMIT 0
+);
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT * FROM (
+    SELECT timestampdiff('DAY', 'bad', timestamp_micros(id)) AS v, id
+    FROM range(0, 0) t(id)
+) r LIMIT 0;
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT id FROM (
+    SELECT timestampdiff('DAY', 'bad', timestamp_micros(id)) AS v, id
+    FROM range(0, 0) t(id)
+) r ORDER BY v LIMIT 0;
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT id FROM (
+    SELECT timestampdiff('DAY', 'bad', timestamp_micros(id)) AS v, id
+    FROM range(0, 0) t(id)
+) r WHERE v = 0 LIMIT 0;
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT 1 WHERE NOT EXISTS (
+    SELECT 1 FROM (
+        SELECT timestampdiff('DAY', 'bad', timestamp_micros(id)) AS v, id
+        FROM range(0, 0) t(id)
+    ) r WHERE v = 0 LIMIT 0
+);
+
+# NULLIF reads the same projected value twice. The guard lets Spark
+# simplify the end to NULL before casting the invalid start.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, concat_ws('.', CAST(id AS STRING), NULL) e FROM range(0, 1) t(id)) b;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, coalesce(CAST(id AS STRING), CAST(NULL AS STRING), CAST(id AS STRING)) e
+      FROM range(0, 1) t(id)) b;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, isnan(CAST(id AS DOUBLE)) e FROM range(0, 1) t(id)) b;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, if(id = 0, CAST(id AS STRING), 'abc') e FROM range(0, 1) t(id)) b;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, date_format(timestamp_micros(id), 'yyyy') e FROM range(0, 1) t(id)) b;
+----
+NULL
+
+# A column is never distinct from itself, even when it can be NULL.
+# The inner CASE therefore has no reachable non-null result.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'bad' END) END
+FROM (SELECT id, id % 2 AS e FROM range(0, 1) t(id)) x;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'bad' END) END
+FROM (SELECT id, CAST(CAST(id AS DOUBLE) AS BIGINT) AS e FROM range(0, 1) t(id)) x;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'bad' END) END
+FROM (SELECT id, CAST(date_trunc('day', timestamp_micros(id)) AS STRING) AS e
+      FROM range(0, 1) t(id)) x;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'bad' END) END
+FROM (SELECT id, CAST(id AS DECIMAL(10, 1)) AS e FROM range(0, 1) t(id)) x;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'bad' END) END
+FROM (SELECT id, CAST(concat('0', CAST(id AS STRING)) AS INT) AS e FROM range(0, 1) t(id)) x;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'bad' END) END
+FROM (SELECT id, TRY_CAST(concat('oops', CAST(id AS STRING)) AS INT) AS e FROM range(0, 1) t(id)) x;
+----
+NULL
+
+# The random SELECT list cannot affect whether EXISTS finds a row.
+# The timestamp expression can still be evaluated per UNION branch.
+query I rowsort
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS ts FROM range(1, 2) t(id)
+) u WHERE EXISTS (SELECT DISTINCT rand() FROM range(0, 1) r(x));
+----
+0
+NULL
+
+query I rowsort
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS ts FROM range(1, 2) t(id)
+) u WHERE EXISTS (SELECT rand() FROM range(0, 1) r(x) ORDER BY x);
+----
+0
+NULL
+
+query I rowsort
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS ts FROM range(1, 2) t(id)
+) u WHERE EXISTS (SELECT rand() FROM range(0, 1) r(x) ORDER BY rand());
+----
+0
+NULL
+
+query I rowsort
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS ts FROM range(1, 2) t(id)
+) u WHERE EXISTS (SELECT rand() FROM range(0, 1) r(x) UNION ALL SELECT 1);
+----
+0
+NULL
+
+query I rowsort
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS ts FROM range(1, 2) t(id)
+) u WHERE EXISTS (SELECT rand() FROM range(0, 1) r(x) UNION ALL SELECT rand());
+----
+0
+NULL
+
+query I rowsort
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS ts FROM range(1, 2) t(id)
+) u WHERE EXISTS (SELECT * FROM (SELECT rand() AS r FROM range(0, 1)) v);
+----
+0
+NULL
+
+# EXISTS needs rows from either UNION input, without evaluating the
+# unused timestamp output of the first input.
+query I
+SELECT CAST(EXISTS (
+    SELECT timestampdiff('DAY', 'bad', timestamp_micros(0)) d FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT NULL
+) AS INT);
+----
+1
+
+query I
+SELECT CAST(EXISTS (
+    SELECT timestampadd('DAY', 'bad', timestamp_micros(0)) d FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT NULL
+) AS INT);
+----
+1
+
+# A row-dependent call stays conditional. A discarded COALESCE argument
+# must never run, even when every argument is constant.
+query I
+SELECT CASE WHEN TRUE THEN timestampdiff('DAY', 'bad', timestamp_micros(id)) ELSE 1 END
+FROM range(0, 0) t(id);
+----
+
+query I
+SELECT coalesce(1, timestampdiff('DAY', 'bad', timestamp_micros(0)));
+----
+1
+
+# A range whose step points away from its stop has no rows.
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(0))
+FROM range(2, 1, 1) t(id) LIMIT 0;
+
+# An explicit OFFSET creates a separate child with no inferred row count.
+# xfail spark: test: The runner's outer limit triggers the cast. Direct Spark SQL returns no rows.
+query I
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(0))
+FROM range(0, 0) t(id) LIMIT 0 OFFSET 0;
+----
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(0))
+FROM range(0, 1) t(id) WHERE FALSE LIMIT 0;
+
+# Replacing the unused range output must leave local VALUES casts intact.
+query error CAST_INVALID_INPUT
+SELECT CAST(EXISTS (
+    SELECT timestampdiff('DAY', 'bad', timestamp_micros(0)) d FROM (VALUES (0)) t(id)
+    UNION ALL
+    SELECT CAST(NULL AS BIGINT) d
+) AS INT);
+
+# A live sort key or DISTINCT below OFFSET keeps the random value in use.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS ts FROM range(1, 2) t(id)
+) u WHERE EXISTS (SELECT rand() FROM range(0, 2) r(x) ORDER BY rand() LIMIT 1);
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) t(id)
+    UNION ALL
+    SELECT id AS k, '1970-01-01' AS q, timestamp_micros(0) AS ts FROM range(1, 2) t(id)
+) u WHERE EXISTS (
+    SELECT DISTINCT rand() FROM range(0, 2) r(x) LIMIT 1 OFFSET 1
+);
+
 # An EXISTS projection is unused even outside a top-level filter.
 query I
 SELECT 1 WHERE 1 = 0 OR EXISTS (

@@ -320,18 +320,29 @@ impl datafusion::optimizer::AnalyzerRule for TimestampLiterals {
                 )
             )
         {
-            // EXISTS only needs to know if a row exists. Expose the semi
-            // join before pruning so its unused SELECT list also disappears.
+            // Spark removes a redundant limit before replacing LIMIT 0
+            // with an empty relation. If the input already has no rows,
+            // its live expressions still participate in constant folding.
+            use datafusion_expr::logical_plan::FetchType;
+            let context = context().with_max_passes(1);
+            let plan = plan
+                .transform_up_with_subqueries(|node| {
+                    // Even OFFSET 0 creates a separate child in Spark.
+                    if let LogicalPlan::Limit(l) = &node
+                        && matches!(l.get_fetch_type()?, FetchType::Literal(Some(0)))
+                        && l.skip.is_none()
+                        && Self::max_rows(&l.input) == Some(0)
+                    {
+                        return Ok(Transformed::yes(l.input.as_ref().clone()));
+                    }
+                    EliminateLimit::new().rewrite(node, &context)
+                })?
+                .data;
             let optimizer = Optimizer::with_rules(vec![
-                Arc::new(EliminateLimit::new()),
                 Arc::new(DecorrelatePredicateSubquery::new()),
                 Arc::new(OptimizeProjections::new()),
             ]);
-            return analyze(optimizer.optimize(
-                plan,
-                &context().with_max_passes(1),
-                |_, _| {},
-            )?);
+            return analyze(optimizer.optimize(plan, &context, |_, _| {})?);
         }
         result
     }
@@ -405,7 +416,7 @@ impl TimestampLiterals {
                 // DataFusion cannot turn it into a semi join. Its SELECT
                 // list is still unused, even if the input is empty.
                 if let Expr::Exists(mut e) = expr {
-                    let changed = Self::prune_exists(&mut e.subquery.subquery)?;
+                    let changed = Self::prune_exists(&mut e.subquery.subquery, false)?;
                     return Ok(Transformed::new_transformed(Expr::Exists(e), changed));
                 }
                 if filter && let Some(value) = Self::fold_rand_comparison(&expr, config) {
@@ -420,30 +431,57 @@ impl TimestampLiterals {
         })
     }
 
-    fn prune_exists(plan: &mut Arc<LogicalPlan>) -> Result<bool> {
+    fn prune_exists(plan: &mut Arc<LogicalPlan>, in_union: bool) -> Result<bool> {
+        use datafusion_expr::{
+            lit,
+            logical_plan::{Projection, Union},
+        };
         match plan.as_ref() {
-            LogicalPlan::Projection(p)
-                if !Self::is_local(plan)
-                    && Self::node_contains(plan, |e| {
-                        Self::timestamp_start(e).is_some()
-                    })? =>
-            {
-                // A mark join may still request the first output column.
-                // Give it a literal instead of exposing an input column.
-                let output = datafusion_expr::logical_plan::Projection::try_new(
-                    vec![datafusion_expr::lit(1)],
-                    Arc::clone(&p.input),
-                )?;
-                *plan = Arc::new(LogicalPlan::Projection(output));
-                Ok(true)
+            LogicalPlan::Projection(p) if !Self::is_local(plan) => {
+                // A mark join may still request the first output. Under
+                // UNION ALL replace only the dead timestamp outputs, with
+                // matching names and types. Wrapping an untouched branch in
+                // SELECT 1 can hide a required local cast or ORDER BY key.
+                let mut expr = None;
+                for (i, e) in p.expr.iter().enumerate() {
+                    if e.exists(|v| Ok(Self::timestamp_start(v).is_some()))? {
+                        if !in_union {
+                            expr = Some(vec![lit(1)]);
+                            break;
+                        }
+                        let (qualifier, field) = p.schema.qualified_field(i);
+                        let null = ScalarValue::try_new_null(field.data_type())?;
+                        expr.get_or_insert_with(|| p.expr.clone())[i] =
+                            lit(null).alias_qualified(qualifier.cloned(), field.name());
+                    }
+                }
+                if let Some(expr) = expr {
+                    *plan = Arc::new(LogicalPlan::Projection(Projection::try_new(
+                        expr,
+                        Arc::clone(&p.input),
+                    )?));
+                    return Ok(true);
+                }
+                Ok(false)
             }
             LogicalPlan::Limit(l) => {
                 let mut limit = l.clone();
-                if Self::prune_exists(&mut limit.input)? {
+                if Self::prune_exists(&mut limit.input, in_union)? {
                     *plan = Arc::new(LogicalPlan::Limit(limit));
                     return Ok(true);
                 }
                 Ok(false)
+            }
+            LogicalPlan::Union(u) => {
+                let mut inputs = u.inputs.clone();
+                let mut changed = false;
+                for input in &mut inputs {
+                    changed |= Self::prune_exists(input, true)?;
+                }
+                if changed {
+                    *plan = Arc::new(LogicalPlan::Union(Union::try_new(inputs)?));
+                }
+                Ok(changed)
             }
             _ => Ok(false),
         }
@@ -566,6 +604,15 @@ impl TimestampLiterals {
                 |expr| {
                     if conditional(&expr) {
                         depth.set(depth.get() - 1);
+                        if depth.get() == 0
+                            && !row_branch.get()
+                            && !local
+                            && config.execution.enable_ansi_mode
+                            && !expr.is_volatile()
+                            && expr.exists(|e| Ok(Self::timestamp_start(e).is_some() && !e.any_column_refs()))?
+                        {
+                            return Self::fold_constant_branch(expr, schema, config);
+                        }
                     }
                     if Self::timestamp_start(&expr).is_none() {
                         return Ok(Transformed::no(expr));
@@ -581,6 +628,48 @@ impl TimestampLiterals {
             )?;
             Ok(result.update_data(|expr| name.restore(expr)))
         })
+    }
+
+    // A foldable conditional runs before a scan, even on empty input.
+    // Simplify the guard first so unused arms cannot raise cast errors.
+    fn fold_constant_branch(
+        expr: Expr,
+        schema: &datafusion_common::DFSchema,
+        config: &ConfigOptions,
+    ) -> Result<Transformed<Expr>> {
+        use datafusion::optimizer::simplify_expressions::ExprSimplifier;
+        use datafusion_common::tree_node::TreeNodeRecursion::{Continue, Jump};
+        use datafusion_expr::simplify::SimplifyContext;
+        let context = SimplifyContext::builder()
+            .with_config_options(Arc::new(config.clone()))
+            .with_schema(Arc::new(schema.clone()))
+            .build();
+        let Ok(folded) = ExprSimplifier::new(context).simplify(expr.clone()) else {
+            return Ok(Transformed::no(expr));
+        };
+        if matches!(folded, Expr::Literal(_, _)) {
+            // Keep a selected literal even with optimizer simplification
+            // off. Evaluating the discarded arguments can still fail.
+            return Ok(Transformed::yes(folded));
+        }
+        if folded.any_column_refs() || folded.is_volatile() {
+            return Ok(Transformed::no(expr));
+        }
+        // DataFusion lowers COALESCE to CASE. Its first predicate is
+        // required, even if the other arguments are never evaluated.
+        let required = match &folded {
+            Expr::Case(c) if let Some((first, _)) = c.when_then_expr.first() => {
+                c.expr.as_deref().unwrap_or(first)
+            }
+            _ => &folded,
+        };
+        required.apply(|e| {
+            if Self::timestamp_start(e).is_some() {
+                Self::rewrite(e.clone(), schema, config, None, false, false)?;
+            }
+            Ok(if e.short_circuits() { Jump } else { Continue })
+        })?;
+        Ok(Transformed::no(expr))
     }
 
     // Before pushing a filter through UNION, Spark can infer IS NOT NULL
@@ -643,23 +732,46 @@ impl TimestampLiterals {
                     return Ok(true);
                 }
             }
-            // EXISTS reads only the row count, even with a LIMIT. A
-            // volatile SELECT list is dead, but its input filters are live.
-            let mut input = q.subquery.as_ref();
             if matches!(e, Expr::Exists(_)) {
-                while let LogicalPlan::Limit(l) = input {
-                    if Self::node_contains(input, Expr::is_volatile_node)? {
-                        return Ok(true);
-                    }
-                    input = &l.input;
-                }
-                if let LogicalPlan::Projection(p) = input {
-                    input = &p.input;
-                }
+                Self::exists_volatile(&q.subquery, false)
+            } else {
+                Self::contains(&q.subquery, Expr::is_volatile_node)
             }
-            Self::contains(input, Expr::is_volatile_node)
         })?;
         Ok(!blocked)
+    }
+
+    // EXISTS ignores output values. Spark also removes sorts on at
+    // most one row. OFFSET observes the row count, so DISTINCT below
+    // it must retain its input values. Filters and live sorts can read
+    // projected values, and must keep their full volatility check.
+    fn exists_volatile(plan: &LogicalPlan, has_offset: bool) -> Result<bool> {
+        use datafusion_expr::logical_plan::{Distinct, SkipType};
+        match plan {
+            LogicalPlan::Projection(p) => Self::exists_volatile(&p.input, has_offset),
+            LogicalPlan::SubqueryAlias(a) => Self::exists_volatile(&a.input, has_offset),
+            LogicalPlan::Sort(s) if Self::max_rows(&s.input).is_some_and(|n| n <= 1) => {
+                Self::exists_volatile(&s.input, has_offset)
+            }
+            LogicalPlan::Limit(l) => {
+                let has_offset =
+                    has_offset || !matches!(l.get_skip_type()?, SkipType::Literal(0));
+                Ok(Self::node_contains(plan, Expr::is_volatile_node)?
+                    || Self::exists_volatile(&l.input, has_offset)?)
+            }
+            LogicalPlan::Distinct(Distinct::All(input)) if !has_offset => {
+                Self::exists_volatile(input, false)
+            }
+            LogicalPlan::Union(u) => {
+                for input in &u.inputs {
+                    if Self::exists_volatile(input, has_offset)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            _ => Self::contains(plan, Expr::is_volatile_node),
+        }
     }
 
     // Spark removes a LIMIT that cannot discard any rows before pushing
@@ -672,7 +784,16 @@ impl TimestampLiterals {
         match plan {
             LogicalPlan::Projection(p) => Self::max_rows(&p.input),
             LogicalPlan::SubqueryAlias(a) => Self::max_rows(&a.input),
+            LogicalPlan::Filter(f)
+                if matches!(
+                    f.predicate.as_literal(),
+                    Some(ScalarValue::Boolean(Some(false)))
+                ) =>
+            {
+                Some(0)
+            }
             LogicalPlan::Filter(f) => Self::max_rows(&f.input),
+            LogicalPlan::Sort(s) => Self::max_rows(&s.input),
             LogicalPlan::Union(u) => u
                 .inputs
                 .iter()
@@ -688,6 +809,11 @@ impl TimestampLiterals {
                 let range = guard.as_any().downcast_ref::<GenericSeriesState<i64>>()?;
                 if range.include_end() || *range.step() == 0 {
                     return None;
+                }
+                if (*range.step() > 0 && range.start() >= range.end())
+                    || (*range.step() < 0 && range.start() <= range.end())
+                {
+                    return Some(0);
                 }
                 usize::try_from(
                     range
@@ -1428,19 +1554,25 @@ impl NullPropagation {
                     // SparkNullability implements simplify for Spark functions.
                     // The native string functions lack that hook and strictness metadata.
                     let func = f.func.inner();
+                    // CONCAT_WS ignores NULL values after the separator.
+                    // Keep the separator even when no values remain.
+                    let concat_ws = func
+                        .is::<crate::function::string::concat_ws::SparkConcatWs>()
+                        && !is_null(&f.args[0]);
                     if strict(&f.func) {
                         true
-                    } else if func.is::<CoalesceFunc>() || func.is::<NVLFunc>() {
-                        // Spark removes literal NULLs before testing
-                        // whether the remaining result can be NULL.
-                        let mut args = f.args.iter().filter(|a| !is_null(a));
-                        if let Some(first) = args.next() {
-                            if args.next().is_none() {
-                                return Ok(Transformed::yes(first.clone()));
+                    } else if func.is::<CoalesceFunc>()
+                        || func.is::<NVLFunc>()
+                        || concat_ws
+                    {
+                        let mut args = f.args.clone();
+                        args.retain(|a| !is_null(a));
+                        match args.len() {
+                            0 => true,
+                            1 if !concat_ws => {
+                                return Ok(Transformed::yes(args.remove(0)));
                             }
-                            false
-                        } else {
-                            true
+                            _ => return Ok(Transformed::yes(f.func.call(args))),
                         }
                     } else {
                         matches!(f.func.simplify(f.args.clone(), &context), Ok(ExprSimplifyResult::Simplified(v)) if is_null(&v))
@@ -1480,6 +1612,11 @@ impl NullPropagation {
                         let t = c.expr.get_type(context.schema())?;
                         let to = c.field.data_type();
                         &t == to
+                            // date_format coerces its input to nanoseconds
+                            // in DataFusion. Spark retains the same timestamp.
+                            || matches!((&t, to),
+                                (DataType::Timestamp(_, a), DataType::Timestamp(_, b))
+                                    if a == b)
                             || to.is_string()
                             || (t.is_integer()
                                 && (to.is_integer() || to == &DataType::Boolean))
@@ -1507,6 +1644,11 @@ impl NullPropagation {
                         inherits_nullability(&f.func)
                             || func.is::<crate::function::string::concat::SparkConcat>()
                             || func.is::<RandomFunc>()
+                            // These functions can use nullable return fields
+                            // even when every child is known to be non-null.
+                            || func.is::<datafusion_functions::math::nans::IsNanFunc>()
+                            || func.is::<datafusion_functions::datetime::to_char::ToCharFunc>()
+                            || f.func.name() == "if"
                             // TRIM inherits nullability but Spark does not
                             // propagate trim(NULL) before constant folding.
                             || func.is::<BTrimFunc>()
@@ -1597,13 +1739,29 @@ impl NullPropagation {
             && Self::prunes_to_null(arg, &schema)
             && !arg.is_volatile()
         {
-            // A producer may still fail even if DataFusion marks its
-            // field non-null. Require the same proof as for NULLIF.
-            if arg
-                .column_refs()
-                .iter()
-                .all(|c| matches!(self.lookup(input, c, config), Input))
-            {
+            use datafusion_common::tree_node::TreeNodeRecursion::{Continue, Jump, Stop};
+            // Null-safe self-comparisons have a fixed result even on
+            // nullable columns. Other comparisons still require a proof
+            // that their inputs cannot be NULL.
+            let check = arg.apply(|e| {
+                Ok(match e {
+                    Expr::BinaryExpr(b)
+                        if matches!(
+                            b.op,
+                            Operator::IsDistinctFrom | Operator::IsNotDistinctFrom
+                        ) && b.left == b.right =>
+                    {
+                        Jump
+                    }
+                    Expr::Column(c)
+                        if !matches!(self.lookup(input, c, config), Input) =>
+                    {
+                        Stop
+                    }
+                    _ => Continue,
+                })
+            });
+            if matches!(check, Ok(Continue | Jump)) {
                 return PrunedNull;
             }
             return Row;
