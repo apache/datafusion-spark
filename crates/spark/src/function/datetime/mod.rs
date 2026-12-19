@@ -25,6 +25,7 @@ pub mod make_time;
 pub mod monthname;
 pub mod next_day;
 pub mod time_trunc;
+mod timestamp_input;
 pub mod timestamp_micros;
 mod timestamp_unit;
 pub mod timestampadd;

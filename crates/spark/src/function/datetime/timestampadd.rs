@@ -4,26 +4,37 @@
 
 use std::sync::Arc;
 
-use arrow::array::{TimestampMicrosecondArray, new_empty_array};
-use arrow::datatypes::{DataType, FieldRef, TimeUnit, TimestampSecondType};
+use arrow::array::{Int64Array, TimestampMicrosecondArray, new_empty_array};
+use arrow::datatypes::{
+    DataType, Decimal128Type, DecimalType, FieldRef, Int64Type, TimeUnit,
+    TimestampSecondType,
+};
 use arrow::temporal_conversions::MICROSECONDS;
 use chrono::{Months, NaiveDate};
-use datafusion_common::cast::{as_int64_array, as_timestamp_microsecond_array};
+use datafusion_common::cast::{
+    as_decimal128_array, as_int64_array, as_string_view_array,
+    as_timestamp_microsecond_array,
+};
 use datafusion_common::config::ConfigOptions;
 use datafusion_common::utils::take_function_args;
 use datafusion_common::{
-    Result, ScalarValue, exec_datafusion_err, exec_err, internal_err, plan_err,
+    DataFusionError, Result, ScalarValue, exec_datafusion_err, exec_err, internal_err,
+    plan_err,
 };
 use datafusion_expr::{
     ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
     ScalarUDFImpl, Signature, Volatility,
 };
+use datafusion_functions::utils::make_scalar_function;
 use datafusion_macros::user_doc;
 
+use super::timestamp_input;
 use super::timestamp_unit::TimestampUnit;
 use super::timezone::TimeZoneRules;
+use crate::function::conversion::cast::{SparkCastOptions, spark_cast};
 use crate::function::implicit_cast::{SparkInputType, SparkInputTypes};
 use crate::function::nullability::{SparkNullability, spark_nullability};
+use crate::{EvalMode, SparkError};
 
 const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
 
@@ -70,12 +81,14 @@ impl Default for SparkTimestampAdd {
 impl SparkTimestampAdd {
     pub fn new() -> Self {
         Self {
-            input_types: SparkInputTypes::new(
+            input_types: SparkInputTypes::check_only(
                 vec![
-                    // The unit must be a string literal. Do not implicitly
-                    // turn an atomic argument into a string before checking it.
-                    SparkInputType::Any,
-                    SparkInputType::Long,
+                    SparkInputType::String,
+                    SparkInputType::OneOf(vec![
+                        SparkInputType::Long,
+                        SparkInputType::Numeric,
+                        SparkInputType::String,
+                    ]),
                     SparkInputType::Any,
                 ],
                 Volatility::Stable,
@@ -104,37 +117,32 @@ impl ScalarUDFImpl for SparkTimestampAdd {
             .time_zone
             .as_ref()
             .map_or("UTC", |tz| tz.as_str());
-        let input_types = self.input_types.with_config(config);
-        if timezone == self.timezone.as_ref() && input_types.is_none() {
-            return None;
-        }
-        Some(ScalarUDF::from(Self {
-            input_types: input_types.unwrap_or_else(|| self.input_types.clone()),
-            timezone: timezone.into(),
-        }))
+        (timezone != self.timezone.as_ref()).then(|| {
+            ScalarUDF::from(Self {
+                input_types: self.input_types.clone(),
+                timezone: timezone.into(),
+            })
+        })
     }
 
     fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
         let mut types = self.input_types.coerce(self.name(), arg_types)?;
-        if !types[0].is_string() {
-            return plan_err!("timestampadd requires a string literal unit");
-        }
-        // Spark's AnyTimestampType preserves NTZ and casts dates and strings to LTZ.
-        let zone = match &types[2] {
-            DataType::Timestamp(_, tz) => tz.clone(),
-            DataType::Null
-            | DataType::Date32
-            | DataType::Date64
-            | DataType::Utf8
-            | DataType::Utf8View
-            | DataType::LargeUtf8 => Some(Arc::clone(&self.timezone)),
-            other => {
-                return plan_err!(
-                    "[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] timestampadd expects a timestamp, got {other}"
-                );
+        // Leave potentially lossy casts to the Spark kernels at execution.
+        types[1] = match &types[1] {
+            t if t.is_string() => DataType::Utf8View,
+            DataType::Float32 | DataType::Float64 | DataType::Decimal128(_, _) => {
+                types[1].clone()
             }
+            DataType::Decimal32(p, s) | DataType::Decimal64(p, s) => {
+                DataType::Decimal128(*p, *s)
+            }
+            _ => DataType::Int64,
         };
-        types[2] = DataType::Timestamp(TimeUnit::Microsecond, zone);
+        types[2] = timestamp_input::timestamp_type(
+            self.name(),
+            &types[2],
+            Some(&self.timezone),
+        )?;
         Ok(types)
     }
 
@@ -148,13 +156,18 @@ impl ScalarUDFImpl for SparkTimestampAdd {
             return plan_err!("timestampadd requires a string literal unit");
         }
         let [_, _, ts] = take_function_args(self.name(), args.arg_fields)?;
-        Ok(
-            NULLABILITY.return_field(
-                self.name(),
-                ts.data_type().clone(),
-                args.arg_fields,
+        let result = match ts.data_type() {
+            DataType::Timestamp(_, _) => ts.data_type().clone(),
+            _ => DataType::Timestamp(
+                TimeUnit::Microsecond,
+                Some(Arc::clone(&self.timezone)),
             ),
-        )
+        };
+        Ok(timestamp_input::nullability(args.arg_fields).return_field(
+            self.name(),
+            result,
+            args.arg_fields,
+        ))
     }
 
     spark_nullability!(NULLABILITY);
@@ -164,7 +177,6 @@ impl ScalarUDFImpl for SparkTimestampAdd {
         if args.number_rows == 0 {
             return Ok(Array(new_empty_array(args.return_type())));
         }
-        let [unit, quantity, timestamp] = take_function_args(self.name(), &args.args)?;
         if args
             .args
             .iter()
@@ -172,6 +184,7 @@ impl ScalarUDFImpl for SparkTimestampAdd {
         {
             return Ok(Scalar(ScalarValue::try_new_null(args.return_type())?));
         }
+        let [unit, quantity, timestamp] = take_function_args(self.name(), args.args)?;
         let Scalar(unit) = unit else {
             return exec_err!("timestampadd requires a string literal unit");
         };
@@ -179,6 +192,15 @@ impl ScalarUDFImpl for SparkTimestampAdd {
             return exec_err!("timestampadd requires a string literal unit");
         };
         let unit = TimestampUnit::parse(self.name(), name);
+        let tz = args
+            .config_options
+            .execution
+            .time_zone
+            .as_ref()
+            .map_or("UTC", |tz| tz.as_str());
+        let mode = EvalMode::from_config(&args.config_options);
+        let quantity = cast_quantity(quantity, mode)?;
+        let timestamp = timestamp_input::timestamp(timestamp, tz, mode)?;
         let DataType::Timestamp(TimeUnit::Microsecond, zone) = timestamp.data_type()
         else {
             return exec_err!("timestampadd requires a microsecond timestamp");
@@ -188,12 +210,6 @@ impl ScalarUDFImpl for SparkTimestampAdd {
                 unit,
                 Some(TimestampUnit::Days(_) | TimestampUnit::Months(_))
             ) {
-            let tz = args
-                .config_options
-                .execution
-                .time_zone
-                .as_ref()
-                .map_or("UTC", |tz| tz.as_str());
             TimeZoneRules::parse(tz)?
         } else {
             TimeZoneRules::FixedOffset(0)
@@ -207,7 +223,10 @@ impl ScalarUDFImpl for SparkTimestampAdd {
                 "[DATETIME_OVERFLOW] Datetime operation overflow: add {q}L {name} to timestamp {ts} (microseconds). SQLSTATE: 22008"
             ))
         };
-        let result: TimestampMicrosecondArray = match (quantity, timestamp) {
+        let result: TimestampMicrosecondArray = match (&quantity, &timestamp) {
+            (Scalar(v), _) | (_, Scalar(v)) if v.is_null() => {
+                return Ok(Scalar(ScalarValue::TimestampMicrosecond(None, zone)));
+            }
             (
                 Scalar(ScalarValue::Int64(Some(q))),
                 Scalar(ScalarValue::TimestampMicrosecond(Some(ts), _)),
@@ -238,6 +257,88 @@ impl ScalarUDFImpl for SparkTimestampAdd {
         };
         Ok(Array(Arc::new(result.with_timezone_opt(zone))))
     }
+}
+
+fn cast_quantity(value: ColumnarValue, mode: EvalMode) -> Result<ColumnarValue> {
+    match value.data_type() {
+        DataType::Float32 | DataType::Float64 => {
+            spark_cast(value, &DataType::Int64, &SparkCastOptions::new(mode))
+        }
+        DataType::Decimal128(precision, scale) => {
+            // Spark truncates towards zero, then narrows with Java longValue
+            // semantics in legacy mode. ANSI rejects out-of-range values.
+            let factor = 10_i128.checked_pow(u32::from(scale.unsigned_abs()));
+            make_scalar_function(
+                |arrays| {
+                    let decimals = as_decimal128_array(&arrays[0])?;
+                    let values = decimals.try_unary::<_, Int64Type, _>(|raw| {
+                        let whole = if scale >= 0 {
+                            factor.map_or(0, |f| raw / f)
+                        } else if mode == EvalMode::Legacy {
+                            raw.wrapping_mul(
+                                10_i128.wrapping_pow(u32::from(scale.unsigned_abs())),
+                            )
+                        } else {
+                            raw.saturating_mul(factor.unwrap_or(i128::MAX))
+                        };
+                        if mode == EvalMode::Ansi && i64::try_from(whole).is_err() {
+                            let number =
+                                Decimal128Type::format_decimal(raw, precision, scale);
+                            return Err(DataFusionError::from(
+                                SparkError::CastOverflow {
+                                    value: format!("{number}BD"),
+                                    from_type: format!("DECIMAL({precision},{scale})"),
+                                    to_type: "BIGINT".into(),
+                                },
+                            ));
+                        }
+                        Ok(whole as i64)
+                    })?;
+                    Ok(Arc::new(values))
+                },
+                vec![],
+            )(&[value])
+        }
+        t if t.is_string() => {
+            let parse = |s: &str| match parse_quantity(s, mode) {
+                Some(n) => Ok(Some(n)),
+                None if mode != EvalMode::Ansi => Ok(None),
+                None => Err(SparkError::CastInvalidValue {
+                    value: format!("'{s}'"),
+                    from_type: "STRING".into(),
+                    to_type: "BIGINT".into(),
+                }
+                .into()),
+            };
+            make_scalar_function(
+                |arrays| {
+                    let values = as_string_view_array(&arrays[0])?
+                        .iter()
+                        .map(|s| s.map_or(Ok(None), parse))
+                        .collect::<Result<Int64Array>>()?;
+                    Ok(Arc::new(values))
+                },
+                vec![],
+            )(&[value.cast_to(&DataType::Utf8View, None)?])
+        }
+        _ => Ok(value),
+    }
+}
+
+fn parse_quantity(s: &str, mode: EvalMode) -> Option<i64> {
+    let s = s.trim_matches(|c: char| c <= ' ' || c == '\x7f');
+    if mode == EvalMode::Legacy
+        && let Some((whole, fraction)) = s.split_once('.')
+    {
+        if !fraction.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        return match whole {
+            "" | "+" | "-" => Some(0),
+            _ => whole.parse().ok(),
+        };
+    }
+    s.parse().ok()
 }
 
 impl TimestampUnit {
@@ -308,7 +409,7 @@ mod tests {
         let error = SparkTimestampAdd::new()
             .coerce_types(&[DataType::Int64, DataType::Null, DataType::Date32])
             .unwrap_err();
-        assert!(error.to_string().contains("string literal unit"));
+        assert!(error.to_string().contains("UNEXPECTED_INPUT_TYPE"));
     }
 
     #[test]

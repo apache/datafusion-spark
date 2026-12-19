@@ -5,20 +5,22 @@
 use std::sync::Arc;
 
 use arrow::array::{Array, Int64Builder, TimestampMicrosecondArray, new_empty_array};
-use arrow::datatypes::{DataType, FieldRef, TimeUnit, TimestampMicrosecondType};
+use arrow::datatypes::{DataType, FieldRef, TimestampMicrosecondType};
 use chrono::{Datelike, NaiveDate};
 use datafusion_common::cast::as_timestamp_microsecond_array;
-use datafusion_common::config::ConfigOptions;
+
 use datafusion_common::utils::take_function_args;
 use datafusion_common::{Result, ScalarValue, exec_datafusion_err, exec_err, plan_err};
 use datafusion_expr::{
-    ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
-    ScalarUDFImpl, Signature, Volatility,
+    ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDFImpl,
+    Signature, Volatility,
 };
 use datafusion_macros::user_doc;
 
+use super::timestamp_input;
 use super::timestamp_unit::TimestampUnit;
 use super::timezone::TimeZoneRules;
+use crate::EvalMode;
 use crate::function::implicit_cast::{SparkInputType, SparkInputTypes};
 use crate::function::nullability::{SparkNullability, spark_nullability};
 
@@ -58,7 +60,6 @@ const MICROS_PER_DAY: i128 = 86_400_000_000;
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkTimestampDiff {
     input_types: SparkInputTypes,
-    timezone: Arc<str>,
 }
 
 impl Default for SparkTimestampDiff {
@@ -75,7 +76,6 @@ impl SparkTimestampDiff {
                 vec![String, Any, Any],
                 Volatility::Stable,
             ),
-            timezone: "UTC".into(),
         }
     }
 }
@@ -89,35 +89,10 @@ impl ScalarUDFImpl for SparkTimestampDiff {
         self.input_types.signature()
     }
 
-    fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
-        let timezone = config
-            .execution
-            .time_zone
-            .as_ref()
-            .map_or("UTC", |tz| tz.as_str());
-        (timezone != self.timezone.as_ref()).then(|| {
-            ScalarUDF::from(Self {
-                input_types: self.input_types.clone(),
-                timezone: timezone.into(),
-            })
-        })
-    }
-
     fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
         let mut types = self.input_types.coerce(self.name(), arg_types)?;
         for t in &mut types[1..] {
-            // Preserve NTZ until execution so Spark's rules resolve local gaps.
-            let zone = match &*t {
-                DataType::Timestamp(_, zone) => zone.clone(),
-                DataType::Date32 | DataType::Date64 | DataType::Null => None,
-                dt if dt.is_string() => Some(Arc::clone(&self.timezone)),
-                other => {
-                    return plan_err!(
-                        "[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] timestampdiff expects a timestamp, got {other}"
-                    );
-                }
-            };
-            *t = DataType::Timestamp(TimeUnit::Microsecond, zone);
+            *t = timestamp_input::timestamp_type(self.name(), t, None)?;
         }
         Ok(types)
     }
@@ -131,7 +106,11 @@ impl ScalarUDFImpl for SparkTimestampDiff {
         if unit.and_then(ScalarValue::try_as_str).flatten().is_none() {
             return plan_err!("timestampdiff requires a string literal unit");
         }
-        Ok(NULLABILITY.return_field(self.name(), DataType::Int64, args.arg_fields))
+        Ok(timestamp_input::nullability(args.arg_fields).return_field(
+            self.name(),
+            DataType::Int64,
+            args.arg_fields,
+        ))
     }
 
     spark_nullability!(NULLABILITY);
@@ -158,6 +137,15 @@ impl ScalarUDFImpl for SparkTimestampDiff {
         let Some(Some(name)) = unit.try_as_str() else {
             return exec_err!("timestampdiff requires a string literal unit");
         };
+        let tz = args
+            .config_options
+            .execution
+            .time_zone
+            .as_ref()
+            .map_or("UTC", |tz| tz.as_str());
+        let mode = EvalMode::from_config(&args.config_options);
+        let start = timestamp_input::timestamp(start, tz, mode)?;
+        let end = timestamp_input::timestamp(end, tz, mode)?;
         let start_scalar = matches!(start, ColumnarValue::Scalar(_));
         let end_scalar = matches!(end, ColumnarValue::Scalar(_));
         let start =
@@ -166,12 +154,6 @@ impl ScalarUDFImpl for SparkTimestampDiff {
             end.into_array_of_size(if end_scalar { 1 } else { args.number_rows })?;
         let start = as_timestamp_microsecond_array(&start)?;
         let end = as_timestamp_microsecond_array(&end)?;
-        let tz = args
-            .config_options
-            .execution
-            .time_zone
-            .as_ref()
-            .map_or("UTC", |tz| tz.as_str());
         let zone = TimeZoneRules::parse(tz)?;
         let mut from = local_micros(start, start_scalar, zone);
         let mut to = local_micros(end, end_scalar, zone);
@@ -218,6 +200,10 @@ fn local_micros(
             if input.timezone().is_some() {
                 i128::from(us) + i128::from(offset) * 1_000_000
             } else {
+                // Even though the shifts cancel, Spark must first be able
+                // to represent the instant as signed microseconds.
+                us.checked_sub(i64::from(offset) * 1_000_000)
+                    .ok_or_else(|| exec_datafusion_err!("long overflow"))?;
                 i128::from(us)
             }
         } else {
@@ -277,6 +263,7 @@ mod tests {
     use super::*;
     use arrow::array::Int64Array;
     use arrow::datatypes::Field;
+    use datafusion_common::config::ConfigOptions;
 
     #[test]
     fn mixed_timestamps_use_session_zone_for_physical_calls() -> Result<()> {

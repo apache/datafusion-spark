@@ -41,6 +41,14 @@ SELECT timestampdiff('DAY', DATE '2024-02-28', '2024-03-01'),
 ----
 2 NULL NULL NULL
 
+# Both functions must type an entire column of untyped NULLs before execution.
+query IP
+SELECT timestampdiff('DAY', v, timestamp_micros(0)), timestampadd('DAY', 1, v)
+FROM (VALUES (NULL), (NULL)) t(v);
+----
+NULL NULL
+NULL NULL
+
 # Scalars on either side of a column. Negative differences truncate toward zero.
 query II
 SELECT timestampdiff('SECOND', timestamp_micros(0), timestamp_micros(x)),
@@ -87,3 +95,48 @@ FROM (VALUES (timestamp_micros(CAST(-9223372036854775808 AS BIGINT)), timestamp_
 
 query error long overflow
 SELECT timestampdiff('MICROSECOND', timestamp_micros(-1), timestamp_micros(9223372036854775807));
+
+statement ok
+SET datafusion.execution.time_zone = 'America/Los_Angeles';
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = false;
+
+# Resolve local strings with Spark's gap/overlap rules. An explicit offset
+# overrides the session zone and malformed timestamps produce NULL in legacy.
+query I
+SELECT timestampdiff('MINUTE', s, timestamp_micros(1710064800000000))
+FROM (VALUES ('2024-03-10 02:30:00'), ('2024-03-10 02:30:00-07:00'),
+             ('2024-3-10'), ('bad'), ('2024-02-30'), (NULL)) t(s);
+----
+-30
+90
+180
+NULL
+NULL
+NULL
+
+query I
+SELECT timestampdiff('MINUTE', 'bad', timestamp_micros(0));
+----
+NULL
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = true;
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(0));
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = false;
+
+# The local reading fits but converting it to an instant adds one hour.
+statement ok
+SET datafusion.execution.time_zone = '-01:00';
+
+query error long overflow
+SELECT timestampdiff('DAY', timestampadd('DAY', 106751991,
+       arrow_cast('1970-01-01 04:00:54.775807', 'Timestamp(Microsecond, None)')), timestamp_micros(0));
+
+statement ok
+RESET datafusion.execution.time_zone;

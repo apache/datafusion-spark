@@ -95,3 +95,62 @@ SELECT timestampadd('DAY', 1, arrow_cast('2024-03-09 02:30:00', 'Timestamp(Micro
 
 statement ok
 SET datafusion.execution.time_zone = 'UTC';
+
+# At the fall transition in Havana midnight occurs twice. Spark starts the
+# date at 04:00 UTC and adds one elapsed hour to reach the second midnight.
+statement ok
+SET datafusion.execution.time_zone = 'America/Havana';
+
+query II
+SELECT unix_micros(timestampadd('HOUR', 1, d)),
+       unix_micros(timestampadd('HOUR', 1, '2024-11-03 00:00:00'))
+FROM (VALUES (DATE '2024-11-03'), (NULL)) t(d);
+----
+1730610000000000 1730610000000000
+NULL 1730610000000000
+
+statement ok
+SET datafusion.execution.time_zone = 'UTC';
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = false;
+
+# Legacy string casts truncate a valid fraction and return NULL on malformed
+# input. Invalid values must not invalidate other rows in the same batch.
+query I
+SELECT unix_micros(timestampadd('MICROSECOND', q, timestamp_micros(0)))
+FROM (VALUES ('1.9'), (' -2.8 '), ('.5'), ('x'), ('1.2x'), (NULL)) t(q);
+----
+1
+-2
+0
+NULL
+NULL
+NULL
+
+query II
+SELECT unix_micros(timestampadd('MICROSECOND', CAST('NaN' AS DOUBLE), timestamp_micros(0))),
+       unix_micros(timestampadd('MICROSECOND', 'x', timestamp_micros(0)));
+----
+0 NULL
+
+# xfail spark<4.0: intended: Spark 3.5 narrows the quantity to INT.
+query I
+SELECT unix_micros(timestampadd('MICROSECOND', CAST('9223372036854775808.9' AS DECIMAL(20,1)), timestamp_micros(0)));
+----
+-9223372036854775808
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = true;
+
+query error CAST_INVALID_INPUT
+SELECT timestampadd('SECOND', '1.9', timestamp_micros(0));
+
+query error CAST_OVERFLOW
+SELECT timestampadd('SECOND', CAST('NaN' AS DOUBLE), timestamp_micros(0));
+
+query error CAST_OVERFLOW
+SELECT timestampadd('SECOND', CAST('9223372036854775808.9' AS DECIMAL(20,1)), timestamp_micros(0));
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = false;
