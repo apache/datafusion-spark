@@ -47,6 +47,15 @@ SELECT json_object_keys('{"a' || chr(92) || '"b":0,"' || chr(92) || 'uD83D' || c
 ----
 [a"b, 😀]
 
+# Jackson looks up the low byte of each UTF-16 unit in a Unicode escape.
+# Ĵ maps to '4', while ŧ maps to 'g' which is not a hex digit.
+query ?
+SELECT json_object_keys('{"' || chr(92) || 'u00' || digit || '1":0}')
+FROM (VALUES ('Ĵ'), ('ŧ')) AS t(digit);
+----
+[A]
+NULL
+
 # A malformed row must not leak its keys into the next row.
 query ?
 SELECT json_object_keys(doc) FROM (VALUES
@@ -118,6 +127,18 @@ query ?
 SELECT json_object_keys('{"k":' || repeat('1', 1001) || '}');
 ----
 NULL
+
+# With one UTF-16 slot left, the pair moves to the next buffer. This shifts
+# which borderline numbers span a buffer. Two ASCII characters fit separately.
+query ?
+SELECT json_object_keys('{"x":"' || repeat('x', 3993) || s || repeat(' ', n)
+    || '","k":1.' || repeat('1', 1000) || '}')
+FROM (VALUES ('😀', 2990), ('😀', 3992), ('xx', 2990), ('xx', 3992)) AS t(s, n);
+----
+[x, k]
+NULL
+NULL
+[x, k]
 
 statement error DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE
 SELECT json_object_keys(200);

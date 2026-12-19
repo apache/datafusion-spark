@@ -162,6 +162,11 @@ fn object_keys<'a>(
     )))
 }
 
+/// Jackson's CharTypes.charToHex indexes by the low byte of a UTF-16 unit.
+fn hex_digit(unit: u16) -> Option<u16> {
+    char::from(unit as u8).to_digit(16).map(|n| n as u16)
+}
+
 /// Decode the escapes already validated by `Reader::string`. An escaped
 /// surrogate is one UTF-16 unit, so two adjacent escapes can form one key character.
 fn unescape(raw: &str) -> impl Iterator<Item = u16> + '_ {
@@ -175,8 +180,7 @@ fn unescape(raw: &str) -> impl Iterator<Item = u16> + '_ {
             b'u' => {
                 let mut n = 0;
                 for _ in 0..4 {
-                    let digit = char::from(units.next()? as u8).to_digit(16)?;
-                    n = (n << 4) | digit as u16;
+                    n = (n << 4) | hex_digit(units.next()?)?;
                 }
                 n
             }
@@ -195,6 +199,8 @@ fn unescape(raw: &str) -> impl Iterator<Item = u16> + '_ {
 struct Reader<'a>(&'a str);
 
 impl<'a> Reader<'a> {
+    const BUFFER_SIZE: usize = 4_000;
+
     fn space(&mut self) {
         self.0 = self.0.trim_start_matches([' ', '\r', '\n', '\t']);
     }
@@ -219,11 +225,16 @@ impl<'a> Reader<'a> {
         let mut previous = self.0;
         let mut offset = 0;
         let mut buffer_position = |token: &'a str| {
-            offset += previous[..previous.len() - token.len()]
-                .encode_utf16()
-                .count();
+            for c in previous[..previous.len() - token.len()].chars() {
+                // InputStreamReader never splits a surrogate pair across reads.
+                let width = c.len_utf16();
+                if offset + width > Self::BUFFER_SIZE {
+                    offset = 0;
+                }
+                offset += width;
+            }
             previous = token;
-            offset % 4_000
+            offset % Self::BUFFER_SIZE
         };
         self.space();
         self.0 = self.0.strip_prefix('{')?;
@@ -307,14 +318,17 @@ impl<'a> Reader<'a> {
                 b'"' | b'\'' | b'/' | b'\\' | b'b' | b'f' | b'n' | b'r' | b't' => {
                     self.0 = &self.0[1..]
                 }
-                b'u' if self
-                    .0
-                    .as_bytes()
-                    .get(1..5)?
-                    .iter()
-                    .all(u8::is_ascii_hexdigit) =>
-                {
-                    self.0 = &self.0[5..]
+                b'u' => {
+                    let mut chars = self.0[1..].chars();
+                    let mut remaining = 4;
+                    while remaining > 0 {
+                        let c = chars.next()?;
+                        for &unit in c.encode_utf16(&mut [0; 2]).iter().take(remaining) {
+                            hex_digit(unit)?;
+                            remaining -= 1;
+                        }
+                    }
+                    self.0 = chars.as_str();
                 }
                 _ => return None,
             }
@@ -352,7 +366,7 @@ impl<'a> Reader<'a> {
         // exponent as -1. The slow path also handles a leading zero.
         if digits == 1001 && fraction != exponent {
             let len = token.len() - self.0.len();
-            return (zero || position(token) + len >= 4_000).then_some(());
+            return (zero || position(token) + len >= Self::BUFFER_SIZE).then_some(());
         }
         (digits <= 1000).then_some(())
     }
