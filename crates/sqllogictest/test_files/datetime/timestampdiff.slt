@@ -1935,6 +1935,110 @@ FROM range(0, 1) t(id);
 ----
 1
 
+# Spark expands NULLIF into a conditional. It pushes the null-safe
+# comparison into the branches before comparing the two operands.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN nullif('a', 'a') IS DISTINCT FROM
+                     nullif('a', 'a') THEN 'bad' END) END
+FROM range(0, 1) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'oops' END) END
+FROM (SELECT id, nullif('a', 'a') AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS NOT DISTINCT FROM e THEN CAST(NULL AS STRING) ELSE 'oops' END) END
+FROM (SELECT id, nullif('a', 'a') AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'bad' END) END
+FROM (SELECT id, nullif('a', 'b') AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'bad' END) END
+FROM (SELECT id, nullif(1, 2) AS e FROM range(0, 1) t(id)) u;
+
+# A projected expression can be nullable in Spark even when it succeeds
+# for this input. NULLIF(e, e) still needs the comparison, so Spark
+# tries the invalid timestamp start first.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, CAST('1' AS INT) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, CAST('1970-01-01' AS TIMESTAMP) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, CAST(1.1 AS INT) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, 1 % 2 AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, date_trunc('day', timestamp_micros(0)) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, coalesce(NULL, CAST('1' AS INT)) AS e FROM range(0, 1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, CAST('1' AS DECIMAL(8, 2)) AS e FROM range(0, 1) t(id)) u;
+
+# Widening an integer and selecting a non-null literal both let Spark
+# eliminate the comparison before attempting the timestamp cast.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, TRY_CAST(1 AS BIGINT) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, CASE WHEN TRUE THEN 1 ELSE NULL END AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, if(1 = 1, 1, NULL) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+# A comparison on a row-dependent NULLIF can still disappear.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'bad' END) END
+FROM (SELECT id, nullif(id, id) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+# Narrowing can fail even though this particular integer fits.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, TRY_CAST(1 AS SMALLINT) AS e FROM range(0, 1) t(id)) u;
+
+# A non-null fallback makes the full projection non-nullable.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, coalesce(TRY_CAST('x' AS INT), 7) AS e FROM range(0, 1) t(id)) u;
+----
+NULL
+
+# Unlike a self-comparison, 1 < 2 needs general constant folding.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', CAST(nullif(e, e) AS STRING)) END
+FROM (SELECT id, CASE WHEN 1 < 2 THEN 7 END AS e FROM range(0, 1) t(id)) u;
+
 # An EXISTS projection is unused even outside a top-level filter.
 query I
 SELECT 1 WHERE 1 = 0 OR EXISTS (
