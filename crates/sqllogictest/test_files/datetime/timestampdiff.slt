@@ -215,6 +215,22 @@ SELECT timestampdiff('DAY', 'bad', substring(NULL, nullif(0, 0), 1));
 ----
 NULL
 
+# Native string functions propagate NULL before the first cast is folded.
+query I
+SELECT timestampdiff('DAY', 'bad', lower(NULL));
+----
+NULL
+
+query I
+SELECT timestampdiff('DAY', 'bad', upper(NULL));
+----
+NULL
+
+query I
+SELECT timestampdiff('DAY', 'bad', replace(NULL, 'a', 'b'));
+----
+NULL
+
 query error CAST_INVALID_INPUT
 SELECT timestampdiff('DAY', 'bad', TRY_CAST('x' AS TIMESTAMP));
 
@@ -229,6 +245,88 @@ FROM (SELECT id, 'bad' AS q FROM range(0, 1) t(id)) u;
 # The conditional references a column. The independent end cast folds first.
 query error CAST_INVALID_INPUT
 SELECT timestampdiff('DAY', CASE WHEN true THEN CAST(NULL AS STRING) ELSE CAST(id AS STRING) END, 'bad')
+FROM range(0, 1) t(id);
+
+# A range id is non-nullable. NVL2's condition folds, but id = 0
+# depends on the row even when the range produces only one row.
+query I
+SELECT timestampdiff('DAY', nvl2(id, CAST(NULL AS STRING), CAST(NULL AS STRING)), 'bad')
+FROM range(0, 1) t(id);
+----
+NULL
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', CASE WHEN id = 0 THEN CAST(NULL AS STRING) ELSE '2024-01-01' END, 'bad')
+FROM range(0, 1) t(id);
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', nullif('a', 'a')) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', substring(nullif('a', 'a'), 1, 1)) END
+FROM range(0, 1) t(id);
+----
+NULL
+
+# Equal NULLIF arguments still have to be evaluated. The first one fails.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', nullif(timestampadd('DAY', 1, concat('oops', CAST(id AS STRING))),
+                                  timestampadd('DAY', 1, concat('oops', CAST(id AS STRING)))),
+                     '2001-01-01')
+FROM range(0, 1) t(id);
+
+# The conditional can defer a failed fold while NULLIF is expanded.
+# A constant TRY_CAST, however, becomes NULL only after the first cast.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad', TRY_CAST('x' AS TIMESTAMP)) END
+FROM range(0, 1) t(id);
+
+# A NULL in the unselected arm cannot hide a cast in the selected one.
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+    CASE WHEN false THEN CAST(NULL AS TIMESTAMP) ELSE TRY_CAST('x' AS TIMESTAMP) END) END
+FROM range(0, 1) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+    TRY_CAST(nullif('x', 'y') AS TIMESTAMP)) END
+FROM range(0, 1) t(id);
+
+# Spark discards an unused projection or LIMIT 0 before folding the end cast.
+query I
+SELECT count(*) FROM (
+    SELECT timestampdiff('DAY', CASE WHEN id = 0 THEN CAST(NULL AS STRING) ELSE '2024-01-01' END, 'bad') AS d
+    FROM range(0, 1) t(id)
+) t;
+----
+1
+
+query I
+SELECT timestampdiff('DAY', CASE WHEN id = 0 THEN CAST(NULL AS STRING) ELSE '2024-01-01' END, 'bad')
+FROM range(0, 1) t(id) LIMIT 0;
+----
+
+# EXISTS only needs the row, so the SELECT list is also unused.
+query I
+SELECT 1 WHERE EXISTS (
+    SELECT timestampdiff('DAY', timestamp_micros(id), 'bad') FROM range(0, 1) t(id)
+);
+----
+1
+
+# An empty range alone does not remove the projection.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', CASE WHEN id = 0 THEN CAST(NULL AS STRING) ELSE '2024-01-01' END, 'bad')
+FROM range(0, 0) t(id);
+
+# The first CASE loses its last column during NULL propagation.
+# A later sibling still has to validate its own constant end cast.
+query error CAST_INVALID_INPUT
+SELECT (CASE WHEN false THEN timestampdiff('DAY', concat('bad', CAST(id AS STRING)), CAST(NULL AS TIMESTAMP)) ELSE 0 END)
+       + timestampdiff('DAY', CASE WHEN true THEN CAST(NULL AS STRING) ELSE CAST(id AS STRING) END, 'bad')
 FROM range(0, 1) t(id);
 
 # Inside an outer conditional Spark defers the failing fold. Pruning
@@ -271,6 +369,69 @@ SELECT k, d, m FROM (
 ) z WHERE d IS NULL;
 ----
 0 NULL 0
+
+# Spark leaves the volatile projection above UNION. The first cast
+# sees 'bad' even though that branch's end is NULL.
+query error CAST_INVALID_INPUT
+SELECT count(DISTINCT r), count(d) FROM (
+    SELECT timestampdiff('DAY', q, ts) AS d, (SELECT rand() FROM range(0, 1) g(id)) AS r
+    FROM (
+        SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) AS t(id)
+        UNION ALL
+        SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+    ) u
+) t;
+
+# Lowering the scalar subquery to a join must still draw just one value.
+statement ok
+SET datafusion.optimizer.enable_physical_uncorrelated_scalar_subquery = false;
+
+query II
+SELECT count(DISTINCT r), count(d) FROM (
+    SELECT timestampdiff('DAY', q, ts) AS d, (SELECT rand() FROM range(0, 1) g(id)) + k * 0 AS r
+    FROM (
+        SELECT id AS k, '1970-01-01' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) AS t(id)
+        UNION ALL
+        SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+    ) u
+) t;
+----
+1 1
+
+statement ok
+RESET datafusion.optimizer.enable_physical_uncorrelated_scalar_subquery;
+
+# Both filters reference only the key, including the outer reference in EXISTS.
+query I rowsort
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) AS t(id)
+    UNION ALL
+    SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+) u WHERE k IN (SELECT id FROM range(0, 2) x(id));
+----
+0
+NULL
+
+query I rowsort
+SELECT timestampdiff('DAY', q, ts) FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) AS t(id)
+    UNION ALL
+    SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+) u WHERE EXISTS (SELECT id FROM range(0, 2) x(id) WHERE id = u.k);
+----
+0
+NULL
+
+# OFFSET 0 without a fetch preserves every row.
+query I rowsort
+SELECT timestampdiff('DAY', q, ts) FROM (SELECT * FROM (
+    SELECT id AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM range(0, 1) AS t(id)
+    UNION ALL
+    SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+) u OFFSET 0) z WHERE k >= 0;
+----
+0
+NULL
 
 # LIMIT 2 cannot drop either row. The second LIMIT 2 must stay below the
 # filter. At most one selected row is valid regardless of union order.
@@ -350,6 +511,51 @@ SELECT k FROM (
 ) u WHERE timestampdiff('DAY', q, ts) >= 0;
 ----
 1
+
+# These predicates also require a non-NULL difference.
+query I
+SELECT k FROM (
+    SELECT 0 AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM (VALUES (0), (1)) AS t(id)
+    UNION ALL
+    SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+) u WHERE timestampdiff('DAY', q, ts) + 1 >= 0;
+----
+1
+
+query I
+SELECT k FROM (
+    SELECT 0 AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM (VALUES (0), (1)) AS t(id)
+    UNION ALL
+    SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+) u WHERE CAST(timestampdiff('DAY', q, ts) AS BIGINT) >= 0;
+----
+1
+
+query I
+SELECT k FROM (
+    SELECT 0 AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM (VALUES (0), (1)) AS t(id)
+    UNION ALL
+    SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+) u WHERE NOT (timestampdiff('DAY', q, ts) IS NULL);
+----
+1
+
+query I
+SELECT k FROM (
+    SELECT 0 AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM (VALUES (0), (1)) AS t(id)
+    UNION ALL
+    SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+) u WHERE abs(timestampdiff('DAY', q, ts)) >= 0;
+----
+1
+
+# COALESCE can retain the row even when the difference is NULL.
+query error CAST_INVALID_INPUT
+SELECT k FROM (
+    SELECT 0 AS k, 'bad' AS q, CAST(NULL AS TIMESTAMP) AS ts FROM (VALUES (0), (1)) AS t(id)
+    UNION ALL
+    SELECT id, '1970-01-01', timestamp_micros(0) FROM range(1, 2) AS t(id)
+) u WHERE coalesce(timestampdiff('DAY', q, ts), 0) >= 0;
 
 # A VALUES branch evaluates its own projection before NULL propagation.
 query error CAST_INVALID_INPUT

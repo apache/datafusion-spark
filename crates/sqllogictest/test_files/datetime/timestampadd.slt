@@ -232,6 +232,11 @@ SELECT timestampadd('DAY', 'bad', substring(NULL, nullif(0, 0), 1));
 ----
 NULL
 
+query I
+SELECT unix_micros(timestampadd('DAY', 'bad', lower(NULL))) FROM range(0, 1) t(id);
+----
+NULL
+
 query error CAST_INVALID_INPUT
 SELECT timestampadd('DAY', 'bad', TRY_CAST('x' AS TIMESTAMP));
 
