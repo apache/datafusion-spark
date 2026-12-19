@@ -47,12 +47,12 @@ SELECT size(arrow_cast(make_array(1, 2, 3, 4), 'FixedSizeList(4, Int32)'));
 
 # Map size tests
 query I
-SELECT size(map(make_array('a', 'b', 'c'), make_array(1, 2, 3)));
+SELECT size(map_from_arrays(make_array('a', 'b', 'c'), make_array(1, 2, 3)));
 ----
 3
 
 query I
-SELECT size(map(make_array('a'), make_array(1)));
+SELECT size(map_from_arrays(make_array('a'), make_array(1)));
 ----
 1
 
@@ -78,7 +78,7 @@ SELECT size(CAST(NULL AS ARRAY<INT>));
 
 # Empty map
 query I
-SELECT size(map(arrow_cast(make_array(), 'List(Utf8)'), CAST(make_array() AS ARRAY<INT>)));
+SELECT size(map_from_arrays(arrow_cast(make_array(), 'List(Utf8)'), CAST(make_array() AS ARRAY<INT>)));
 ----
 0
 

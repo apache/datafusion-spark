@@ -161,6 +161,18 @@ class TranslateTest(unittest.TestCase):
             "SELECT col1, t.col2, 'column3' FROM t",
         )
 
+    def test_function_renames(self):
+        self.assertEqual(
+            r.translate("SELECT make_array(1, 2), MAKE_ARRAY (), bitwise_not(5)"),
+            "SELECT array(1, 2), array (), ~(5)",
+        )
+        # A column or alias with the same name is not a call and stays as it is.
+        self.assertEqual(
+            r.translate("SELECT make_array, 1 AS bitwise_not FROM t"),
+            "SELECT make_array, 1 AS bitwise_not FROM t",
+        )
+        self.assertEqual(r.translate("SELECT 'make_array(1)'"), "SELECT 'make_array(1)'")
+
     def test_skips(self):
         with self.assertRaisesRegex(r.Skip, "backslash"):
             r.translate(r"SELECT quote('a\tb')")
@@ -194,7 +206,7 @@ class TranslateTest(unittest.TestCase):
             "SELECT arrow_cast(column1, 'Dictionary(Int32, Utf8)') FROM t":
                 "SELECT CAST(col1 AS STRING) FROM t",
             "SELECT arrow_cast(make_array(1, 2), 'LargeList(Int64)')":
-                "SELECT CAST(make_array(1, 2) AS ARRAY<BIGINT>)",
+                "SELECT CAST(array(1, 2) AS ARRAY<BIGINT>)",
             "SELECT arrow_cast([1, 2], 'FixedSizeList(2, Int64)')":
                 "SELECT CAST([1, 2] AS ARRAY<BIGINT>)",
             """SELECT arrow_cast(s, 'Struct("a": Int64, "b": Utf8)')""":
