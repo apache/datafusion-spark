@@ -6,7 +6,7 @@
 //!
 //! Ported from Comet's `native/spark-expr/src/conversion_funcs/numeric.rs`.
 
-use std::fmt::Display;
+use std::fmt::{Display, LowerExp};
 use std::sync::Arc;
 
 use arrow::array::{
@@ -19,8 +19,9 @@ use arrow::datatypes::{
 };
 use arrow::temporal_conversions::MICROSECONDS;
 use datafusion_common::{DataFusionError, Result, internal_err};
-use num_traits::{AsPrimitive, Bounded};
+use num_traits::{AsPrimitive, Bounded, Float};
 
+use crate::function::float_utils::java_float_text;
 use crate::{EvalMode, SparkError};
 
 /// Casts integral seconds since the epoch to a timestamp, like Spark's
@@ -156,23 +157,35 @@ fn float_timestamp_error(seconds: f64) -> SparkError {
     }
 }
 
-/// A double that is NaN, infinite, or out of the range of a long, as Spark's
-/// `toSQLValue` writes it, such as `NaN` or `1.0E25D`. Java's `Double.toString`
-/// uses scientific notation from 10^7, so every value out of the range of a
-/// long is in it.
+/// A double as Spark's `toSQLValue` writes it for an error: `NaN`, `Infinity`
+/// and `-Infinity` as words, and otherwise Java's `Double.toString` with a `D`
+/// suffix, such as `128.0D` or `1.0E25D`.
 fn java_double_literal(value: f64) -> String {
-    if value.is_nan() {
-        return "NaN".to_string();
-    }
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
-    }
-    let scientific = format!("{value:e}");
-    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    if mantissa.contains('.') {
-        format!("{mantissa}E{exponent}D")
+    if value.is_finite() {
+        format!("{}D", java_float_text(value))
     } else {
-        format!("{mantissa}.0E{exponent}D")
+        java_float_sql_text(value)
+    }
+}
+
+/// A float as Spark's `toSQLValue` writes it for an error: `NaN`, `Infinity`
+/// and `-Infinity` as words, and otherwise Java's `Float.toString` with no
+/// suffix, such as `3.0E9`.
+fn java_float_sql_text<T>(value: T) -> String
+where
+    T: LowerExp + Float,
+{
+    if value.is_nan() {
+        "NaN".to_string()
+    } else if value.is_infinite() {
+        if value.is_sign_positive() {
+            "Infinity"
+        } else {
+            "-Infinity"
+        }
+        .to_string()
+    } else {
+        java_float_text(value)
     }
 }
 
@@ -421,6 +434,189 @@ where
         values.into(),
         array.nulls().cloned(),
     ))
+}
+
+/// Casts a `FLOAT` or `DOUBLE` to an integral type, as Spark's `castToInt`,
+/// `castToLong`, `castToShort` and `castToByte` do:
+///
+/// | Mode   | Not in range, NaN or infinite                       |
+/// |--------|-----------------------------------------------------|
+/// | LEGACY | Truncates and saturates, and NaN is 0, like `d2i`   |
+/// | ANSI   | `CAST_OVERFLOW`                                     |
+/// | TRY    | NULL                                                |
+///
+/// A `FLOAT` widens to a `DOUBLE` exactly, so both go through `f64` with the
+/// same results.
+pub(super) fn cast_float_to_int(
+    array: &ArrayRef,
+    to_type: &DataType,
+    eval_mode: EvalMode,
+) -> Result<ArrayRef> {
+    use DataType::*;
+    // Spark writes a DOUBLE in the error with a `D` suffix, and a FLOAT without
+    // one.
+    match (array.data_type(), to_type) {
+        (Float32, Int8) => float_to_int::<Float32Type, Int8Type>(
+            array,
+            eval_mode,
+            "FLOAT",
+            "TINYINT",
+            java_float_sql_text,
+        ),
+        (Float32, Int16) => float_to_int::<Float32Type, Int16Type>(
+            array,
+            eval_mode,
+            "FLOAT",
+            "SMALLINT",
+            java_float_sql_text,
+        ),
+        (Float32, Int32) => float_to_int::<Float32Type, Int32Type>(
+            array,
+            eval_mode,
+            "FLOAT",
+            "INT",
+            java_float_sql_text,
+        ),
+        (Float32, Int64) => float_to_int::<Float32Type, Int64Type>(
+            array,
+            eval_mode,
+            "FLOAT",
+            "BIGINT",
+            java_float_sql_text,
+        ),
+        (Float64, Int8) => float_to_int::<Float64Type, Int8Type>(
+            array,
+            eval_mode,
+            "DOUBLE",
+            "TINYINT",
+            java_double_literal,
+        ),
+        (Float64, Int16) => float_to_int::<Float64Type, Int16Type>(
+            array,
+            eval_mode,
+            "DOUBLE",
+            "SMALLINT",
+            java_double_literal,
+        ),
+        (Float64, Int32) => float_to_int::<Float64Type, Int32Type>(
+            array,
+            eval_mode,
+            "DOUBLE",
+            "INT",
+            java_double_literal,
+        ),
+        (Float64, Int64) => float_to_int::<Float64Type, Int64Type>(
+            array,
+            eval_mode,
+            "DOUBLE",
+            "BIGINT",
+            java_double_literal,
+        ),
+        (from, to) => {
+            internal_err!("cast_float_to_int: unexpected cast from {from} to {to}")
+        }
+    }
+}
+
+fn float_to_int<F, T>(
+    array: &ArrayRef,
+    eval_mode: EvalMode,
+    from_type: &str,
+    to_type: &str,
+    literal: fn(F::Native) -> String,
+) -> Result<ArrayRef>
+where
+    F: ArrowPrimitiveType,
+    F::Native: Into<f64>,
+    T: ArrowPrimitiveType,
+    T::Native: FromDouble,
+{
+    let array = array.as_primitive::<F>();
+    let exact = |value: F::Native| T::Native::exact(value.into());
+    let legacy = |value: F::Native| T::Native::legacy(value.into());
+    // Whether every slot fits, including the slots under nulls. A `fold` that
+    // does not short-circuit vectorizes. Where a value fits, the LEGACY
+    // conversion gives the same result as the exact one.
+    let all_fit = || {
+        array
+            .values()
+            .iter()
+            .fold(true, |fits, value| fits & exact(*value).is_some())
+    };
+    let result: PrimitiveArray<T> = match eval_mode {
+        EvalMode::Legacy => array.unary(legacy),
+        EvalMode::Ansi | EvalMode::Try if all_fit() => array.unary(legacy),
+        EvalMode::Try => array.unary_opt(exact),
+        // `try_unary` skips null slots, so a value under a null is not raised.
+        EvalMode::Ansi => array.try_unary(|value| {
+            exact(value).ok_or_else(|| {
+                DataFusionError::from(SparkError::CastOverflow {
+                    value: literal(value),
+                    from_type: from_type.to_string(),
+                    to_type: to_type.to_string(),
+                })
+            })
+        })?,
+    };
+    Ok(Arc::new(result))
+}
+
+/// Spark's conversions from a double to an integral type.
+trait FromDouble: Sized {
+    /// LEGACY mode: `Numeric.toInt` or `toLong`, which truncate toward zero and
+    /// saturate, with NaN as 0, like the JVM's `d2i` and `d2l` and Rust's `as`.
+    /// `SMALLINT` and `TINYINT` then keep the low-order bits of the `INT`.
+    fn legacy(value: f64) -> Self;
+
+    /// ANSI mode: `DoubleExactNumeric.toInt` or `toLong`, which require
+    /// `floor(x) <= MAX && ceil(x) >= MIN` with the bounds as doubles. NaN fails
+    /// both. `SMALLINT` and `TINYINT` then require the `INT` to fit.
+    fn exact(value: f64) -> Option<Self>;
+}
+
+fn fits_range(value: f64, min: f64, max: f64) -> bool {
+    value.floor() <= max && value.ceil() >= min
+}
+
+impl FromDouble for i64 {
+    fn legacy(value: f64) -> Self {
+        value as i64
+    }
+
+    fn exact(value: f64) -> Option<Self> {
+        fits_range(value, i64::MIN as f64, i64::MAX as f64).then_some(value as i64)
+    }
+}
+
+impl FromDouble for i32 {
+    fn legacy(value: f64) -> Self {
+        value as i32
+    }
+
+    fn exact(value: f64) -> Option<Self> {
+        fits_range(value, f64::from(i32::MIN), f64::from(i32::MAX))
+            .then_some(value as i32)
+    }
+}
+
+impl FromDouble for i16 {
+    fn legacy(value: f64) -> Self {
+        value as i32 as i16
+    }
+
+    fn exact(value: f64) -> Option<Self> {
+        i32::exact(value).and_then(|value| i16::try_from(value).ok())
+    }
+}
+
+impl FromDouble for i8 {
+    fn legacy(value: f64) -> Self {
+        value as i32 as i8
+    }
+
+    fn exact(value: f64) -> Option<Self> {
+        i32::exact(value).and_then(|value| i8::try_from(value).ok())
+    }
 }
 
 #[cfg(test)]
@@ -977,6 +1173,218 @@ mod tests {
                     .to_string()
                     .contains("cast from INT to BINARY is not supported"),
                 "{eval_mode:?}: {error}"
+            );
+        }
+    }
+
+    fn doubles(values: Vec<Option<f64>>) -> ArrayRef {
+        Arc::new(Float64Array::from(values))
+    }
+
+    /// The formatting itself is `java_float_text`, tested in `float_utils`. This
+    /// covers the `D` suffix and the words for NaN and infinity.
+    #[test]
+    fn test_float_sql_text() {
+        assert_eq!(java_double_literal(128.0), "128.0D");
+        assert_eq!(java_double_literal(2_147_483_648.0), "2.147483648E9D");
+        assert_eq!(java_double_literal(f64::NAN), "NaN");
+        assert_eq!(java_double_literal(f64::NEG_INFINITY), "-Infinity");
+        assert_eq!(java_float_sql_text(3e9_f32), "3.0E9");
+        assert_eq!(java_float_sql_text(0.1_f32), "0.1");
+        assert_eq!(java_float_sql_text(f32::INFINITY), "Infinity");
+    }
+
+    #[test]
+    fn test_float_to_int_legacy_truncates_and_saturates() {
+        let values = doubles(vec![
+            Some(1.9),
+            Some(-1.9),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(f64::NEG_INFINITY),
+            Some(3e9),
+            None,
+        ]);
+        let result =
+            cast_float_to_int(&values, &DataType::Int32, EvalMode::Legacy).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int32Type>(),
+            &Int32Array::from(vec![
+                Some(1),
+                Some(-1),
+                Some(0),
+                Some(i32::MAX),
+                Some(i32::MIN),
+                Some(i32::MAX),
+                None
+            ])
+        );
+        let result =
+            cast_float_to_int(&values, &DataType::Int64, EvalMode::Legacy).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int64Type>(),
+            &Int64Array::from(vec![
+                Some(1),
+                Some(-1),
+                Some(0),
+                Some(i64::MAX),
+                Some(i64::MIN),
+                Some(3_000_000_000),
+                None
+            ])
+        );
+    }
+
+    /// TINYINT and SMALLINT go through INT, which saturates, and then keep the
+    /// low-order bits.
+    #[test]
+    fn test_float_to_narrow_int_legacy_goes_through_int() {
+        let values = doubles(vec![Some(300.7), Some(1e10), Some(-1e10), Some(f64::NAN)]);
+        let result =
+            cast_float_to_int(&values, &DataType::Int8, EvalMode::Legacy).unwrap();
+        // 300 is 0x12C, i32::MAX ends in 0xFF and i32::MIN in 0x00
+        assert_eq!(
+            result.as_primitive::<Int8Type>(),
+            &Int8Array::from(vec![44, -1, 0, 0])
+        );
+        let floats: ArrayRef = Arc::new(Float32Array::from(vec![32768.5_f32]));
+        let result =
+            cast_float_to_int(&floats, &DataType::Int16, EvalMode::Legacy).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int16Type>(),
+            &Int16Array::from(vec![i16::MIN])
+        );
+    }
+
+    /// `floor(x) <= MAX && ceil(x) >= MIN`, with the bounds as doubles.
+    #[test]
+    fn test_float_to_int_ansi_range_check() {
+        let values = doubles(vec![
+            Some(2_147_483_647.9),
+            Some(-2_147_483_648.9),
+            Some(127.9),
+            Some(-128.9),
+        ]);
+        let result =
+            cast_float_to_int(&values, &DataType::Int32, EvalMode::Ansi).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int32Type>(),
+            &Int32Array::from(vec![i32::MAX, i32::MIN, 127, -128])
+        );
+        let small = doubles(vec![Some(127.9), Some(-128.9)]);
+        let result = cast_float_to_int(&small, &DataType::Int8, EvalMode::Ansi).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int8Type>(),
+            &Int8Array::from(vec![127, -128])
+        );
+        // 2^63 passes the check, because i64::MAX as a double is 2^63, and
+        // saturates, as in Spark.
+        let big = doubles(vec![Some(9_223_372_036_854_775_808.0)]);
+        let result = cast_float_to_int(&big, &DataType::Int64, EvalMode::Ansi).unwrap();
+        assert_eq!(result.as_primitive::<Int64Type>().value(0), i64::MAX);
+        // A FLOAT of 2^31 is above INT's bound.
+        let floats: ArrayRef = Arc::new(Float32Array::from(vec![2_147_483_648.0_f32]));
+        assert!(cast_float_to_int(&floats, &DataType::Int32, EvalMode::Ansi).is_err());
+    }
+
+    /// The value in the error is Java's `toString`, with a `D` suffix for a
+    /// DOUBLE and none for a FLOAT.
+    #[test]
+    fn test_float_to_int_ansi_overflow_message() {
+        let cases: [(ArrayRef, DataType, &str); 6] = [
+            (
+                doubles(vec![Some(2_147_483_648.0)]),
+                DataType::Int32,
+                "The value 2.147483648E9D of the type \"DOUBLE\" cannot be cast to \"INT\" \
+                 due to an overflow.",
+            ),
+            (
+                doubles(vec![Some(128.0)]),
+                DataType::Int8,
+                "The value 128.0D of the type \"DOUBLE\" cannot be cast to \"TINYINT\"",
+            ),
+            (
+                doubles(vec![Some(1e19)]),
+                DataType::Int64,
+                "The value 1.0E19D of the type \"DOUBLE\" cannot be cast to \"BIGINT\"",
+            ),
+            (
+                doubles(vec![Some(f64::NAN)]),
+                DataType::Int32,
+                "The value NaN of the type \"DOUBLE\" cannot be cast to \"INT\"",
+            ),
+            (
+                Arc::new(Float32Array::from(vec![3e9_f32])),
+                DataType::Int32,
+                "The value 3.0E9 of the type \"FLOAT\" cannot be cast to \"INT\"",
+            ),
+            (
+                Arc::new(Float32Array::from(vec![-32768.5_f32 * 2.0])),
+                DataType::Int16,
+                "The value -65537.0 of the type \"FLOAT\" cannot be cast to \"SMALLINT\"",
+            ),
+        ];
+        for (array, to_type, message) in cases {
+            let error = cast_float_to_int(&array, &to_type, EvalMode::Ansi).unwrap_err();
+            assert_eq!(
+                SparkError::find(&error).map(SparkError::error_class),
+                Some("CAST_OVERFLOW"),
+                "{error}"
+            );
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn test_float_to_int_try_returns_null() {
+        let values = doubles(vec![
+            Some(1.5),
+            Some(f64::NAN),
+            Some(3e9),
+            Some(128.0),
+            None,
+        ]);
+        let result = cast_float_to_int(&values, &DataType::Int32, EvalMode::Try).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int32Type>(),
+            &Int32Array::from(vec![Some(1), None, None, Some(128), None])
+        );
+        let result = cast_float_to_int(&values, &DataType::Int8, EvalMode::Try).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int8Type>(),
+            &Int8Array::from(vec![Some(1), None, None, None, None])
+        );
+        // 2^63 passes Spark's check for BIGINT, because Long.MaxValue as a double
+        // is 2^63, and saturates, as `try_cast` does. Arrow's cast, which TRY used
+        // before, returns NULL. 2^64 is out of range.
+        let big = doubles(vec![
+            Some(9_223_372_036_854_775_808.0),
+            Some(18_446_744_073_709_551_616.0),
+        ]);
+        let result = cast_float_to_int(&big, &DataType::Int64, EvalMode::Try).unwrap();
+        assert_eq!(
+            result.as_primitive::<Int64Type>(),
+            &Int64Array::from(vec![Some(i64::MAX), None])
+        );
+        let arrow = arrow::compute::cast(&big, &DataType::Int64).unwrap();
+        assert!(arrow.is_null(0), "Arrow's cast returns NULL for 2^63");
+    }
+
+    /// A NaN under a null fails the up-front check, so the per-row path runs,
+    /// and the null stays null.
+    #[test]
+    fn test_float_to_int_value_under_null() {
+        let values = Float64Array::new(
+            vec![f64::NAN, 7.5].into(),
+            Some(NullBuffer::from(vec![false, true])),
+        );
+        let array: ArrayRef = Arc::new(values);
+        for eval_mode in [EvalMode::Ansi, EvalMode::Try] {
+            let result = cast_float_to_int(&array, &DataType::Int32, eval_mode).unwrap();
+            assert_eq!(
+                result.as_primitive::<Int32Type>(),
+                &Int32Array::from(vec![None, Some(7)]),
+                "{eval_mode:?}"
             );
         }
     }

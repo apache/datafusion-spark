@@ -252,7 +252,8 @@ impl Accumulator for SlidingAvgAccumulator {
     fn state(&mut self) -> Result<Vec<ScalarValue>> {
         Ok(vec![
             ScalarValue::Float64(
-                (!self.values.is_empty()).then(|| self.values.iter().sum()),
+                (!self.values.is_empty())
+                    .then(|| self.values.iter().fold(0.0, |sum, value| sum + value)),
             ),
             ScalarValue::Int64(Some(self.values.len() as i64)),
         ])
@@ -264,7 +265,8 @@ impl Accumulator for SlidingAvgAccumulator {
 
     fn evaluate(&mut self) -> Result<ScalarValue> {
         Ok(ScalarValue::Float64((!self.values.is_empty()).then(|| {
-            self.values.iter().sum::<f64>() / self.values.len() as f64
+            self.values.iter().fold(0.0, |sum, value| sum + value)
+                / self.values.len() as f64
         })))
     }
 

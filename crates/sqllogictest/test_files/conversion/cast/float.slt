@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# Casts from FLOAT and DOUBLE with spark_cast
+
+## Floating point to integral
+
+# Truncates toward zero
+query IIII
+SELECT spark_cast(CAST(1.9 AS DOUBLE), 'int'), spark_cast(CAST(-1.9 AS DOUBLE), 'int'),
+       spark_cast(CAST(1.5 AS FLOAT), 'bigint'), spark_cast(CAST(-127.9 AS FLOAT), 'tinyint');
+----
+1 -1 1 -127
+
+# Outside ANSI mode a value out of range saturates, and NaN is 0, as in Java's
+# double to int conversion
+query IIII
+SELECT spark_cast(CAST(3e9 AS DOUBLE), 'int'), spark_cast(CAST('Infinity' AS DOUBLE), 'int'),
+       spark_cast(CAST('-Infinity' AS DOUBLE), 'bigint'), spark_cast(CAST('NaN' AS DOUBLE), 'int');
+----
+2147483647 2147483647 -9223372036854775808 0
+
+# TINYINT and SMALLINT go through INT, then keep the low-order bits
+query III
+SELECT spark_cast(CAST(300.7 AS DOUBLE), 'tinyint'), spark_cast(CAST(1e10 AS DOUBLE), 'tinyint'),
+       spark_cast(CAST(32768.5 AS FLOAT), 'smallint');
+----
+44 -1 -32768
+
+query III
+SELECT spark_cast(a, 'int'), spark_cast(a, 'smallint'), spark_cast(a, 'tinyint')
+FROM (VALUES (CAST(65537.9 AS DOUBLE)), (CAST(-1.5 AS DOUBLE)), (CAST('NaN' AS DOUBLE)), (CAST(NULL AS DOUBLE))) AS t(a);
+----
+65537 1 1
+-1 -1 -1
+0 0 0
+NULL NULL NULL
+
+## ANSI mode
+
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+# floor(x) and ceil(x) must be in the range of the target type
+query IIII
+SELECT spark_cast(CAST(2147483647.9 AS DOUBLE), 'int'), spark_cast(CAST(-2147483648.9 AS DOUBLE), 'int'),
+       spark_cast(CAST(127.9 AS DOUBLE), 'tinyint'), spark_cast(CAST(-128.9 AS DOUBLE), 'tinyint');
+----
+2147483647 -2147483648 127 -128
+
+query I
+SELECT spark_cast(a, 'smallint') FROM (VALUES (CAST(32767.5 AS DOUBLE)), (CAST(NULL AS DOUBLE))) AS t(a);
+----
+32767
+NULL
+
+# Out of range or NaN raises CAST_OVERFLOW. The value is Java's toString, with a
+# D suffix for a DOUBLE and none for a FLOAT.
+statement error \[CAST_OVERFLOW\] The value 2\.147483648E9D of the type "DOUBLE" cannot be cast to "INT" due to an overflow
+SELECT spark_cast(CAST(2147483648 AS DOUBLE), 'int');
+
+statement error \[CAST_OVERFLOW\] The value 128\.0D of the type "DOUBLE" cannot be cast to "TINYINT" due to an overflow
+SELECT spark_cast(a, 'tinyint') FROM (VALUES (CAST(1 AS DOUBLE)), (CAST(128 AS DOUBLE))) AS t(a);
+
+statement error \[CAST_OVERFLOW\] The value NaN of the type "DOUBLE" cannot be cast to "INT" due to an overflow
+SELECT spark_cast(CAST('NaN' AS DOUBLE), 'int');
+
+statement error \[CAST_OVERFLOW\] The value 1\.0E19D of the type "DOUBLE" cannot be cast to "BIGINT" due to an overflow
+SELECT spark_cast(CAST(1e19 AS DOUBLE), 'bigint');
+
+statement error \[CAST_OVERFLOW\] The value 3\.0E9 of the type "FLOAT" cannot be cast to "INT" due to an overflow
+SELECT spark_cast(CAST(3e9 AS FLOAT), 'int');
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;

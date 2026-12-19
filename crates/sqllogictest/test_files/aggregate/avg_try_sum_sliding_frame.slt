@@ -2,6 +2,30 @@
 # SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 # SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+# Spark starts the sum at positive zero, even for a frame of negative zeros.
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+
+query IT
+SELECT i, CAST(avg(v) OVER (ORDER BY i ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS STRING) AS a FROM (VALUES (1, CAST('-0.0' AS DOUBLE)), (2, CAST('-0.0' AS DOUBLE)), (3, CAST('-0.0' AS DOUBLE))) AS t(i, v) ORDER BY i;
+----
+1 0.0
+2 0.0
+3 0.0
+
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query IT
+SELECT i, CAST(avg(v) OVER (ORDER BY i ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS STRING) AS a FROM (VALUES (1, CAST('-0.0' AS DOUBLE)), (2, CAST('-0.0' AS DOUBLE)), (3, CAST('-0.0' AS DOUBLE))) AS t(i, v) ORDER BY i;
+----
+1 0.0
+2 0.0
+3 0.0
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+
 # A moving frame can become empty after its final non-NULL value leaves.
 query IR
 SELECT i, avg(v) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS a FROM (VALUES (CAST(1 AS INT), CAST(1 AS INT)), (CAST(2 AS INT), CAST(2 AS INT)), (CAST(3 AS INT), CAST(NULL AS INT)), (CAST(4 AS INT), CAST(NULL AS INT))) AS t(i, v) ORDER BY i;
