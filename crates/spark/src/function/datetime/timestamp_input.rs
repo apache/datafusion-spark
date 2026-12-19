@@ -10,18 +10,21 @@ use std::sync::Arc;
 
 use arrow::array::TimestampMicrosecondArray;
 use arrow::compute::{is_null, nullif};
-use arrow::datatypes::{DataType, FieldRef, TimeUnit, TimestampSecondType};
-use arrow::temporal_conversions::MICROSECONDS;
+use arrow::datatypes::{
+    DataType, FieldRef, TimeUnit, TimestampMicrosecondType, TimestampSecondType,
+};
+use arrow::temporal_conversions::{MICROSECONDS, MICROSECONDS_IN_DAY};
 use chrono::{NaiveDate, Utc};
-use datafusion_common::cast::as_string_view_array;
-use datafusion_common::{Result, ScalarValue, plan_err};
+use datafusion_common::cast::{
+    as_date32_array, as_string_view_array, as_timestamp_nanosecond_array,
+};
+use datafusion_common::{Result, ScalarValue, exec_datafusion_err, plan_err};
 use datafusion_expr::ColumnarValue;
 use datafusion_functions::utils::make_scalar_function;
 
 use super::timezone::TimeZoneRules;
-use crate::function::conversion::cast::{SparkCastOptions, spark_cast};
 use crate::function::nullability::SparkNullability;
-use crate::{EvalMode, SparkError, SparkTimeZone};
+use crate::{EvalMode, SparkError};
 
 pub(super) fn timestamp_type(
     name: &str,
@@ -29,6 +32,9 @@ pub(super) fn timestamp_type(
     null_zone: Option<&Arc<str>>,
 ) -> Result<DataType> {
     Ok(match input {
+        // Arrow's cast truncates negative nanoseconds toward zero. Spark floors
+        // them to the preceding microsecond before doing any arithmetic.
+        DataType::Timestamp(TimeUnit::Nanosecond, _) => input.clone(),
         DataType::Timestamp(_, zone) => {
             DataType::Timestamp(TimeUnit::Microsecond, zone.clone())
         }
@@ -60,8 +66,20 @@ pub(super) fn timestamp(
 ) -> Result<ColumnarValue> {
     use ColumnarValue::{Array, Scalar};
 
-    if matches!(value.data_type(), DataType::Timestamp(..)) {
-        return Ok(value);
+    match value.data_type() {
+        DataType::Timestamp(TimeUnit::Nanosecond, zone) => {
+            return make_scalar_function(
+                |arrays| {
+                    let ns = as_timestamp_nanosecond_array(&arrays[0])?;
+                    let us =
+                        ns.unary::<_, TimestampMicrosecondType>(|v| v.div_euclid(1_000));
+                    Ok(Arc::new(us.with_timezone_opt(zone.clone())))
+                },
+                vec![],
+            )(&[value]);
+        }
+        DataType::Timestamp(..) => return Ok(value),
+        _ => {}
     }
     // Spark only casts the second input on rows that reached it. Mask
     // dates and strings before conversion, leaving a broadcast scalar
@@ -85,15 +103,20 @@ pub(super) fn timestamp(
     };
     match value.data_type() {
         DataType::Date32 | DataType::Date64 => {
-            // Midnight may occur twice. Resolve it as a local reading, using
-            // Spark's earlier offset instead of Arrow's later offset.
-            let midnight =
-                value.cast_to(&DataType::Timestamp(TimeUnit::Microsecond, None), None)?;
-            spark_cast(
-                midnight,
-                &DataType::Timestamp(TimeUnit::Microsecond, Some(tz.into())),
-                &SparkCastOptions::new(mode).with_timezone(SparkTimeZone::parse(tz)?),
-            )
+            let zone = TimeZoneRules::parse(tz)?;
+            make_scalar_function(
+                |arrays| {
+                    let dates = as_date32_array(&arrays[0])?;
+                    let instants: TimestampMicrosecondArray = dates.try_unary(|day| {
+                        let midnight = i64::from(day)
+                            .checked_mul(MICROSECONDS_IN_DAY)
+                            .ok_or_else(|| exec_datafusion_err!("long overflow"))?;
+                        zone.start_of_day(midnight)
+                    })?;
+                    Ok(Arc::new(instants.with_timezone(tz)))
+                },
+                vec![],
+            )(&[value.cast_to(&DataType::Date32, None)?])
         }
         dt if dt.is_string() => {
             let zone = TimeZoneRules::parse(tz)?;
@@ -219,10 +242,82 @@ fn parse_time(mut s: &str, session: TimeZoneRules) -> Option<(i64, i64, TimeZone
     Some((seconds, micros, zone))
 }
 
+#[cfg(feature = "core")]
+#[derive(Debug)]
+pub(crate) struct TimestampLiterals;
+
+#[cfg(feature = "core")]
+impl datafusion_expr::expr_rewriter::FunctionRewrite for TimestampLiterals {
+    fn name(&self) -> &str {
+        "TimestampLiterals"
+    }
+
+    fn rewrite(
+        &self,
+        mut expr: datafusion_expr::Expr,
+        schema: &datafusion_common::DFSchema,
+        config: &datafusion_common::config::ConfigOptions,
+    ) -> Result<datafusion_common::tree_node::Transformed<datafusion_expr::Expr>> {
+        use super::special::SpecialDateTime;
+        use datafusion_common::tree_node::Transformed;
+        let datafusion_expr::Expr::ScalarFunction(call) = &mut expr else {
+            return Ok(Transformed::no(expr));
+        };
+        let func = call.func.inner();
+        let start = if func.is::<super::timestampadd::SparkTimestampAdd>() {
+            2
+        } else if func.is::<super::timestampdiff::SparkTimestampDiff>() {
+            1
+        } else {
+            return Ok(Transformed::no(expr));
+        };
+        let tz = config
+            .execution
+            .time_zone
+            .as_ref()
+            .map_or("UTC", |tz| tz.as_str());
+        let mut changed = false;
+        for arg in call.args.iter_mut().skip(start) {
+            let Some(value) = SpecialDateTime::from_expr(arg, schema, config) else {
+                continue;
+            };
+            let micros = match value {
+                SpecialDateTime::Epoch => 0,
+                SpecialDateTime::Now => Utc::now().timestamp_micros(),
+                SpecialDateTime::Day(_) => {
+                    let zone = TimeZoneRules::parse(tz)?;
+                    zone.start_of_day(i64::from(value.date(zone)?) * MICROSECONDS_IN_DAY)?
+                }
+            };
+            *arg = datafusion_expr::lit(ScalarValue::TimestampMicrosecond(
+                Some(micros),
+                Some(tz.into()),
+            ));
+            changed = true;
+        }
+        Ok(Transformed::new_transformed(expr, changed))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use arrow::datatypes::Field;
+
+    #[test]
+    fn nanoseconds_keep_the_input_zone_when_floored() -> Result<()> {
+        let zone = Some(Arc::from("Asia/Kolkata"));
+        let ts = ColumnarValue::Scalar(ScalarValue::TimestampNanosecond(
+            Some(-1),
+            zone.clone(),
+        ));
+        let result = timestamp(ts, "UTC", EvalMode::Ansi, None)?;
+        assert!(matches!(
+            result,
+            ColumnarValue::Scalar(ScalarValue::TimestampMicrosecond(Some(-1), tz)) if tz == zone
+        ));
+        Ok(())
+    }
 
     #[test]
     fn string_casts_can_introduce_nulls() {

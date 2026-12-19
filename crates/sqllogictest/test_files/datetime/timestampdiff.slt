@@ -33,6 +33,18 @@ FROM (VALUES
 13 4 1
 -13 -4 -1
 
+# A nanosecond past midnight still counts as midnight at Spark precision.
+# A full microsecond past midnight leaves the last day incomplete.
+query II
+SELECT timestampdiff('DAY', ts, timestamp_micros(0)),
+       timestampdiff('MONTH', ts, timestamp_micros(0))
+FROM (VALUES (TIMESTAMP '1969-12-01 00:00:00.000000001'),
+             (TIMESTAMP '1969-12-01 00:00:00.000001'), (NULL)) t(ts);
+----
+31 1
+30 0
+NULL NULL
+
 query IIII
 SELECT timestampdiff('DAY', DATE '2024-02-28', '2024-03-01'),
        timestampdiff('DAY', NULL, DATE '2024-01-01'),
@@ -129,6 +141,19 @@ FROM (VALUES (CAST(NULL AS BIGINT), -106751992), (0, 0)) t(y, d);
 NULL
 0
 
+# Unlike a literal, the same text read from a column is not a special value.
+query III
+SELECT timestampdiff('DAY', 'yesterday', 'tomorrow'),
+       timestampdiff('DAY', 'today', 'now'),
+       timestampdiff('SECOND', 'epoch', timestamp_micros(0));
+----
+2 0 0
+
+query I
+SELECT timestampdiff('DAY', s, 'tomorrow') FROM (VALUES ('today')) t(s);
+----
+NULL
+
 statement ok
 SET datafusion.execution.enable_ansi_mode = true;
 
@@ -156,6 +181,9 @@ SELECT timestampdiff('DAY', a, 'bad') FROM (VALUES (NULL), ('2024-01-01')) t(a);
 
 query error CAST_INVALID_INPUT
 SELECT timestampdiff('DAY', 'bad', timestamp_micros(0));
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', s, 'tomorrow') FROM (VALUES ('today')) t(s);
 
 statement ok
 SET datafusion.execution.enable_ansi_mode = false;

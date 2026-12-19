@@ -157,7 +157,9 @@ impl ScalarUDFImpl for SparkTimestampAdd {
         }
         let [_, _, ts] = take_function_args(self.name(), args.arg_fields)?;
         let result = match ts.data_type() {
-            DataType::Timestamp(_, _) => ts.data_type().clone(),
+            DataType::Timestamp(_, zone) => {
+                DataType::Timestamp(TimeUnit::Microsecond, zone.clone())
+            }
             _ => DataType::Timestamp(
                 TimeUnit::Microsecond,
                 Some(Arc::clone(&self.timezone)),

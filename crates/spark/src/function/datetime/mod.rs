@@ -24,8 +24,10 @@ pub mod make_interval;
 pub mod make_time;
 pub mod monthname;
 pub mod next_day;
+#[cfg(feature = "core")]
+pub(crate) mod special;
 pub mod time_trunc;
-mod timestamp_input;
+pub(crate) mod timestamp_input;
 pub mod timestamp_micros;
 mod timestamp_unit;
 pub mod timestampadd;

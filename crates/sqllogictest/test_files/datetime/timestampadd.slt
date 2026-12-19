@@ -41,6 +41,12 @@ SELECT timestampadd('DAY', NULL, timestamp_micros(0)), timestampadd('DAY', 1, NU
 ----
 NULL NULL
 
+# Spark floors the input to -1 microsecond before adding the interval.
+query I
+SELECT unix_micros(timestampadd('MICROSECOND', 1, TIMESTAMP '1969-12-31 23:59:59.999999999'));
+----
+0
+
 # Exercise the full epoch range without formatting years beyond the formatter's range.
 query I
 SELECT unix_micros(timestampadd('MONTH', -1, timestamp_micros(9223372036854775807)));
@@ -109,6 +115,18 @@ FROM (VALUES (DATE '2024-11-03'), (NULL)) t(d);
 1730610000000000 1730610000000000
 NULL 1730610000000000
 
+# Toronto skipped 23:30 to 00:30. A DATE starts at 00:30, but an explicit
+# local midnight shifts by the entire one-hour gap to 01:00.
+statement ok
+SET datafusion.execution.time_zone = 'America/Toronto';
+
+query III
+SELECT unix_micros(timestampadd('HOUR', 0, DATE '1919-03-31')),
+       unix_micros(timestampadd('HOUR', 0, '1919-03-31 00:00:00')),
+       timestampdiff('MINUTE', DATE '1919-03-31', '1919-03-31 01:00:00');
+----
+-1601753400000000 -1601751600000000 30
+
 statement ok
 SET datafusion.execution.time_zone = 'UTC';
 
@@ -148,6 +166,21 @@ FROM (VALUES (NULL, 106751992), (1, 0)) t(q, d);
 NULL
 86400000000
 
+# Spark recognizes epoch only for foldable inputs, including a constant concat.
+query III
+SELECT unix_micros(timestampadd('DAY', 0, 'epoch')),
+       unix_micros(timestampadd('DAY', 1, concat('ep', 'och'))),
+       unix_micros(timestampadd('DAY', 0, ' EPOCH UTC '));
+----
+0 86400000000 0
+
+query I
+SELECT unix_micros(timestampadd('DAY', 0, ts))
+FROM (VALUES ('epoch'), ('1970-01-01')) t(ts);
+----
+NULL
+0
+
 statement ok
 SET datafusion.execution.enable_ansi_mode = true;
 
@@ -172,6 +205,19 @@ SELECT timestampadd('SECOND', CAST('NaN' AS DOUBLE), timestamp_micros(0));
 
 query error CAST_OVERFLOW
 SELECT timestampadd('SECOND', CAST('9223372036854775808.9' AS DECIMAL(20,1)), timestamp_micros(0));
+
+query error CAST_INVALID_INPUT
+SELECT timestampadd('DAY', 0, ts) FROM (VALUES ('epoch')) t(ts);
+
+query error CAST_INVALID_INPUT
+SELECT timestampadd('DAY', 0, ts) FROM (SELECT 'epoch' AS ts) t;
+
+# All batches of a single expression share the same instant.
+query I
+SELECT count(DISTINCT (unix_micros(timestampadd('MICROSECOND', id, 'now')) - id))
+FROM range(0, 100000) AS t(id);
+----
+1
 
 statement ok
 SET datafusion.execution.enable_ansi_mode = false;
