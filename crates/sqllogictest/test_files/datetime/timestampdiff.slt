@@ -121,8 +121,38 @@ SELECT timestampdiff('MINUTE', 'bad', timestamp_micros(0));
 ----
 NULL
 
+# The date on the skipped row would overflow a microsecond timestamp.
+query I
+SELECT timestampdiff('DAY', timestamp_micros(y), date_from_unix_date(d))
+FROM (VALUES (CAST(NULL AS BIGINT), -106751992), (0, 0)) t(y, d);
+----
+NULL
+0
+
 statement ok
 SET datafusion.execution.enable_ansi_mode = true;
+
+# A NULL start skips conversion of the end on that row only.
+query I
+SELECT timestampdiff('DAY', a, b)
+FROM (VALUES ('2024-01-01', '2024-01-02'), (NULL, 'bad')) t(a, b);
+----
+1
+NULL
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', a, b)
+FROM (VALUES ('2024-01-01', '2024-01-02'), ('bad', NULL)) t(a, b);
+
+# A scalar end is needed if any start is non-NULL.
+query I
+SELECT timestampdiff('DAY', a, 'bad') FROM (VALUES (NULL), (NULL)) t(a);
+----
+NULL
+NULL
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', a, 'bad') FROM (VALUES (NULL), ('2024-01-01')) t(a);
 
 query error CAST_INVALID_INPUT
 SELECT timestampdiff('DAY', 'bad', timestamp_micros(0));
@@ -137,6 +167,21 @@ SET datafusion.execution.time_zone = '-01:00';
 query error long overflow
 SELECT timestampdiff('DAY', timestampadd('DAY', 106751991,
        arrow_cast('1970-01-01 04:00:54.775807', 'Timestamp(Microsecond, None)')), timestamp_micros(0));
+
+# Conversion of a non-NULL start can overflow before Spark sees a NULL end.
+# With the operands reversed that conversion is skipped.
+query error long overflow
+SELECT timestampdiff('DAY', timestampadd('DAY', n,
+       arrow_cast('1970-01-01 04:00:54.775807', 'Timestamp(Microsecond, None)')), timestamp_micros(y))
+FROM (VALUES (106751991, CAST(NULL AS BIGINT)), (0, 0)) t(n, y);
+
+query I
+SELECT timestampdiff('DAY', timestamp_micros(y), timestampadd('DAY', n,
+       arrow_cast('1970-01-01 04:00:54.775807', 'Timestamp(Microsecond, None)')))
+FROM (VALUES (106751991, CAST(NULL AS BIGINT)), (0, 0)) t(n, y);
+----
+NULL
+0
 
 statement ok
 RESET datafusion.execution.time_zone;

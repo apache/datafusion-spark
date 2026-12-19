@@ -140,8 +140,29 @@ SELECT unix_micros(timestampadd('MICROSECOND', CAST('9223372036854775808.9' AS D
 ----
 -9223372036854775808
 
+# The date on the skipped row would overflow a microsecond timestamp.
+query I
+SELECT unix_micros(timestampadd('DAY', q, date_from_unix_date(d)))
+FROM (VALUES (NULL, 106751992), (1, 0)) t(q, d);
+----
+NULL
+86400000000
+
 statement ok
 SET datafusion.execution.enable_ansi_mode = true;
+
+# ANSI evaluates quantity first. A NULL quantity skips a bad timestamp on
+# that row, while a bad quantity still throws when the timestamp is NULL.
+query I
+SELECT unix_micros(timestampadd('DAY', q, ts))
+FROM (VALUES (1, '2024-01-01'), (NULL, 'bad')) t(q, ts);
+----
+1704153600000000
+NULL
+
+query error CAST_INVALID_INPUT
+SELECT timestampadd('DAY', q, ts)
+FROM (VALUES ('1', '2024-01-01'), ('bad', NULL)) t(q, ts);
 
 query error CAST_INVALID_INPUT
 SELECT timestampadd('SECOND', '1.9', timestamp_micros(0));

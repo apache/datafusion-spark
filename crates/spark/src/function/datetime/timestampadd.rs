@@ -200,7 +200,7 @@ impl ScalarUDFImpl for SparkTimestampAdd {
             .map_or("UTC", |tz| tz.as_str());
         let mode = EvalMode::from_config(&args.config_options);
         let quantity = cast_quantity(quantity, mode)?;
-        let timestamp = timestamp_input::timestamp(timestamp, tz, mode)?;
+        let timestamp = timestamp_input::timestamp(timestamp, tz, mode, Some(&quantity))?;
         let DataType::Timestamp(TimeUnit::Microsecond, zone) = timestamp.data_type()
         else {
             return exec_err!("timestampadd requires a microsecond timestamp");

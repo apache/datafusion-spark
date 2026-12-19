@@ -9,11 +9,12 @@
 use std::sync::Arc;
 
 use arrow::array::TimestampMicrosecondArray;
+use arrow::compute::{is_null, nullif};
 use arrow::datatypes::{DataType, FieldRef, TimeUnit, TimestampSecondType};
 use arrow::temporal_conversions::MICROSECONDS;
 use chrono::{NaiveDate, Utc};
 use datafusion_common::cast::as_string_view_array;
-use datafusion_common::{Result, plan_err};
+use datafusion_common::{Result, ScalarValue, plan_err};
 use datafusion_expr::ColumnarValue;
 use datafusion_functions::utils::make_scalar_function;
 
@@ -55,7 +56,33 @@ pub(super) fn timestamp(
     value: ColumnarValue,
     tz: &str,
     mode: EvalMode,
+    preceding: Option<&ColumnarValue>,
 ) -> Result<ColumnarValue> {
+    use ColumnarValue::{Array, Scalar};
+
+    if matches!(value.data_type(), DataType::Timestamp(..)) {
+        return Ok(value);
+    }
+    // Spark only casts the second input on rows that reached it. Mask
+    // dates and strings before conversion, leaving a broadcast scalar
+    // intact if at least one row needs it.
+    let all_skipped = match preceding {
+        Some(Scalar(v)) => v.is_null(),
+        Some(Array(a)) => a.null_count() == a.len(),
+        None => false,
+    };
+    if all_skipped {
+        return Ok(Scalar(ScalarValue::TimestampMicrosecond(
+            None,
+            Some(tz.into()),
+        )));
+    }
+    let value = match (preceding, value) {
+        (Some(Array(first)), Array(second)) if first.null_count() > 0 => {
+            Array(nullif(&second, &is_null(first)?)?)
+        }
+        (_, value) => value,
+    };
     match value.data_type() {
         DataType::Date32 | DataType::Date64 => {
             // Midnight may occur twice. Resolve it as a local reading, using

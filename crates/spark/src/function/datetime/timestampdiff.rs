@@ -8,7 +8,6 @@ use arrow::array::{Array, Int64Builder, TimestampMicrosecondArray, new_empty_arr
 use arrow::datatypes::{DataType, FieldRef, TimestampMicrosecondType};
 use chrono::{Datelike, NaiveDate};
 use datafusion_common::cast::as_timestamp_microsecond_array;
-
 use datafusion_common::utils::take_function_args;
 use datafusion_common::{Result, ScalarValue, exec_datafusion_err, exec_err, plan_err};
 use datafusion_expr::{
@@ -144,8 +143,8 @@ impl ScalarUDFImpl for SparkTimestampDiff {
             .as_ref()
             .map_or("UTC", |tz| tz.as_str());
         let mode = EvalMode::from_config(&args.config_options);
-        let start = timestamp_input::timestamp(start, tz, mode)?;
-        let end = timestamp_input::timestamp(end, tz, mode)?;
+        let start = timestamp_input::timestamp(start, tz, mode, None)?;
+        let end = timestamp_input::timestamp(end, tz, mode, Some(&start))?;
         let start_scalar = matches!(start, ColumnarValue::Scalar(_));
         let end_scalar = matches!(end, ColumnarValue::Scalar(_));
         let start =
@@ -162,13 +161,19 @@ impl ScalarUDFImpl for SparkTimestampDiff {
         let mut evaluate = |row| -> Result<Option<i64>> {
             let i = if start_scalar { 0 } else { row };
             let j = if end_scalar { 0 } else { row };
-            if start.is_null(i) || end.is_null(j) {
+            if start.is_null(i) {
+                return Ok(None);
+            }
+            // Spark casts the start to TIMESTAMP before evaluating the end.
+            // That conversion can overflow even when the end is NULL.
+            let start_local = from(i)?;
+            if end.is_null(j) {
                 return Ok(None);
             }
             let unit = unit.ok_or_else(|| exec_datafusion_err!(
                 "[INVALID_PARAMETER_VALUE.DATETIME_UNIT] Invalid unit '{name}' for TIMESTAMPDIFF. SQLSTATE: 22023"
             ))?;
-            Ok(Some(unit.difference(from(i)?, to(j)?)?))
+            Ok(Some(unit.difference(start_local, to(j)?)?))
         };
         if start_scalar && end_scalar {
             return Ok(ColumnarValue::Scalar(ScalarValue::Int64(evaluate(0)?)));
