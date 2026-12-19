@@ -362,6 +362,77 @@ JOIN (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s) b
 ----
 1
 
+# A correlated step belongs to the outer query. The SQL intervals
+# below both reach November 4. A calendar day plus 24 elapsed hours
+# instead lands on November 3 at 23:00 during the fall transition.
+query I
+SELECT 1
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s) t
+WHERE EXISTS (
+  SELECT 1 FROM range(1) b
+  WHERE array_contains(sequence(DATE '2024-11-02', DATE '2024-11-06', t.s), DATE '2024-11-04')
+);
+----
+1
+
+query I
+SELECT 1
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s) t
+WHERE NOT EXISTS (
+  SELECT 1 FROM range(1) b
+  WHERE array_contains(sequence(DATE '2024-11-02', DATE '2024-11-06', t.s), DATE '2024-11-04')
+);
+----
+
+query I
+SELECT 1
+FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s) t
+WHERE 0 IN (
+  SELECT id FROM range(1) b(id)
+  WHERE array_contains(sequence(DATE '2024-11-02', DATE '2024-11-06', t.s), DATE '2024-11-04')
+);
+----
+1
+
+query I
+SELECT 1
+FROM (SELECT INTERVAL '24' HOUR AS s) t
+WHERE EXISTS (
+  SELECT 1 FROM range(1) b
+  WHERE array_contains(sequence(DATE '2024-11-02', DATE '2024-11-06', t.s), DATE '2024-11-04')
+);
+----
+1
+
+query I
+SELECT 1
+FROM (SELECT INTERVAL '24' HOUR AS s) t
+WHERE NOT EXISTS (
+  SELECT 1 FROM range(1) b
+  WHERE array_contains(sequence(DATE '2024-11-02', DATE '2024-11-06', t.s), DATE '2024-11-04')
+);
+----
+
+query I
+SELECT 1
+FROM (SELECT INTERVAL '24' HOUR AS s) t
+WHERE 0 IN (
+  SELECT id FROM range(1) b(id)
+  WHERE array_contains(sequence(DATE '2024-11-02', DATE '2024-11-06', t.s), DATE '2024-11-04')
+);
+----
+1
+
+# A calendar interval in the same outer column retains its elapsed hours.
+query I
+SELECT 1
+FROM (SELECT make_interval(0,0,0,1,24) AS s) t
+WHERE EXISTS (
+  SELECT 1 FROM range(1) b
+  WHERE array_contains(sequence(DATE '2024-11-02', DATE '2024-11-06', t.s), DATE '2024-11-04')
+);
+----
+
 # The NVL2 condition and sibling struct fields cannot supply the step.
 query ??
 SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', nvl2(z.c, z.s, z.s)),
@@ -529,6 +600,146 @@ SELECT sequence(d, DATE '2024-01-03', INTERVAL '2' DAY) FROM (VALUES ('2024-01-0
 ----
 [2024-01-01, 2024-01-03]
 NULL
+
+# Spark folds the required string casts even when the range is empty
+# or a filter removes every row. Check each argument position.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad')
+FROM range(0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence('bad', id)
+FROM range(0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 2, 'bad')
+FROM range(0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence(1, id, 'bad')
+FROM range(0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence(date_add(DATE '2024-01-01', CAST(id AS INT)), 'bad')
+FROM range(0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence('bad', date_add(DATE '2024-01-01', CAST(id AS INT)))
+FROM range(0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad')
+FROM range(1) t(id) WHERE false;
+
+query error CAST_INVALID_INPUT
+SELECT sequence('bad', id)
+FROM range(1) t(id) WHERE false;
+
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 2, 'bad')
+FROM range(1) t(id) WHERE false;
+
+query error CAST_INVALID_INPUT
+SELECT sequence(1, id, 'bad')
+FROM range(1) t(id) WHERE false;
+
+query error CAST_INVALID_INPUT
+SELECT sequence(date_add(DATE '2024-01-01', CAST(id AS INT)), 'bad')
+FROM range(1) t(id) WHERE false;
+
+query error CAST_INVALID_INPUT
+SELECT sequence('bad', date_add(DATE '2024-01-01', CAST(id AS INT)))
+FROM range(1) t(id) WHERE false;
+
+# LIMIT 0 removes the projection before folding. A preceding NULL
+# stops evaluation before the invalid step.
+query ?
+SELECT sequence(id, 'bad') FROM range(1) t(id) LIMIT 0;
+----
+
+query ?
+SELECT sequence(id, 2, 'bad') FROM (SELECT CAST(NULL AS INT) AS id FROM range(1)) t;
+----
+NULL
+
+# An empty input makes LIMIT 0 redundant, so the cast remains live.
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad') FROM range(0) t(id) LIMIT 0;
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad') FROM range(1) t(id) WHERE false LIMIT 0;
+
+# A nonredundant LIMIT 0 also removes a projection above the limit.
+query ?
+SELECT sequence(id, 'bad') FROM (SELECT id FROM range(1) t(id) LIMIT 0) q;
+----
+
+# Unused projections and conditional branches can skip the failing cast.
+query I
+SELECT 1 FROM (SELECT sequence(id, 'bad') AS x FROM range(1) t(id)) q;
+----
+1
+
+query ?
+SELECT CASE WHEN id = 1 THEN sequence(id, 'bad') END FROM range(1) t(id);
+----
+NULL
+
+# A local NULL stops evaluation before the invalid step.
+query ?
+SELECT sequence(id, 2, 'bad') FROM (VALUES (CAST(NULL AS BIGINT))) t(id);
+----
+NULL
+
+# A row-dependent sequence folds its constant casts independently.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 2, 'bad')
+FROM (SELECT CASE WHEN id <> 0 THEN id END AS id FROM range(1) x(id)) t;
+
+query error CAST_INVALID_INPUT
+SELECT sequence(id, concat('b', 'ad')) FROM range(0) t(id);
+
+# A filter or UNION can still pass through an earlier NULL.
+query ?
+SELECT sequence(id, 2, 'bad')
+FROM (SELECT CAST(NULL AS INT) AS id FROM range(1) UNION ALL SELECT NULL) u;
+----
+NULL
+NULL
+
+query ?
+SELECT sequence(id, 'bad')
+FROM (SELECT id FROM (VALUES (CAST(NULL AS INT))) t(id) WHERE id IS NULL) u;
+----
+NULL
+
+# Spark folds casts in both operands of a boolean expression.
+query error CAST_INVALID_INPUT
+SELECT 1 FROM range(1) t(id) WHERE false AND array_contains(sequence(id, 'bad'), 1);
+
+# The earlier cast is nullable, but only the failed conversion
+# produces a NULL that can skip the invalid step.
+query error CAST_INVALID_INPUT
+SELECT sequence(try_cast('1' AS INT), 2, 'bad') FROM range(0) t(id);
+
+query ?
+SELECT sequence(try_cast('x' AS INT), 2, 'bad') FROM range(1) t(id);
+----
+NULL
+
+# Propagating a literal NULL removes the dependency on id before
+# Spark folds the call. The invalid cast then comes after a NULL.
+query ?
+SELECT sequence(id + CAST(NULL AS BIGINT), 2, 'bad') FROM range(1) t(id);
+----
+NULL
+
+query ?
+SELECT sequence(date_add(CAST(NULL AS DATE), CAST(id AS INT)), 'bad')
+FROM range(0) t(id);
+----
 
 # Spark resolves special date values in constant expressions only.
 query ?

@@ -23,6 +23,11 @@ use datafusion_common::cast::{
     as_interval_mdn_array, as_primitive_array, as_string_view_array,
 };
 use datafusion_common::config::ConfigOptions;
+#[cfg(feature = "core")]
+use datafusion_common::{
+    DFSchema, DataFusionError,
+    tree_node::{Transformed, TreeNode},
+};
 use datafusion_common::{Result, ScalarValue, exec_datafusion_err, exec_err, plan_err};
 use datafusion_expr::simplify::{ExprSimplifyResult, SimplifyContext};
 use datafusion_expr::{
@@ -220,24 +225,7 @@ impl ScalarUDFImpl for SparkSequence {
                 field.data_type()
             };
             if string_input(&source) {
-                *arg = match target {
-                    DataType::Date32 => cast_string::<Date32Type>(
-                        arg,
-                        prior,
-                        args.number_rows,
-                        date_days,
-                    )?,
-                    DataType::Int64 => {
-                        cast_string::<Int64Type>(arg, prior, args.number_rows, |s| {
-                            s.parse().ok()
-                        })?
-                    }
-                    _ => {
-                        return exec_err!(
-                            "Unexpected sequence cast from string to {target}"
-                        );
-                    }
-                };
+                *arg = cast_argument(arg, prior, args.number_rows, target)?;
             } else if source != *target {
                 *arg = arg.cast_to(target, None)?;
             }
@@ -291,6 +279,19 @@ fn string_input(t: &DataType) -> bool {
     match t {
         DataType::Dictionary(_, value) => string_input(value),
         _ => t.is_string(),
+    }
+}
+
+fn cast_argument(
+    arg: &ColumnarValue,
+    prior: &[ColumnarValue],
+    rows: usize,
+    target: &DataType,
+) -> Result<ColumnarValue> {
+    match target {
+        DataType::Date32 => cast_string::<Date32Type>(arg, prior, rows, date_days),
+        DataType::Int64 => cast_string::<Int64Type>(arg, prior, rows, |s| s.parse().ok()),
+        _ => exec_err!("Unexpected sequence cast from string to {target}"),
     }
 }
 
@@ -683,10 +684,258 @@ impl datafusion::optimizer::AnalyzerRule for SequenceDates {
     }
 
     fn analyze(&self, plan: LogicalPlan, config: &ConfigOptions) -> Result<LogicalPlan> {
-        use datafusion::optimizer::utils::NamePreserver;
-        use datafusion_common::tree_node::TreeNode;
+        let mut invalid = false;
+        let plan = Self::resolve(plan, &[], config, &mut invalid)?.data;
+        if invalid {
+            Self::check_live_casts(&plan, config)?;
+        }
+        Ok(plan)
+    }
+}
 
-        plan.transform_up_with_subqueries(|plan| {
+#[cfg(feature = "core")]
+impl SparkSequence {
+    fn constant(expr: &Expr, config: &ConfigOptions) -> Option<ScalarValue> {
+        use datafusion::optimizer::simplify_expressions::ExprSimplifier;
+        if let Some(v) = expr.as_literal() {
+            return Some(v.clone());
+        }
+        if expr.any_column_refs() || expr.is_volatile() {
+            return None;
+        }
+        let context = SimplifyContext::builder()
+            .with_config_options(Arc::new(config.clone()))
+            .build();
+        ExprSimplifier::new(context)
+            .simplify(expr.clone())
+            .ok()?
+            .as_literal()
+            .cloned()
+    }
+
+    // Only inspect the string arguments. Folding the whole sequence here
+    // could allocate a large array or evaluate a branch Spark would skip.
+    fn invalid_cast(
+        &self,
+        args: &[Expr],
+        schema: &DFSchema,
+        config: &ConfigOptions,
+    ) -> Option<(usize, DataFusionError)> {
+        let types = args
+            .iter()
+            .map(|v| v.get_type(schema))
+            .collect::<Result<Vec<_>>>()
+            .ok()?;
+        if !types.iter().any(string_input) {
+            return None;
+        }
+        let target = self.element_type(&types).ok()?;
+        for (i, (arg, ty)) in args.iter().zip(types).enumerate() {
+            if string_input(&ty)
+                && let Some(value) = Self::constant(arg, config)
+                && let Err(error) =
+                    cast_argument(&ColumnarValue::Scalar(value), &[], 1, &target)
+            {
+                return Some((i, error));
+            }
+        }
+        None
+    }
+}
+
+#[cfg(feature = "core")]
+impl SequenceDates {
+    // An alias over a constant or local VALUES row can hide a NULL.
+    // Spark inlines such inputs before folding the entire sequence.
+    fn row_dependent(args: &[Expr], node: &LogicalPlan) -> bool {
+        // Shared projections can reference the same input many times.
+        // Each column needs to be resolved only once for this call.
+        type Columns = std::collections::HashMap<(*const LogicalPlan, usize), bool>;
+
+        fn column(plan: &LogicalPlan, i: usize, columns: &mut Columns) -> bool {
+            let key = (std::ptr::from_ref(plan), i);
+            if let Some(&result) = columns.get(&key) {
+                return result;
+            }
+            let result = match plan {
+                LogicalPlan::Projection(p) => depends(&p.expr[i], plan, columns),
+                LogicalPlan::SubqueryAlias(a) => column(&a.input, i, columns),
+                LogicalPlan::Filter(f) => column(&f.input, i, columns),
+                LogicalPlan::Sort(s) => column(&s.input, i, columns),
+                LogicalPlan::Limit(l) => column(&l.input, i, columns),
+                LogicalPlan::Union(u) => u.inputs.iter().all(|p| column(p, i, columns)),
+                LogicalPlan::Values(_) => false,
+                _ => !plan.schema().field(i).is_nullable(),
+            };
+            columns.insert(key, result);
+            result
+        }
+        fn depends(arg: &Expr, node: &LogicalPlan, columns: &mut Columns) -> bool {
+            // Spark propagates literal NULLs before folding. For example,
+            // id + NULL no longer depends on the row, even if id is non-null.
+            let null = |e: &Expr| e.as_literal().is_some_and(ScalarValue::is_null);
+            let folded = arg.clone().transform_up(|e| {
+                let propagates = match &e {
+                    Expr::BinaryExpr(b) => {
+                        b.op.returns_null_on_null() && (null(&b.left) || null(&b.right))
+                    }
+                    Expr::Cast(c) => null(&c.expr),
+                    Expr::TryCast(c) => null(&c.expr),
+                    Expr::Negative(v) => null(v),
+                    Expr::ScalarFunction(f) if f.args.iter().any(null) => {
+                        let schema = datafusion_expr::utils::merge_schema(&node.inputs());
+                        let info = SimplifyContext::builder()
+                            .with_schema(Arc::new(schema))
+                            .build();
+                        if let Ok(ExprSimplifyResult::Simplified(v)) =
+                            f.func.simplify(f.args.clone(), &info)
+                            && null(&v)
+                        {
+                            return Ok(Transformed::yes(v));
+                        }
+                        false
+                    }
+                    _ => false,
+                };
+                if propagates {
+                    let schema = datafusion_expr::utils::merge_schema(&node.inputs());
+                    let v = ScalarValue::try_new_null(&e.get_type(&schema)?)?;
+                    Ok(Transformed::yes(datafusion_expr::lit(v)))
+                } else {
+                    Ok(Transformed::no(e))
+                }
+            });
+            let arg = folded.as_ref().map_or(arg, |e| &e.data);
+            arg.is_volatile()
+                || arg.column_refs().into_iter().any(|c| {
+                    node.inputs().into_iter().any(|input| {
+                        input
+                            .schema()
+                            .index_of_column(c)
+                            .is_ok_and(|i| column(input, i, columns))
+                    })
+                })
+        }
+        let mut columns = Columns::new();
+        args.iter().any(|a| depends(a, node, &mut columns))
+    }
+
+    // A zero limit on an already empty input is redundant in Spark. Range
+    // bounds and literal false filters are not reflected in max_rows().
+    fn already_empty(plan: &LogicalPlan) -> bool {
+        use datafusion::functions_table::generate_series::{
+            GenerateSeriesTable, GenericSeriesState,
+        };
+        match plan {
+            LogicalPlan::Projection(p) => Self::already_empty(&p.input),
+            LogicalPlan::SubqueryAlias(a) => Self::already_empty(&a.input),
+            LogicalPlan::Filter(f) => {
+                matches!(
+                    f.predicate.as_literal(),
+                    Some(ScalarValue::Boolean(Some(false)))
+                ) || Self::already_empty(&f.input)
+            }
+            LogicalPlan::TableScan(s) => {
+                let Ok(table) = datafusion::datasource::source_as_provider(&s.source)
+                else {
+                    return false;
+                };
+                let Some(series) = table.downcast_ref::<GenerateSeriesTable>() else {
+                    return false;
+                };
+                let Ok(generator) = series.as_generator(1) else {
+                    return false;
+                };
+                let guard = generator.read();
+                let Some(range) =
+                    guard.as_any().downcast_ref::<GenericSeriesState<i64>>()
+                else {
+                    return false;
+                };
+                !range.include_end()
+                    && ((*range.step() > 0 && range.start() >= range.end())
+                        || (*range.step() < 0 && range.start() <= range.end()))
+            }
+            _ => plan.max_rows() == Some(0),
+        }
+    }
+
+    // Inspect a pruned copy only after a failed conversion. Spark can
+    // discard the expression under a LIMIT or an unused SELECT list.
+    fn check_live_casts(plan: &LogicalPlan, config: &ConfigOptions) -> Result<()> {
+        use datafusion::optimizer::{
+            Optimizer, OptimizerContext, OptimizerRule,
+            decorrelate_predicate_subquery::DecorrelatePredicateSubquery,
+            eliminate_limit::EliminateLimit, optimize_projections::OptimizeProjections,
+            propagate_empty_relation::PropagateEmptyRelation,
+        };
+        use datafusion_common::tree_node::TreeNodeRecursion::{Continue, Jump};
+        use datafusion_expr::logical_plan::FetchType;
+
+        let context = OptimizerContext::new_with_config_options(Arc::new(config.clone()));
+        let plan = plan
+            .clone()
+            .transform_up_with_subqueries(|node| {
+                if let LogicalPlan::Limit(l) = &node
+                    && matches!(l.get_fetch_type()?, FetchType::Literal(Some(0)))
+                    && l.skip.is_none()
+                    && Self::already_empty(&l.input)
+                {
+                    return Ok(Transformed::yes(l.input.as_ref().clone()));
+                }
+                EliminateLimit::new().rewrite(node, &context)
+            })?
+            .data;
+        let optimizer = Optimizer::with_rules(vec![
+            Arc::new(PropagateEmptyRelation::new()),
+            Arc::new(DecorrelatePredicateSubquery::new()),
+            Arc::new(OptimizeProjections::new()),
+        ]);
+        let live = optimizer.optimize(plan, &context, |_, _| {})?;
+        live.apply_with_subqueries(|node| {
+            let schema = datafusion_expr::utils::merge_schema(&node.inputs());
+            node.apply_expressions(|expr| {
+                expr.apply(|e| {
+                    // Spark defers failing folds in conditional branches,
+                    // but it still folds constants under AND and OR.
+                    if matches!(e, Expr::Case(_))
+                        || matches!(e, Expr::ScalarFunction(f)
+                        if f.func.short_circuits() || f.func.name() == "if")
+                    {
+                        return Ok(Jump);
+                    }
+                    if let Expr::ScalarFunction(f) = e
+                        && let Some(sequence) =
+                            f.func.inner().downcast_ref::<SparkSequence>()
+                        && let Some((i, error)) =
+                            sequence.invalid_cast(&f.args, &schema, config)
+                    {
+                        // A row-dependent sequence folds its constant casts
+                        // independently. A foldable call stops at the first NULL.
+                        if f.args[..i].iter().all(|a| {
+                            matches!(a.nullable(&schema), Ok(false))
+                                || SparkSequence::constant(a, config)
+                                    .is_some_and(|v| !v.is_null())
+                        }) || Self::row_dependent(&f.args, node)
+                        {
+                            return Err(error);
+                        }
+                    }
+                    Ok(Continue)
+                })
+            })
+        })?;
+        Ok(())
+    }
+
+    fn resolve(
+        plan: LogicalPlan,
+        outer: &[Arc<LogicalPlan>],
+        config: &ConfigOptions,
+        invalid: &mut bool,
+    ) -> Result<Transformed<LogicalPlan>> {
+        use datafusion::optimizer::utils::NamePreserver;
+        plan.transform_up(|plan| {
             let schema = datafusion_expr::utils::merge_schema(&plan.inputs());
             // ON expressions see both inputs, including the side that is
             // absent from the output of a semi or anti join.
@@ -699,21 +948,27 @@ impl datafusion::optimizer::AnalyzerRule for SequenceDates {
                 LogicalPlan::Join(j) => &[Arc::clone(&j.left), Arc::clone(&j.right)],
                 _ => &[],
             };
-            let names = NamePreserver::new(&plan);
-            plan.map_expressions(|expr| {
-                let name = names.save(&expr);
-                let result = expr
-                    .transform_up(|expr| Self::rewrite(expr, &schema, inputs, config))?;
-                Ok(result.update_data(|expr| name.restore(expr)))
-            })
+            // Outer references in a subquery are resolved against the
+            // inputs of the node that owns the subquery expression.
+            plan.map_subqueries(|sub| Self::resolve(sub, inputs, config, invalid))?
+                .transform_parent(|plan| {
+                    let names = NamePreserver::new(&plan);
+                    plan.map_expressions(|expr| {
+                        let name = names.save(&expr);
+                        let result = expr.transform_up(|expr| {
+                            Self::rewrite(expr, &schema, inputs, outer, config, invalid)
+                        })?;
+                        Ok(result.update_data(|expr| name.restore(expr)))
+                    })
+                })
         })
-        .map(|result| result.data)
     }
 }
 
 #[cfg(feature = "core")]
 #[derive(Default)]
-struct DayTimeStep {
+struct DayTimeStep<'a> {
+    outer: &'a [Arc<LogicalPlan>],
     // A projection can reference the same input repeatedly, e.g. coalesce(s, s).
     // Cache by node identity for one immutable plan walk so nested projections
     // don't double the work at every level.
@@ -724,7 +979,7 @@ struct DayTimeStep {
 }
 
 #[cfg(feature = "core")]
-impl DayTimeStep {
+impl DayTimeStep<'_> {
     // A SQL interval literal is day-time even when referenced through a column.
     // A calendar interval from make_interval or a physical input must retain
     // its distinct day and elapsed fields. Never inspect a folded value.
@@ -792,11 +1047,18 @@ impl DayTimeStep {
                     _ => matches!(c.expr.as_ref(), Expr::Literal(v, _) if v.is_null()),
                 }
             }
-            Expr::Column(c) => input.iter().any(|plan| {
-                plan.schema()
-                    .index_of_column(c)
-                    .is_ok_and(|i| self.column(plan, i))
-            }),
+            Expr::Column(c) | Expr::OuterReferenceColumn(_, c) => {
+                let scope = if matches!(expr, Expr::Column(_)) {
+                    input
+                } else {
+                    self.outer
+                };
+                scope.iter().any(|plan| {
+                    plan.schema()
+                        .index_of_column(c)
+                        .is_ok_and(|i| self.column(plan, i))
+                })
+            }
             _ => false,
         }
     }
@@ -829,7 +1091,7 @@ impl DayTimeStep {
         match input {
             [p] => expr.get_type(p.schema()),
             [l, r] => expr.get_type(&datafusion_expr::utils::merge_schema(&[l, r])),
-            _ => expr.get_type(&datafusion_common::DFSchema::empty()),
+            _ => expr.get_type(&DFSchema::empty()),
         }
     }
 
@@ -1012,12 +1274,13 @@ impl SequenceDates {
 
     fn rewrite(
         mut expr: Expr,
-        schema: &datafusion_common::DFSchema,
+        schema: &DFSchema,
         input: &[Arc<LogicalPlan>],
+        outer: &[Arc<LogicalPlan>],
         config: &ConfigOptions,
-    ) -> Result<datafusion_common::tree_node::Transformed<Expr>> {
+        invalid: &mut bool,
+    ) -> Result<Transformed<Expr>> {
         use crate::function::datetime::special::SpecialDateTime;
-        use datafusion_common::tree_node::Transformed;
         let Expr::ScalarFunction(call) = &mut expr else {
             return Ok(Transformed::no(expr));
         };
@@ -1025,39 +1288,6 @@ impl SequenceDates {
             return Ok(Transformed::no(expr));
         };
         let mut changed = false;
-        if let Some(step) = call.args.get_mut(2)
-            && matches!(
-                step.get_type(schema),
-                Ok(DataType::Interval(IntervalUnit::MonthDayNano))
-            )
-        {
-            // Arrow cannot evaluate interval * 1 or interval / 1. Remove
-            // identity scaling even inside a selector, without simplifying
-            // away the interval constructors that tell us the step kind.
-            use datafusion_common::tree_node::TreeNode;
-            let result = std::mem::take(step).transform_up(|expr| match expr {
-                Expr::BinaryExpr(b)
-                    if matches!(b.op, Operator::Multiply | Operator::Divide)
-                        && Self::is_one(&b.right)
-                        && matches!(
-                            b.left.get_type(schema),
-                            Ok(DataType::Interval(IntervalUnit::MonthDayNano))
-                        ) =>
-                {
-                    Ok(Transformed::yes(*b.left))
-                }
-                _ => Ok(Transformed::no(expr)),
-            })?;
-            *step = result.data;
-            changed = result.transformed;
-            if !sequence.day_time_step && DayTimeStep::default().check(step, input) {
-                call.func = Arc::new(ScalarUDF::from(SparkSequence {
-                    day_time_step: true,
-                    ..sequence.clone()
-                }));
-                changed = true;
-            }
-        }
         // Only a string promoted to DATE by ANSI coercion can be special.
         if config.execution.enable_ansi_mode
             && call.args.len() >= 2
@@ -1077,6 +1307,45 @@ impl SequenceDates {
                     .map_or("UTC", |tz| tz.as_str());
                 let day = value.date(TimeZoneRules::parse(tz)?)?;
                 call.args[index] = datafusion_expr::lit(ScalarValue::Date32(Some(day)));
+                changed = true;
+            }
+        }
+        if config.execution.enable_ansi_mode && !*invalid {
+            *invalid = sequence.invalid_cast(&call.args, schema, config).is_some();
+        }
+        if let Some(step) = call.args.get_mut(2)
+            && matches!(
+                step.get_type(schema),
+                Ok(DataType::Interval(IntervalUnit::MonthDayNano))
+            )
+        {
+            // Arrow cannot evaluate interval * 1 or interval / 1. Remove
+            // identity scaling even inside a selector, without simplifying
+            // away the interval constructors that tell us the step kind.
+            let result = std::mem::take(step).transform_up(|expr| match expr {
+                Expr::BinaryExpr(b)
+                    if matches!(b.op, Operator::Multiply | Operator::Divide)
+                        && Self::is_one(&b.right)
+                        && matches!(
+                            b.left.get_type(schema),
+                            Ok(DataType::Interval(IntervalUnit::MonthDayNano))
+                        ) =>
+                {
+                    Ok(Transformed::yes(*b.left))
+                }
+                _ => Ok(Transformed::no(expr)),
+            })?;
+            *step = result.data;
+            changed |= result.transformed;
+            let mut origin = DayTimeStep {
+                outer,
+                ..Default::default()
+            };
+            if !sequence.day_time_step && origin.check(step, input) {
+                call.func = Arc::new(ScalarUDF::from(SparkSequence {
+                    day_time_step: true,
+                    ..sequence.clone()
+                }));
                 changed = true;
             }
         }
