@@ -107,6 +107,123 @@ FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s) t;
 ----
 [2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-04, 2024-11-06]
 
+# Spark 3.5 and 4.2 use explode for these lists and inline(array(...))
+# for each struct below. Both SQL intervals count whole days, even
+# across the fall transition when one day lasts 25 hours.
+skipif spark
+query ?? rowsort
+SELECT sequence(DATE '2024-01-01', DATE '2024-01-03', s),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', s)
+FROM (SELECT unnest(array(INTERVAL '24' HOUR, INTERVAL '1' DAY + INTERVAL '24' HOUR)) AS s) t;
+----
+[2024-01-01, 2024-01-02, 2024-01-03] [2024-11-02, 2024-11-03, 2024-11-04, 2024-11-05, 2024-11-06]
+[2024-01-01, 2024-01-03] [2024-11-02, 2024-11-04, 2024-11-06]
+
+# Expanding an unrelated column before or after the steps preserves
+# both step columns, even when it duplicates the input row.
+skipif spark
+query ??
+SELECT sequence(DATE '2024-01-01', DATE '2024-01-03', a),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', b)
+FROM (SELECT unnest(array(1)) AS x, INTERVAL '24' HOUR AS a,
+             INTERVAL '1' DAY + INTERVAL '24' HOUR AS b) t;
+----
+[2024-01-01, 2024-01-02, 2024-01-03] [2024-11-02, 2024-11-04, 2024-11-06]
+
+skipif spark
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', a),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', b)
+FROM (SELECT INTERVAL '24' HOUR AS a, INTERVAL '1' DAY + INTERVAL '24' HOUR AS b,
+             unnest(array(1, 2)) AS x) t;
+----
+[2024-11-02, 2024-11-03, 2024-11-04, 2024-11-05, 2024-11-06] [2024-11-02, 2024-11-04, 2024-11-06]
+[2024-11-02, 2024-11-03, 2024-11-04, 2024-11-05, 2024-11-06] [2024-11-02, 2024-11-04, 2024-11-06]
+
+# Trace the step through a projected list, multiple input rows and a filter.
+skipif spark
+query ? rowsort
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', s)
+FROM (SELECT unnest(b) AS s FROM
+      (SELECT array(INTERVAL '24' HOUR, INTERVAL '1' DAY + INTERVAL '24' HOUR) AS b) u) t;
+----
+[2024-11-02, 2024-11-03, 2024-11-04, 2024-11-05, 2024-11-06]
+[2024-11-02, 2024-11-04, 2024-11-06]
+
+skipif spark
+query ? rowsort
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', s)
+FROM (SELECT unnest(array(INTERVAL '24' HOUR, INTERVAL '1' DAY + INTERVAL '24' HOUR)) AS s
+      FROM range(0, 2) r(id)) t;
+----
+[2024-11-02, 2024-11-03, 2024-11-04, 2024-11-05, 2024-11-06]
+[2024-11-02, 2024-11-03, 2024-11-04, 2024-11-05, 2024-11-06]
+[2024-11-02, 2024-11-04, 2024-11-06]
+[2024-11-02, 2024-11-04, 2024-11-06]
+
+skipif spark
+query ? rowsort
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', s)
+FROM (SELECT s
+      FROM (SELECT unnest(array(INTERVAL '24' HOUR, INTERVAL '1' DAY + INTERVAL '24' HOUR)) AS s) u
+      WHERE s IS NOT NULL) t;
+----
+[2024-11-02, 2024-11-03, 2024-11-04, 2024-11-05, 2024-11-06]
+[2024-11-02, 2024-11-04, 2024-11-06]
+
+# UNNEST can return a projected interval, a struct or a map.
+skipif spark
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', elem)
+FROM (SELECT unnest(array(s)) AS elem, s FROM
+      (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s FROM range(0, 1)) t) p;
+----
+[2024-11-02, 2024-11-04, 2024-11-06]
+
+skipif spark
+query ??
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', elem['s']),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', elem['c'])
+FROM (SELECT unnest(array(named_struct('s', s, 'c', c))) AS elem FROM
+      (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s, make_interval(0, 0, 0, 1, 24) AS c) t) p;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-03, 2024-11-06]
+
+skipif spark
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', elem[1])
+FROM (SELECT unnest(array(map(1, s), coalesce(map(1, s), map(1, NULL)))) AS elem FROM
+      (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s FROM range(0, 1)) t) p;
+----
+[2024-11-02, 2024-11-04, 2024-11-06]
+[2024-11-02, 2024-11-04, 2024-11-06]
+
+# Select a step carried through UNNEST directly or in a container.
+skipif spark
+query ??????
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', s),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', m[1]),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', z['s']),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', map(1, s)[1]),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', coalesce(s, NULL)),
+       sequence(DATE '2024-11-02', DATE '2024-11-06', coalesce(map(1, s), map(1, NULL))[1])
+FROM (SELECT unnest(array(0)) AS elem, s, map(1, s) AS m, named_struct('s', s) AS z
+      FROM (SELECT INTERVAL '1' DAY + INTERVAL '24' HOUR AS s FROM range(0, 1)) t) p;
+----
+[2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-04, 2024-11-06] [2024-11-02, 2024-11-04, 2024-11-06]
+
+# The second input struct produces output columns 2 and 3. Their field
+# indices within that struct are 0 and 1, respectively.
+skipif spark
+query II??
+SELECT a, b, sequence(DATE '2024-11-02', DATE '2024-11-06', c),
+             sequence(DATE '2024-11-02', DATE '2024-11-06', s)
+FROM (SELECT unnest(named_struct('a', 1, 'b', 2)),
+             unnest(named_struct('c', make_interval(0, 0, 0, 1, 24),
+                                 's', INTERVAL '1' DAY + INTERVAL '24' HOUR))) t(a, b, c, s);
+----
+1 2 [2024-11-02, 2024-11-03, 2024-11-06] [2024-11-02, 2024-11-04, 2024-11-06]
+
 # IFNULL must distinguish day-time inputs from calendar inputs.
 query ??
 SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', ifnull(s, s)),

@@ -939,6 +939,20 @@ impl DayTimeStep {
         }
         let result = match plan {
             LogicalPlan::Distinct(Distinct::All(p)) => self.column(p, i),
+            LogicalPlan::Unnest(u) => {
+                // Lists and unchanged columns retain the selected field path.
+                // An expanded struct contributes one output per field, in order.
+                let source = u.dependency_indices[i];
+                if u.struct_type_columns.contains(&source) {
+                    let first = u.dependency_indices.partition_point(|&j| j < source);
+                    self.fields.push(i - first);
+                    let result = self.column(&u.input, source);
+                    self.fields.pop();
+                    result
+                } else {
+                    self.column(&u.input, source)
+                }
+            }
             LogicalPlan::Window(w) => {
                 // Window appends its results after the unchanged input fields.
                 let width = w.input.schema().fields().len();
