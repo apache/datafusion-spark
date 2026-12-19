@@ -8,12 +8,74 @@
 # For more information, please see:
 #   https://github.com/apache/datafusion/issues/15914
 
-## Original Query: SELECT sequence(1, 5);
-## PySpark 3.5.5 Result: {'sequence(1, 5)': [1, 2, 3, 4, 5], 'typeof(sequence(1, 5))': 'array<int>', 'typeof(1)': 'int', 'typeof(5)': 'int'}
-#query
-#SELECT sequence(1::int, 5::int);
+query ?
+SELECT sequence(CAST(1 AS INT), CAST(5 AS INT));
+----
+[1, 2, 3, 4, 5]
 
-## Original Query: SELECT sequence(5, 1);
-## PySpark 3.5.5 Result: {'sequence(5, 1)': [5, 4, 3, 2, 1], 'typeof(sequence(5, 1))': 'array<int>', 'typeof(5)': 'int', 'typeof(1)': 'int'}
-#query
-#SELECT sequence(5::int, 1::int);
+query ?
+SELECT sequence(CAST(5 AS INT), CAST(1 AS INT));
+----
+[5, 4, 3, 2, 1]
+
+query ?
+SELECT sequence(CAST(-128 AS TINYINT), CAST(127 AS TINYINT), CAST(100 AS TINYINT));
+----
+[-128, -28, 72]
+
+query ?
+SELECT sequence(CAST(1 AS TINYINT), CAST(5 AS SMALLINT), CAST(2 AS INT));
+----
+[1, 3, 5]
+
+query ?
+SELECT sequence(CAST(a AS BIGINT), CAST(b AS BIGINT), CAST(s AS BIGINT))
+FROM (VALUES (1, 6, 2), (5, 1, -2), (2, 2, 0), (NULL, 4, 0), (2, NULL, 1), (1, 1, NULL)) AS t(a, b, s);
+----
+[1, 3, 5]
+[5, 3, 1]
+[2]
+NULL
+NULL
+NULL
+
+query ?
+SELECT sequence(CAST(a AS SMALLINT), CAST(2 AS SMALLINT))
+FROM (VALUES (1), (4), (NULL)) AS t(a);
+----
+[1, 2]
+[4, 3, 2]
+NULL
+
+query ?
+SELECT sequence(DATE '2024-02-02', DATE '2024-01-31');
+----
+[2024-02-02, 2024-02-01, 2024-01-31]
+
+query ?
+SELECT sequence(d, DATE '2024-03-03', INTERVAL '2' DAY)
+FROM (VALUES (DATE '2024-02-28'), (DATE '2024-03-02'), (NULL)) AS t(d);
+----
+[2024-02-28, 2024-03-01, 2024-03-03]
+[2024-03-02]
+NULL
+
+query ?
+SELECT sequence(DATE '2024-02-01', DATE '2024-02-07', INTERVAL '48' HOUR);
+----
+[2024-02-01, 2024-02-03, 2024-02-05, 2024-02-07]
+
+statement error Illegal sequence boundaries: 5 to 2 by 1
+SELECT sequence(5, 2, 1);
+
+statement error Illegal sequence boundaries: 1 to 2 by 0
+SELECT sequence(1, 2, 0);
+
+statement error sequence step must be an interval day to second of day granularity
+SELECT sequence(DATE '2024-02-02', DATE '2024-02-02', INTERVAL '0' DAY);
+
+statement error COLLECTION_SIZE_LIMIT_EXCEEDED
+SELECT sequence(1, 2147483647);
+
+statement error SEQUENCE_WRONG_INPUT_TYPES
+SELECT sequence(NULL, NULL);
