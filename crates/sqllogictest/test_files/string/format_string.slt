@@ -2352,7 +2352,7 @@ Alt sci: 5.00e+00
 statement error Conversion = g, Flags = #
 SELECT format_string('%#g', CAST(1e10 AS DOUBLE));
 
-statement error Conversion = G, Flags = #
+statement error Conversion = g, Flags = #
 SELECT format_string('%#G', CAST(1e10 AS DOUBLE));
 
 ## Precision 0 and 1, where '#' would add the decimal point
@@ -2370,7 +2370,7 @@ statement error Conversion = g, Flags = #
 SELECT format_string('%#g', CAST(5.0 AS DOUBLE));
 
 ## With width and other text around the specifier
-statement error Conversion = G, Flags = #
+statement error Conversion = g, Flags = #
 SELECT format_string('Value: %#12G!', CAST(5.0 AS DOUBLE));
 
 ## FLOAT and DECIMAL arguments

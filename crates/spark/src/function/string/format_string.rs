@@ -1032,12 +1032,8 @@ impl ConversionSpecifier {
                 ConversionType::CompactFloatLower | ConversionType::CompactFloatUpper
             )
         {
-            let conv = if self.conversion_type == ConversionType::CompactFloatUpper {
-                'G'
-            } else {
-                'g'
-            };
-            return exec_err!("Conversion = {conv}, Flags = #");
+            // Java reports the conversion in lower case, even for %G
+            return exec_err!("Conversion = g, Flags = #");
         }
         Ok(())
     }
