@@ -270,7 +270,6 @@ pub(crate) fn cast_array(
         // have not been ported from Comet yet. Each is replaced by its
         // implementation as its family is ported.
         //
-        // Out of range, Arrow returns NULL, which only TRY matches.
         // ANSI raises NUMERIC_VALUE_OUT_OF_RANGE, with Spark's message.
         (Decimal128(_, _), Decimal128(_, _)) if eval_mode == Ansi => {
             not_yet_ported(from_type, to_type, eval_mode)

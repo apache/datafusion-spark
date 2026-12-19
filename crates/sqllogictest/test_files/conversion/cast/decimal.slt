@@ -28,6 +28,13 @@ FROM (VALUES (CAST(65537.5 AS DECIMAL(12, 1))), (CAST(-1.9 AS DECIMAL(12, 1))), 
 -1 -1 -1
 NULL NULL NULL
 
+# Above precision 18 Spark holds the decimal as a BigDecimal. LEGACY still
+# truncates exactly.
+query I
+SELECT spark_cast(CAST('1.99999999999999999999' AS DECIMAL(22, 20)), 'int');
+----
+1
+
 ## ANSI mode
 
 statement ok
@@ -56,6 +63,18 @@ SELECT spark_cast(CAST(2147483648 AS DECIMAL(12, 0)), 'int');
 
 statement error \[CAST_OVERFLOW\] The value 9223372036854775808BD of the type "DECIMAL\(20,0\)" cannot be cast to "BIGINT" due to an overflow
 SELECT spark_cast(CAST(9223372036854775808 AS DECIMAL(20, 0)), 'bigint');
+
+# Above precision 18, ANSI mode goes through the nearest double, as Spark's
+# roundToInt does for a BigDecimal: 1.99999999999999999999 is 2.0, and
+# 2147483647.9999999999 is 2^31, which overflows INT. BIGINT truncates exactly.
+query II
+SELECT spark_cast(CAST('1.99999999999999999999' AS DECIMAL(22, 20)), 'int'),
+       spark_cast(CAST('2147483647.9999999999' AS DECIMAL(20, 10)), 'bigint');
+----
+2 2147483647
+
+statement error \[CAST_OVERFLOW\] The value 2147483647\.9999999999BD of the type "DECIMAL\(20,10\)" cannot be cast to "INT" due to an overflow
+SELECT spark_cast(CAST('2147483647.9999999999' AS DECIMAL(20, 10)), 'int');
 
 statement ok
 set datafusion.execution.enable_ansi_mode = false;
