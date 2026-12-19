@@ -16,7 +16,6 @@ use arrow::datatypes::{
 use arrow::temporal_conversions::{
     MICROSECONDS_IN_DAY, MILLISECONDS_IN_DAY, NANOSECONDS_IN_DAY, SECONDS_IN_DAY,
 };
-use chrono::NaiveDate;
 use datafusion_common::cast::{
     as_duration_microsecond_array, as_duration_millisecond_array,
     as_duration_nanosecond_array, as_duration_second_array, as_interval_dt_array,
@@ -357,28 +356,7 @@ fn date_days(s: &str) -> Option<i32> {
     let (date, suffix) = s
         .split_once([' ', 'T'])
         .map_or((s, false), |(d, _)| (d, true));
-    let sign = if date.starts_with('-') { -1 } else { 1 };
-    let mut parts = date.strip_prefix(['+', '-']).unwrap_or(date).split('-');
-    let year = parts.next()?;
-    if !(4..=7).contains(&year.len()) || !year.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let year = sign * year.parse::<i32>().ok()?;
-    let mut part = || match parts.next() {
-        None if !suffix => Some(1),
-        Some(s) if s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit()) => {
-            s.parse().ok()
-        }
-        _ => None,
-    };
-    let d = NaiveDate::from_ymd_opt(year.rem_euclid(400), part()?, part()?)?;
-    if parts.next().is_some() {
-        return None;
-    }
-    i32::try_from(
-        i64::from(year.div_euclid(400)) * 146_097 + i64::from(d.to_epoch_days()),
-    )
-    .ok()
+    crate::function::datetime::make_date::parse_days(date, suffix, 7)
 }
 
 /// Compute every offset before allocating the child array. Spark limits each
@@ -687,9 +665,10 @@ impl datafusion::optimizer::AnalyzerRule for SequenceDates {
         let mut invalid = false;
         let plan = Self::resolve(plan, &[], config, &mut invalid)?.data;
         if invalid {
-            Self::check_live_casts(&plan, config)?;
+            Self::check_live_casts(plan, config)
+        } else {
+            Ok(plan)
         }
-        Ok(plan)
     }
 }
 
@@ -763,14 +742,58 @@ impl SequenceDates {
                 LogicalPlan::Filter(f) => column(&f.input, i, columns),
                 LogicalPlan::Sort(s) => column(&s.input, i, columns),
                 LogicalPlan::Limit(l) => column(&l.input, i, columns),
-                LogicalPlan::Union(u) => u.inputs.iter().all(|p| column(p, i, columns)),
-                LogicalPlan::Values(_) => false,
-                _ => !plan.schema().field(i).is_nullable(),
+                // A projection above a UNION is folded in each branch.
+                LogicalPlan::Union(u) => u.inputs.iter().any(|p| column(p, i, columns)),
+                LogicalPlan::Distinct(datafusion_expr::Distinct::All(p)) => {
+                    column(p, i, columns)
+                }
+                LogicalPlan::Aggregate(a) if i < a.group_expr.len() => {
+                    depends(&a.group_expr[i], plan, columns)
+                }
+                LogicalPlan::Window(w) if i < w.input.schema().fields().len() => {
+                    column(&w.input, i, columns)
+                }
+                // The result of a window, aggregate or join still depends on
+                // the row, even when the field itself is nullable.
+                _ => true,
             };
             columns.insert(key, result);
             result
         }
+        // Spark inlines a scalar subquery over the implicit row of a SELECT.
+        // A range, an aggregate, or even a single VALUES row is still a query.
+        fn one_row(plan: &LogicalPlan) -> bool {
+            use datafusion::optimizer::simplify_expressions::ExprSimplifier;
+            use datafusion_expr::{
+                Distinct,
+                logical_plan::{FetchType, SkipType},
+            };
+            match plan {
+                LogicalPlan::Projection(p) => one_row(&p.input),
+                LogicalPlan::SubqueryAlias(a) => one_row(&a.input),
+                LogicalPlan::Sort(s) => s.fetch != Some(0) && one_row(&s.input),
+                LogicalPlan::Distinct(Distinct::All(p)) => one_row(p),
+                LogicalPlan::Limit(l) => {
+                    matches!(l.get_skip_type(), Ok(SkipType::Literal(0)))
+                        && matches!(l.get_fetch_type(), Ok(FetchType::Literal(n)) if n != Some(0))
+                        && one_row(&l.input)
+                }
+                LogicalPlan::Filter(f) => {
+                    one_row(&f.input)
+                        && !f.predicate.any_column_refs()
+                        && !f.predicate.is_volatile()
+                        && matches!(
+                            ExprSimplifier::new(SimplifyContext::builder().build())
+                                .simplify(f.predicate.clone()),
+                            Ok(Expr::Literal(ScalarValue::Boolean(Some(true)), _))
+                        )
+                }
+                LogicalPlan::EmptyRelation(e) => e.produce_one_row,
+                _ => false,
+            }
+        }
         fn depends(arg: &Expr, node: &LogicalPlan, columns: &mut Columns) -> bool {
+            use datafusion_functions::core::{coalesce::CoalesceFunc, nvl::NVLFunc};
             // Spark propagates literal NULLs before folding. For example,
             // id + NULL no longer depends on the row, even if id is non-null.
             let null = |e: &Expr| e.as_literal().is_some_and(ScalarValue::is_null);
@@ -779,9 +802,18 @@ impl SequenceDates {
                     Expr::BinaryExpr(b) => {
                         b.op.returns_null_on_null() && (null(&b.left) || null(&b.right))
                     }
+                    Expr::Alias(a) => null(&a.expr),
                     Expr::Cast(c) => null(&c.expr),
                     Expr::TryCast(c) => null(&c.expr),
                     Expr::Negative(v) => null(v),
+                    // Both functions simplify to a CASE, which can hide a
+                    // literal NULL from the enclosing arithmetic expression.
+                    Expr::ScalarFunction(f)
+                        if f.func.inner().is::<CoalesceFunc>()
+                            || f.func.inner().is::<NVLFunc>() =>
+                    {
+                        f.args.iter().all(null)
+                    }
                     Expr::ScalarFunction(f) if f.args.iter().any(null) => {
                         let schema = datafusion_expr::utils::merge_schema(&node.inputs());
                         let info = SimplifyContext::builder()
@@ -806,102 +838,54 @@ impl SequenceDates {
                 }
             });
             let arg = folded.as_ref().map_or(arg, |e| &e.data);
-            arg.is_volatile()
-                || arg.column_refs().into_iter().any(|c| {
-                    node.inputs().into_iter().any(|input| {
+            arg.exists(|e| {
+                Ok(match e {
+                    Expr::ScalarSubquery(s) => !one_row(&s.subquery),
+                    Expr::Column(c) => node.inputs().iter().any(|input| {
                         input
                             .schema()
                             .index_of_column(c)
                             .is_ok_and(|i| column(input, i, columns))
-                    })
+                    }),
+                    _ => e.is_volatile_node(),
                 })
+            })
+            .unwrap_or(true)
+        }
+        // Local VALUES rows are evaluated before independent constant
+        // folding. A VALUES input to a UNION is not itself a local call.
+        if crate::function::cast_plan::is_local(node) {
+            return false;
         }
         let mut columns = Columns::new();
         args.iter().any(|a| depends(a, node, &mut columns))
     }
 
-    // A zero limit on an already empty input is redundant in Spark. Range
-    // bounds and literal false filters are not reflected in max_rows().
-    fn already_empty(plan: &LogicalPlan) -> bool {
-        use datafusion::functions_table::generate_series::{
-            GenerateSeriesTable, GenericSeriesState,
-        };
-        match plan {
-            LogicalPlan::Projection(p) => Self::already_empty(&p.input),
-            LogicalPlan::SubqueryAlias(a) => Self::already_empty(&a.input),
-            LogicalPlan::Filter(f) => {
-                matches!(
-                    f.predicate.as_literal(),
-                    Some(ScalarValue::Boolean(Some(false)))
-                ) || Self::already_empty(&f.input)
-            }
-            LogicalPlan::TableScan(s) => {
-                let Ok(table) = datafusion::datasource::source_as_provider(&s.source)
-                else {
-                    return false;
-                };
-                let Some(series) = table.downcast_ref::<GenerateSeriesTable>() else {
-                    return false;
-                };
-                let Ok(generator) = series.as_generator(1) else {
-                    return false;
-                };
-                let guard = generator.read();
-                let Some(range) =
-                    guard.as_any().downcast_ref::<GenericSeriesState<i64>>()
-                else {
-                    return false;
-                };
-                !range.include_end()
-                    && ((*range.step() > 0 && range.start() >= range.end())
-                        || (*range.step() < 0 && range.start() <= range.end()))
-            }
-            _ => plan.max_rows() == Some(0),
-        }
-    }
-
-    // Inspect a pruned copy only after a failed conversion. Spark can
-    // discard the expression under a LIMIT or an unused SELECT list.
-    fn check_live_casts(plan: &LogicalPlan, config: &ConfigOptions) -> Result<()> {
+    // Only a failed cast needs pruning. Keep dead subqueries out of later
+    // passes, but prune projections only on a copy to find live casts.
+    fn check_live_casts(
+        plan: LogicalPlan,
+        config: &ConfigOptions,
+    ) -> Result<LogicalPlan> {
         use datafusion::optimizer::{
-            Optimizer, OptimizerContext, OptimizerRule,
-            decorrelate_predicate_subquery::DecorrelatePredicateSubquery,
-            eliminate_limit::EliminateLimit, optimize_projections::OptimizeProjections,
+            Optimizer, OptimizerContext, optimize_projections::OptimizeProjections,
             propagate_empty_relation::PropagateEmptyRelation,
         };
         use datafusion_common::tree_node::TreeNodeRecursion::{Continue, Jump};
-        use datafusion_expr::logical_plan::FetchType;
-
         let context = OptimizerContext::new_with_config_options(Arc::new(config.clone()));
-        let plan = plan
-            .clone()
-            .transform_up_with_subqueries(|node| {
-                if let LogicalPlan::Limit(l) = &node
-                    && matches!(l.get_fetch_type()?, FetchType::Literal(Some(0)))
-                    && l.skip.is_none()
-                    && Self::already_empty(&l.input)
-                {
-                    return Ok(Transformed::yes(l.input.as_ref().clone()));
-                }
-                EliminateLimit::new().rewrite(node, &context)
-            })?
-            .data;
+        let plan = crate::function::cast_plan::prune(plan, &context)?;
         let optimizer = Optimizer::with_rules(vec![
             Arc::new(PropagateEmptyRelation::new()),
-            Arc::new(DecorrelatePredicateSubquery::new()),
             Arc::new(OptimizeProjections::new()),
         ]);
-        let live = optimizer.optimize(plan, &context, |_, _| {})?;
+        let live = optimizer.optimize(plan.clone(), &context, |_, _| {})?;
         live.apply_with_subqueries(|node| {
             let schema = datafusion_expr::utils::merge_schema(&node.inputs());
             node.apply_expressions(|expr| {
                 expr.apply(|e| {
                     // Spark defers failing folds in conditional branches,
                     // but it still folds constants under AND and OR.
-                    if matches!(e, Expr::Case(_))
-                        || matches!(e, Expr::ScalarFunction(f)
-                        if f.func.short_circuits() || f.func.name() == "if")
-                    {
+                    if crate::function::cast_plan::conditional(e) {
                         return Ok(Jump);
                     }
                     if let Expr::ScalarFunction(f) = e
@@ -925,7 +909,7 @@ impl SequenceDates {
                 })
             })
         })?;
-        Ok(())
+        Ok(plan)
     }
 
     fn resolve(
@@ -936,7 +920,6 @@ impl SequenceDates {
     ) -> Result<Transformed<LogicalPlan>> {
         use datafusion::optimizer::utils::NamePreserver;
         plan.transform_up(|plan| {
-            let schema = datafusion_expr::utils::merge_schema(&plan.inputs());
             // ON expressions see both inputs, including the side that is
             // absent from the output of a semi or anti join.
             let inputs: &[Arc<LogicalPlan>] = match &plan {
@@ -952,6 +935,12 @@ impl SequenceDates {
             // inputs of the node that owns the subquery expression.
             plan.map_subqueries(|sub| Self::resolve(sub, inputs, config, invalid))?
                 .transform_parent(|plan| {
+                    if !crate::function::cast_plan::node_contains(&plan, |e| {
+                        matches!(e, Expr::ScalarFunction(f) if f.func.inner().is::<SparkSequence>())
+                    })? {
+                        return Ok(Transformed::no(plan));
+                    }
+                    let schema = datafusion_expr::utils::merge_schema(&plan.inputs());
                     let names = NamePreserver::new(&plan);
                     plan.map_expressions(|expr| {
                         let name = names.save(&expr);
