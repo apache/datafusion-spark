@@ -89,7 +89,8 @@ pub(super) fn timestamp(
         Some(Array(a)) => a.null_count() == a.len(),
         None => false,
     };
-    if all_skipped {
+    // Physical callers may supply an untyped NULL without logical coercion.
+    if all_skipped || matches!(value, Scalar(ScalarValue::Null)) {
         return Ok(Scalar(ScalarValue::TimestampMicrosecond(
             None,
             Some(tz.into()),
@@ -147,9 +148,11 @@ pub(super) fn timestamp(
 
 /// SparkDateTimeUtils.parseTimestampString accepts unpadded fields, partial
 /// dates and an optional zone after seconds. Fractions truncate to microseconds.
-fn parse_timestamp(s: &str, session: TimeZoneRules) -> Option<i64> {
-    let s = s.trim_matches(|c: char| c <= ' ' || c == '\x7f');
-    let (date, time) = if let Some(time) = s.strip_prefix('T') {
+fn parse_timestamp(input: &str, session: TimeZoneRules) -> Option<i64> {
+    let s = input.trim_matches(|c: char| c <= ' ' || c == '\x7f');
+    // Spark 4 recognizes the time-only T marker only at byte zero.
+    let (date, time) = if input.starts_with('T') {
+        let time = &s[1..];
         (None, Some(time))
     } else if s
         .trim_start_matches(|c: char| c.is_ascii_digit())
@@ -237,7 +240,9 @@ fn parse_time(mut s: &str, session: TimeZoneRules) -> Option<(i64, i64, TimeZone
     let zone = if s.is_empty() {
         session
     } else {
-        TimeZoneRules::parse(s.trim_start()).ok()?
+        // Spark uses Java String.trim on the zone name, including ASCII
+        // controls but excluding Unicode spaces such as U+00A0.
+        TimeZoneRules::parse(s.trim_start_matches(|c: char| c <= ' ')).ok()?
     };
     Some((seconds, micros, zone))
 }
@@ -247,20 +252,114 @@ fn parse_time(mut s: &str, session: TimeZoneRules) -> Option<(i64, i64, TimeZone
 pub(crate) struct TimestampLiterals;
 
 #[cfg(feature = "core")]
-impl datafusion_expr::expr_rewriter::FunctionRewrite for TimestampLiterals {
+impl datafusion::optimizer::AnalyzerRule for TimestampLiterals {
     fn name(&self) -> &str {
         "TimestampLiterals"
     }
 
-    fn rewrite(
+    fn analyze(
         &self,
+        plan: datafusion_expr::LogicalPlan,
+        config: &datafusion_common::config::ConfigOptions,
+    ) -> Result<datafusion_expr::LogicalPlan> {
+        use datafusion::optimizer::utils::NamePreserver;
+        use datafusion_common::tree_node::TreeNode;
+        use datafusion_expr::LogicalPlan;
+
+        // Spark's ConvertToLocalRelation evaluates projections and filters over
+        // VALUES before NullPropagation. Leave their casts in execution order.
+        fn is_local(mut plan: &LogicalPlan) -> bool {
+            loop {
+                plan = match plan {
+                    LogicalPlan::Projection(p) => &p.input,
+                    LogicalPlan::Filter(f) => &f.input,
+                    LogicalPlan::Limit(l) => &l.input,
+                    LogicalPlan::SubqueryAlias(a) => &a.input,
+                    _ => return matches!(plan, LogicalPlan::Values(_)),
+                };
+            }
+        }
+
+        plan.transform_up_with_subqueries(|plan| {
+            let schema = match &plan {
+                LogicalPlan::TableScan(scan) => {
+                    datafusion_common::DFSchema::try_from_qualified_schema(
+                        scan.table_name.clone(),
+                        &scan.source.schema(),
+                    )?
+                }
+                _ => datafusion_expr::utils::merge_schema(&plan.inputs()),
+            };
+            let names = NamePreserver::new(&plan);
+            let local = is_local(&plan);
+            let input = match &plan {
+                LogicalPlan::Projection(p) => Some(Arc::clone(&p.input)),
+                LogicalPlan::Filter(f) => Some(Arc::clone(&f.input)),
+                _ => None,
+            };
+            plan.map_expressions(|expr| {
+                let name = names.save(&expr);
+                let result = expr.transform_up(|expr| {
+                    Self::rewrite(expr, &schema, config, local, input.as_deref())
+                })?;
+                Ok(result.update_data(|expr| name.restore(expr)))
+            })
+        })
+        .map(|result| result.data)
+    }
+}
+
+#[cfg(feature = "core")]
+impl TimestampLiterals {
+    // Outside LocalRelation, Spark's null propagation can also see the
+    // result of folding a constant or inlining a projected constant.
+    fn folds_to_null(
+        arg: &datafusion_expr::Expr,
+        input: Option<&datafusion_expr::LogicalPlan>,
+        config: &datafusion_common::config::ConfigOptions,
+    ) -> bool {
+        use datafusion::optimizer::simplify_expressions::ExprSimplifier;
+        use datafusion_expr::{Expr, LogicalPlan, simplify::SimplifyContext};
+
+        match arg {
+            Expr::Literal(value, _) => value.is_null(),
+            Expr::Alias(alias) => Self::folds_to_null(&alias.expr, input, config),
+            Expr::Column(column) => {
+                let Some(plan) = input else { return false };
+                let Ok(i) = plan.schema().index_of_column(column) else {
+                    return false;
+                };
+                let mut source = plan;
+                while let LogicalPlan::SubqueryAlias(a) = source {
+                    source = &a.input;
+                }
+                matches!(source, LogicalPlan::Projection(p)
+                    if Self::folds_to_null(&p.expr[i], Some(&p.input), config))
+            }
+            _ if arg.is_volatile() || !arg.column_refs().is_empty() => false,
+            _ => {
+                let context = SimplifyContext::builder()
+                    .with_config_options(Arc::new(config.clone()))
+                    .build();
+                ExprSimplifier::new(context)
+                    .simplify(arg.clone())
+                    .is_ok_and(|expr| expr.as_literal().is_some_and(ScalarValue::is_null))
+            }
+        }
+    }
+
+    fn rewrite(
         mut expr: datafusion_expr::Expr,
         schema: &datafusion_common::DFSchema,
         config: &datafusion_common::config::ConfigOptions,
+        local: bool,
+        input: Option<&datafusion_expr::LogicalPlan>,
     ) -> Result<datafusion_common::tree_node::Transformed<datafusion_expr::Expr>> {
         use super::special::SpecialDateTime;
         use datafusion_common::tree_node::Transformed;
-        let datafusion_expr::Expr::ScalarFunction(call) = &mut expr else {
+        use datafusion_expr::{Expr, ExprSchemable};
+
+        let Expr::ScalarFunction(call) = &mut expr else {
             return Ok(Transformed::no(expr));
         };
         let func = call.func.inner();
@@ -271,6 +370,16 @@ impl datafusion_expr::expr_rewriter::FunctionRewrite for TimestampLiterals {
         } else {
             return Ok(Transformed::no(expr));
         };
+        if !local
+            && call
+                .args
+                .iter()
+                .skip(1)
+                .any(|arg| Self::folds_to_null(arg, input, config))
+        {
+            let null = ScalarValue::try_new_null(&expr.get_type(schema)?)?;
+            return Ok(Transformed::yes(datafusion_expr::lit(null)));
+        }
         let tz = config
             .execution
             .time_zone
@@ -303,6 +412,16 @@ impl datafusion_expr::expr_rewriter::FunctionRewrite for TimestampLiterals {
 mod tests {
     use super::*;
     use arrow::datatypes::Field;
+
+    #[test]
+    fn untyped_null_becomes_a_timestamp_for_physical_calls() -> Result<()> {
+        let null = ColumnarValue::Scalar(ScalarValue::Null);
+        assert!(matches!(
+            timestamp(null, "UTC", EvalMode::Ansi, None)?,
+            ColumnarValue::Scalar(ScalarValue::TimestampMicrosecond(None, _))
+        ));
+        Ok(())
+    }
 
     #[test]
     fn nanoseconds_keep_the_input_zone_when_floored() -> Result<()> {
@@ -341,6 +460,11 @@ mod tests {
         for (input, expected) in [
             ("1970", Some(0)),
             ("1970-1", Some(0)),
+            ("1970-1-1 00:00:00\u{1}UTC", Some(0)),
+            ("1970-1-1 00:00:00\tUTC", Some(0)),
+            ("1970-1-1 00:00:00\u{a0}UTC", None),
+            ("1970-1-1 00:00:00\u{2002}UTC", None),
+            (" T01:00:00", None),
             ("1969-12-31T23:59:59.9999999Z", Some(-1)),
             ("1970-1-1 1:2:3.4+01:02", Some(3_400_000)),
             ("294247-01-10 04:00:54.775807Z", Some(i64::MAX)),

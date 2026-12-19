@@ -33,10 +33,7 @@ use super::timestamp_unit::TimestampUnit;
 use super::timezone::TimeZoneRules;
 use crate::function::conversion::cast::{SparkCastOptions, spark_cast};
 use crate::function::implicit_cast::{SparkInputType, SparkInputTypes};
-use crate::function::nullability::{SparkNullability, spark_nullability};
 use crate::{EvalMode, SparkError};
-
-const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
 
 /// Spark-compatible `timestampadd` expression.
 ///
@@ -172,19 +169,10 @@ impl ScalarUDFImpl for SparkTimestampAdd {
         ))
     }
 
-    spark_nullability!(NULLABILITY);
-
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
         use ColumnarValue::{Array, Scalar};
         if args.number_rows == 0 {
             return Ok(Array(new_empty_array(args.return_type())));
-        }
-        if args
-            .args
-            .iter()
-            .any(|arg| matches!(arg, Scalar(v) if v.is_null()))
-        {
-            return Ok(Scalar(ScalarValue::try_new_null(args.return_type())?));
         }
         let [unit, quantity, timestamp] = take_function_args(self.name(), args.args)?;
         let Scalar(unit) = unit else {

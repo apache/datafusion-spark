@@ -21,9 +21,7 @@ use super::timestamp_unit::TimestampUnit;
 use super::timezone::TimeZoneRules;
 use crate::EvalMode;
 use crate::function::implicit_cast::{SparkInputType, SparkInputTypes};
-use crate::function::nullability::{SparkNullability, spark_nullability};
 
-const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
 const MICROS_PER_DAY: i128 = 86_400_000_000;
 
 /// Spark-compatible `timestampdiff` expression.
@@ -112,8 +110,6 @@ impl ScalarUDFImpl for SparkTimestampDiff {
         ))
     }
 
-    spark_nullability!(NULLABILITY);
-
     fn documentation(&self) -> Option<&Documentation> {
         self.doc()
     }
@@ -121,13 +117,6 @@ impl ScalarUDFImpl for SparkTimestampDiff {
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
         if args.number_rows == 0 {
             return Ok(ColumnarValue::Array(new_empty_array(args.return_type())));
-        }
-        if args
-            .args
-            .iter()
-            .any(|arg| matches!(arg, ColumnarValue::Scalar(v) if v.is_null()))
-        {
-            return Ok(ColumnarValue::Scalar(ScalarValue::Int64(None)));
         }
         let [unit, start, end] = take_function_args(self.name(), args.args)?;
         let ColumnarValue::Scalar(unit) = unit else {

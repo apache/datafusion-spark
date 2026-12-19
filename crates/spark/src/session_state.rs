@@ -87,11 +87,9 @@ impl SessionStateBuilderSpark for SessionStateBuilder {
             extensions.insert(SparkOptions::default());
         }
 
-        self.analyzer()
-            .get_or_insert_with(Default::default)
-            .add_function_rewrite(Arc::new(
-                crate::function::datetime::timestamp_input::TimestampLiterals,
-            ));
+        self = self.with_analyzer_rule(Arc::new(
+            crate::function::datetime::timestamp_input::TimestampLiterals,
+        ));
 
         self.expr_planners()
             .get_or_insert_with(Vec::new)

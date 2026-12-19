@@ -163,6 +163,9 @@ NULL
 statement ok
 SET datafusion.execution.enable_ansi_mode = true;
 
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', concat('1970-01-01 00:00:00', chr(160), 'UTC'), timestamp_micros(0));
+
 # A NULL start skips conversion of the end on that row only.
 query I
 SELECT timestampdiff('DAY', a, b)
@@ -170,6 +173,31 @@ FROM (VALUES ('2024-01-01', '2024-01-02'), (NULL, 'bad')) t(a, b);
 ----
 1
 NULL
+
+# Spark evaluates a local VALUES projection before NULL propagation.
+# The same invalid cast on a range is skipped by NULL propagation.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', q, CAST(NULL AS TIMESTAMP))
+FROM (VALUES ('bad'), ('2024-01-02')) AS t(q);
+
+query I
+SELECT timestampdiff('DAY', concat('bad', CAST(id AS STRING)), CAST(NULL AS TIMESTAMP))
+FROM range(0, 2) AS t(id);
+----
+NULL
+NULL
+
+# The same distinction applies when the last input folds to NULL.
+query I
+SELECT timestampdiff('DAY', concat('bad', CAST(id AS STRING)), CASE WHEN true THEN CAST(NULL AS TIMESTAMP) END)
+FROM range(0, 2) AS t(id);
+----
+NULL
+NULL
+
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', concat('bad', CAST(id AS STRING)), CASE WHEN true THEN CAST(NULL AS TIMESTAMP) END)
+FROM (VALUES (0), (1)) AS t(id);
 
 query error CAST_INVALID_INPUT
 SELECT timestampdiff('DAY', a, b)

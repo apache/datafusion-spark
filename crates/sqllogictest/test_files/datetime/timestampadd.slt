@@ -166,6 +166,13 @@ FROM (VALUES (NULL, 106751992), (1, 0)) t(q, d);
 NULL
 86400000000
 
+# Spark trims ASCII control characters before the zone, but keeps U+00A0.
+query II
+SELECT unix_micros(timestampadd('HOUR', 0, concat('1970-01-01 00:00:00', chr(1), 'UTC'))),
+       unix_micros(timestampadd('HOUR', 0, concat('1970-01-01 00:00:00', chr(160), 'UTC')));
+----
+0 NULL
+
 # Spark recognizes epoch only for foldable inputs, including a constant concat.
 query III
 SELECT unix_micros(timestampadd('DAY', 0, 'epoch')),
@@ -192,6 +199,31 @@ FROM (VALUES (1, '2024-01-01'), (NULL, 'bad')) t(q, ts);
 ----
 1704153600000000
 NULL
+
+# Spark evaluates a local VALUES projection before NULL propagation.
+# The same invalid cast on a range is skipped by NULL propagation.
+query error CAST_INVALID_INPUT
+SELECT timestampadd('DAY', q, CAST(NULL AS TIMESTAMP))
+FROM (VALUES ('bad'), ('1')) AS t(q);
+
+query P
+SELECT timestampadd('DAY', concat('bad', CAST(id AS STRING)), CAST(NULL AS TIMESTAMP))
+FROM range(0, 2) AS t(id);
+----
+NULL
+NULL
+
+# The same distinction applies when the last input folds to NULL.
+query P
+SELECT timestampadd('DAY', concat('bad', CAST(id AS STRING)), nullif('x', 'x'))
+FROM range(0, 2) AS t(id);
+----
+NULL
+NULL
+
+query error CAST_INVALID_INPUT
+SELECT timestampadd('DAY', concat('bad', CAST(id AS STRING)), nullif('x', 'x'))
+FROM (VALUES (0), (1)) AS t(id);
 
 query error CAST_INVALID_INPUT
 SELECT timestampadd('DAY', q, ts)
