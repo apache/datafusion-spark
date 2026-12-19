@@ -79,3 +79,60 @@ SELECT sequence(1, 2147483647);
 
 statement error SEQUENCE_WRONG_INPUT_TYPES
 SELECT sequence(NULL, NULL);
+
+# Spark evaluates start, stop and step from left to right. A later NULL must
+# not erase an earlier failure.
+statement error Illegal sequence boundaries: 5 to 2 by 1
+SELECT sequence(size(sequence(id, 2, 1)), CAST(NULL AS INT)) FROM range(5, 6) AS t(id);
+
+statement error Illegal sequence boundaries: 5 to 2 by 1
+SELECT sequence(1, size(sequence(id, 2, 1)), CAST(NULL AS INT)) FROM range(5, 6) AS t(id);
+
+# With NULL first, only the optimizer can skip the failing child. Direct
+# physical evaluation is eager, as in https://github.com/apache/datafusion-spark/issues/376.
+skipif evaluate
+query ?
+SELECT sequence(CAST(NULL AS INT), size(sequence(id, 2, 1))) FROM range(5, 6) AS t(id);
+----
+NULL
+
+# A NULL stop skips the step even when start itself needs evaluation.
+# Direct evaluation is eager (https://github.com/apache/datafusion-spark/issues/376).
+skipif evaluate
+query ?
+SELECT sequence(id + 1, CAST(NULL AS INT), size(sequence(id, 2, 1))) FROM range(5, 6) AS t(id);
+----
+NULL
+
+# Legacy mode widens mixed string inputs to STRING, an invalid sequence type.
+statement error SEQUENCE_WRONG_INPUT_TYPES
+SELECT sequence(CAST(1 AS INT), CAST(2 AS INT), '1');
+
+statement error SEQUENCE_WRONG_INPUT_TYPES
+SELECT sequence(DATE '2024-01-01', '2024-01-02');
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = true;
+
+# ANSI mode widens an integer and a string to BIGINT, and a DATE and a string to DATE.
+query ?
+SELECT sequence(CAST(1 AS INT), CAST(2 AS INT), '1');
+----
+[1, 2]
+
+query ?
+SELECT sequence(DATE '2024-01-01', '2024-01-02');
+----
+[2024-01-01, 2024-01-02]
+
+query ?
+SELECT sequence(d, DATE '2024-01-03', INTERVAL '2' DAY) FROM (VALUES ('2024-01-01'), (NULL)) AS t(d);
+----
+[2024-01-01, 2024-01-03]
+NULL
+
+statement error Cannot cast string 'bad' to value of Int64 type
+SELECT sequence(CAST(1 AS INT), CAST(2 AS INT), 'bad');
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = false;

@@ -7,22 +7,24 @@ use std::sync::Arc;
 use arrow::array::{Array, ArrayRef, ListArray, PrimitiveArray, new_empty_array};
 use arrow::buffer::{NullBuffer, OffsetBuffer};
 use arrow::datatypes::{
-    ArrowPrimitiveType, DataType, Date32Type, Field, Int8Type, Int16Type, Int32Type,
-    Int64Type, IntervalUnit,
+    ArrowPrimitiveType, DataType, Date32Type, Field, FieldRef, Int8Type, Int16Type,
+    Int32Type, Int64Type, IntervalUnit,
 };
 use arrow::temporal_conversions::NANOSECONDS_IN_DAY;
 use datafusion_common::cast::{as_interval_mdn_array, as_primitive_array};
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::{Result, exec_datafusion_err, exec_err, plan_err};
+use datafusion_expr::simplify::{ExprSimplifyResult, SimplifyContext};
 use datafusion_expr::{
-    ColumnarValue, Documentation, ScalarFunctionArgs, ScalarUDFImpl, Signature,
-    Volatility,
+    ColumnarValue, Documentation, Expr, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
+    ScalarUDFImpl, Signature, Volatility,
 };
 use datafusion_macros::user_doc;
 use num_traits::AsPrimitive;
 
 use crate::function::functions_nested_utils::make_scalar_function;
-use crate::function::nullability::{SparkNullability, spark_nullability};
-use crate::function::type_coercion::find_wider_type_without_string_promotion;
+use crate::function::nullability::SparkNullability;
+use crate::function::type_coercion::find_wider_common_type;
 
 const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
 
@@ -35,6 +37,8 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
         The default step is one in the direction of stop, or one day for dates. \
         Unlike DataFusion's `generate_series`, descending bounds work without an explicit step, \
         an explicit step in the wrong direction is an error, and integers retain their common type. \
+        With `datafusion.execution.enable_ansi_mode` on, a string mixed with an integer widens to BIGINT \
+        and a string mixed with a DATE widens to DATE. With it off, both combinations are errors. \
         A NULL argument returns NULL. Only integer and DATE bounds with whole-day intervals are supported.",
     syntax_example = "sequence(start, stop[, step])",
     sql_example = r#"```sql
@@ -53,6 +57,7 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkSequence {
     signature: Signature,
+    ansi_mode: bool,
 }
 
 impl Default for SparkSequence {
@@ -63,8 +68,13 @@ impl Default for SparkSequence {
 
 impl SparkSequence {
     pub fn new() -> Self {
+        Self::new_with_ansi_mode(false)
+    }
+
+    fn new_with_ansi_mode(ansi_mode: bool) -> Self {
         Self {
             signature: Signature::user_defined(Volatility::Immutable),
+            ansi_mode,
         }
     }
 }
@@ -82,6 +92,12 @@ impl ScalarUDFImpl for SparkSequence {
         self.doc()
     }
 
+    fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
+        let ansi_mode = config.execution.enable_ansi_mode;
+        (ansi_mode != self.ansi_mode)
+            .then(|| ScalarUDF::from(Self::new_with_ansi_mode(ansi_mode)))
+    }
+
     fn coerce_types(&self, types: &[DataType]) -> Result<Vec<DataType>> {
         if !matches!(types.len(), 2 | 3) {
             return plan_err!("sequence expects two or three arguments");
@@ -89,11 +105,11 @@ impl ScalarUDFImpl for SparkSequence {
         // Spark widens the bounds together with an integral step. An interval
         // is a distance between dates and does not participate in widening.
         let interval = matches!(
-            find_wider_type_without_string_promotion(&types[2..], false),
+            find_wider_common_type(&types[2..], self.ansi_mode),
             Some(DataType::Interval(_))
         );
         let operands = if interval { &types[..2] } else { types };
-        match find_wider_type_without_string_promotion(operands, false) {
+        match find_wider_common_type(operands, self.ansi_mode) {
             Some(t) if t.is_signed_integer() && !interval => Ok(vec![t; types.len()]),
             Some(DataType::Date32) if types.len() == 2 || interval => {
                 let mut result = vec![DataType::Date32; 2];
@@ -117,7 +133,36 @@ impl ScalarUDFImpl for SparkSequence {
         ))))
     }
 
-    spark_nullability!(NULLABILITY, return_type);
+    fn return_field_from_args(&self, args: ReturnFieldArgs) -> Result<FieldRef> {
+        NULLABILITY.return_field_from_type(self, &args)
+    }
+
+    fn simplify(
+        &self,
+        mut args: Vec<Expr>,
+        info: &SimplifyContext,
+    ) -> Result<ExprSimplifyResult> {
+        // Spark evaluates start, stop, then step until the first NULL.
+        // Folding a later NULL must not discard a preceding expression that can fail.
+        if let Some(null) = args
+            .iter()
+            .position(|arg| matches!(arg, Expr::Literal(v, _) if v.is_null()))
+        {
+            if args[..null]
+                .iter()
+                .all(|arg| matches!(arg, Expr::Literal(..) | Expr::Column(_)))
+            {
+                return NULLABILITY.simplify(self, args, info);
+            }
+            // A NULL stop still requires evaluating start, but never step.
+            // Both bounds already have the common type chosen with step.
+            if null == 1 && args.len() == 3 {
+                args.pop();
+                return Ok(ExprSimplifyResult::Simplified(super::sequence().call(args)));
+            }
+        }
+        Ok(ExprSimplifyResult::Original(args))
+    }
 
     fn invoke_with_args(&self, mut args: ScalarFunctionArgs) -> Result<ColumnarValue> {
         if args.number_rows == 0 {
@@ -292,6 +337,18 @@ mod tests {
                 List(Arc::new(Field::new("element", element, false)))
             );
         }
+        let ansi = SparkSequence::new_with_ansi_mode(true);
+        for string in [
+            Utf8,
+            Utf8View,
+            LargeUtf8,
+            Dictionary(Box::new(Int32), Box::new(Utf8)),
+        ] {
+            let args = [Int32, Int32, string];
+            assert_eq!(ansi.coerce_types(&args)?, vec![Int64; 3]);
+            assert!(udf.coerce_types(&args).is_err());
+        }
+        assert!(ansi.coerce_types(&[Utf8, Utf8]).is_err());
         assert!(udf.coerce_types(&[Float64, Float64]).is_err());
         assert!(udf.coerce_types(&[Date32, Date32, Int32]).is_err());
         Ok(())

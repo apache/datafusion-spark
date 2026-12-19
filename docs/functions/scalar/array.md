@@ -184,7 +184,7 @@ NULL
 
 ## `sequence`
 
-Builds an array from start toward stop, including stop if the step lands on it. The default step is one in the direction of stop, or one day for dates. Unlike DataFusion's `generate_series`, descending bounds work without an explicit step, an explicit step in the wrong direction is an error, and integers retain their common type. A NULL argument returns NULL. Only integer and DATE bounds with whole-day intervals are supported.
+Builds an array from start toward stop, including stop if the step lands on it. The default step is one in the direction of stop, or one day for dates. Unlike DataFusion's `generate_series`, descending bounds work without an explicit step, an explicit step in the wrong direction is an error, and integers retain their common type. With `datafusion.execution.enable_ansi_mode` on, a string mixed with an integer widens to BIGINT and a string mixed with a DATE widens to DATE. With it off, both combinations are errors. A NULL argument returns NULL. Only integer and DATE bounds with whole-day intervals are supported.
 
 ```sql
 sequence(start, stop[, step])
