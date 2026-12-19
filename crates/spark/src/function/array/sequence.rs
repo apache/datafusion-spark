@@ -718,8 +718,8 @@ struct DayTimeStep {
     // Cache by node identity for one immutable plan walk so nested projections
     // don't double the work at every level.
     columns: std::collections::HashMap<(*const LogicalPlan, usize, Vec<usize>), bool>,
-    // A struct can hold both kinds. Follow only the fields read by get_field,
-    // keeping the outermost field at the end of this stack.
+    // Structs and map entries can hold both kinds. The next selected
+    // field is at the end of the stack.
     fields: Vec<usize>,
 }
 
@@ -786,34 +786,50 @@ impl DayTimeStep {
         f: &datafusion_expr::expr::ScalarFunction,
         input: &[Arc<LogicalPlan>],
     ) -> bool {
+        use crate::function::map::map_from_arrays::MapFromArrays;
         use datafusion_functions::core::{
             getfield::GetFieldFunc, named_struct::NamedStructFunc, nullif::NullIfFunc,
             nvl2::NVL2Func, r#struct::StructFunc,
         };
+        use datafusion_functions_nested::{
+            map::MapFunc, map_extract::MapExtract, map_keys::MapKeysFunc,
+            map_values::map_values_udf,
+        };
+
         let func = f.func.inner();
+        let mut field = |base: &Expr, index| {
+            self.fields.push(index);
+            let result = self.check(base, input);
+            self.fields.pop();
+            result
+        };
         match f.args.as_slice() {
             [_, yes, no] if func.is::<NVL2Func>() => {
                 self.check(yes, input) && self.check(no, input)
             }
             [value, _] if func.is::<NullIfFunc>() => self.check(value, input),
+            // A map is a list of (key, value) entries. Keep the same field
+            // index through map_from_entries until we reach the entry struct.
+            [map] if func.is::<MapKeysFunc>() => field(map, 0),
+            [map] if f.func == map_values_udf() => field(map, 1),
+            [map, _] if func.is::<MapExtract>() => field(map, 1),
             [base, key] if func.is::<GetFieldFunc>() => {
-                let Ok(DataType::Struct(fields)) = Self::data_type(base, input) else {
-                    // A map lookup returns a value, never the lookup key.
-                    return self.check(base, input);
-                };
-                let Some((index, _)) = key
-                    .as_literal()
-                    .and_then(|v| v.try_as_str().flatten())
-                    .and_then(|name| fields.find(name))
-                else {
-                    return false;
-                };
-                self.fields.push(index);
-                let result = self.check(base, input);
-                self.fields.pop();
-                result
+                match Self::data_type(base, input) {
+                    Ok(DataType::Map(..)) => field(base, 1),
+                    Ok(DataType::Struct(fields)) => key
+                        .as_literal()
+                        .and_then(|v| v.try_as_str().flatten())
+                        .and_then(|name| fields.find(name))
+                        .is_some_and(|(i, _)| field(base, i)),
+                    _ => false,
+                }
             }
-            args if func.is::<NamedStructFunc>() || func.is::<StructFunc>() => {
+            // Both map constructors take separate key and value arrays.
+            args if func.is::<NamedStructFunc>()
+                || func.is::<StructFunc>()
+                || func.is::<MapFunc>()
+                || func.is::<MapFromArrays>() =>
+            {
                 let Some(i) = self.fields.pop() else {
                     return false;
                 };
