@@ -1,0 +1,1495 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = true;
+
+statement ok
+SET datafusion.execution.time_zone = 'UTC';
+
+# NULLIF compares the converted value with the original CASE result.
+# For 4.1, casting to INT gives 4. Either order of the operands adds
+# four hours. Dropping the cast would return NULL and select the fallback.
+query I rowsort
+SELECT NVL(hour(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CAST(CASE i WHEN 0 THEN 3 ELSE 4.1 END AS INT),
+        CASE i WHEN 0 THEN 3 ELSE 4.1 END) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+4
+
+query I rowsort
+SELECT COALESCE(hour(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CAST(CASE i WHEN 0 THEN 3 ELSE 4.1 END AS INT),
+        CASE i WHEN 0 THEN 3 ELSE 4.1 END) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+4
+
+query I rowsort
+SELECT NVL(unix_micros(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CAST(CASE i WHEN 0 THEN 3 ELSE 4.1 END AS INT),
+        CASE i WHEN 0 THEN 3 ELSE 4.1 END) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+1704081600000000
+
+query I
+SELECT NVL(hour(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CAST(CASE i WHEN 0 THEN 3 ELSE 4.1 END AS INT),
+        CASE i WHEN 0 THEN 3 ELSE 4.1 END) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i) ORDER BY i;
+----
+0
+4
+
+query I rowsort
+SELECT NVL(hour(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CASE i WHEN 0 THEN 3 ELSE 4.1 END,
+        CAST(CASE i WHEN 0 THEN 3 ELSE 4.1 END AS INT)) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+4
+
+query I rowsort
+SELECT COALESCE(hour(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CASE i WHEN 0 THEN 3 ELSE 4.1 END,
+        CAST(CASE i WHEN 0 THEN 3 ELSE 4.1 END AS INT)) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+4
+
+query I rowsort
+SELECT NVL(unix_micros(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CASE i WHEN 0 THEN 3 ELSE 4.1 END,
+        CAST(CASE i WHEN 0 THEN 3 ELSE 4.1 END AS INT)) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+1704081600000000
+
+query I
+SELECT NVL(hour(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CASE i WHEN 0 THEN 3 ELSE 4.1 END,
+        CAST(CASE i WHEN 0 THEN 3 ELSE 4.1 END AS INT)) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i) ORDER BY i;
+----
+0
+4
+
+query I rowsort
+SELECT NVL(hour(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CAST(CASE WHEN i = 0 THEN 3 ELSE 4.1 END AS INT),
+        CASE WHEN i = 0 THEN 3 ELSE 4.1 END) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+4
+
+query I rowsort
+SELECT COALESCE(hour(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CAST(CASE WHEN i = 0 THEN 3 ELSE 4.1 END AS INT),
+        CASE WHEN i = 0 THEN 3 ELSE 4.1 END) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+4
+
+query I rowsort
+SELECT NVL(unix_micros(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CAST(CASE WHEN i = 0 THEN 3 ELSE 4.1 END AS INT),
+        CASE WHEN i = 0 THEN 3 ELSE 4.1 END) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+1704081600000000
+
+query I
+SELECT NVL(hour(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CAST(CASE WHEN i = 0 THEN 3 ELSE 4.1 END AS INT),
+        CASE WHEN i = 0 THEN 3 ELSE 4.1 END) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i) ORDER BY i;
+----
+0
+4
+
+query I rowsort
+SELECT NVL(hour(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CASE WHEN i = 0 THEN 3 ELSE 4.1 END,
+        CAST(CASE WHEN i = 0 THEN 3 ELSE 4.1 END AS INT)) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+4
+
+query I rowsort
+SELECT COALESCE(hour(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CASE WHEN i = 0 THEN 3 ELSE 4.1 END,
+        CAST(CASE WHEN i = 0 THEN 3 ELSE 4.1 END AS INT)) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+4
+
+query I rowsort
+SELECT NVL(unix_micros(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CASE WHEN i = 0 THEN 3 ELSE 4.1 END,
+        CAST(CASE WHEN i = 0 THEN 3 ELSE 4.1 END AS INT)) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+1704081600000000
+
+query I
+SELECT NVL(hour(timestampadd('HOUR',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CASE WHEN i = 0 THEN 3 ELSE 4.1 END,
+        CAST(CASE WHEN i = 0 THEN 3 ELSE 4.1 END AS INT)) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i) ORDER BY i;
+----
+0
+4
+
+# A cast through BOOLEAN maps positive integers to 1. Zero survives
+# the round trip unchanged, so only that row compares equal.
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = id THEN NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT),
+        CASE WHEN id = 0 THEN 3 ELSE 4 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+1
+1
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id < 0 THEN NULL ELSE NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT),
+        CASE WHEN id = 0 THEN 3 ELSE 4 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+1
+1
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id < 0 THEN NULL WHEN TRUE THEN NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT),
+        CASE WHEN id = 0 THEN 3 ELSE 4 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+1
+1
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = id THEN NULLIF(
+        CASE WHEN id = 0 THEN 3 ELSE 4 END,
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT)) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+4
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id < 0 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN 3 ELSE 4 END,
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT)) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+4
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id < 0 THEN NULL WHEN TRUE THEN NULLIF(
+        CASE WHEN id = 0 THEN 3 ELSE 4 END,
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT)) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+4
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = id THEN NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 0 END AS BOOLEAN) AS BIGINT),
+        CASE WHEN id = 0 THEN 3 ELSE 0 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+1
+NULL
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id < 0 THEN NULL ELSE NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 0 END AS BOOLEAN) AS BIGINT),
+        CASE WHEN id = 0 THEN 3 ELSE 0 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+1
+NULL
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id < 0 THEN NULL WHEN TRUE THEN NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 0 END AS BOOLEAN) AS BIGINT),
+        CASE WHEN id = 0 THEN 3 ELSE 0 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+1
+NULL
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = id THEN NULLIF(
+        CASE WHEN id = 0 THEN 3 ELSE 0 END,
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 0 END AS BOOLEAN) AS BIGINT)) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+NULL
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id < 0 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN 3 ELSE 0 END,
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 0 END AS BOOLEAN) AS BIGINT)) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+NULL
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id < 0 THEN NULL WHEN TRUE THEN NULLIF(
+        CASE WHEN id = 0 THEN 3 ELSE 0 END,
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 0 END AS BOOLEAN) AS BIGINT)) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+NULL
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT),
+        CASE WHEN id = 0 THEN 3 ELSE 4 END) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+1
+-1
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT),
+        CASE WHEN id = 0 THEN 3 ELSE 4 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+1
+NULL
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT),
+        CASE WHEN id = 0 THEN 3 ELSE 4 END) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+-1
+1
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT),
+        CASE WHEN id = 0 THEN 3 ELSE 4 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+NULL
+1
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = id THEN NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT),
+        CASE WHEN id = 0 THEN 3 ELSE 4 END) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+1
+1
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN 3 ELSE 4 END,
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT)) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+-1
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN 3 ELSE 4 END,
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT)) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+NULL
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN 3 ELSE 4 END,
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT)) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+-1
+4
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN 3 ELSE 4 END,
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT)) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+NULL
+4
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = id THEN NULLIF(
+        CASE WHEN id = 0 THEN 3 ELSE 4 END,
+        CAST(CAST(CASE WHEN id = 0 THEN 3 ELSE 4 END AS BOOLEAN) AS BIGINT)) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+4
+
+# FLOAT rounds 16777217 down to 16777216 and 16777219 up to 16777220.
+# Swapping the arguments to NULLIF changes which quantity survives.
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = id THEN NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END AS FLOAT) AS BIGINT),
+        CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+16777216
+16777220
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id < 0 THEN NULL ELSE NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END AS FLOAT) AS BIGINT),
+        CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+16777216
+16777220
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id < 0 THEN NULL WHEN TRUE THEN NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END AS FLOAT) AS BIGINT),
+        CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+16777216
+16777220
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = id THEN NULLIF(
+        CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END,
+        CAST(CAST(CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END AS FLOAT) AS BIGINT)) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+16777217
+16777219
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id < 0 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END,
+        CAST(CAST(CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END AS FLOAT) AS BIGINT)) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+16777217
+16777219
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id < 0 THEN NULL WHEN TRUE THEN NULLIF(
+        CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END,
+        CAST(CAST(CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END AS FLOAT) AS BIGINT)) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+16777217
+16777219
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END AS FLOAT) AS BIGINT),
+        CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+16777216
+-1
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END AS FLOAT) AS BIGINT),
+        CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+16777216
+NULL
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END AS FLOAT) AS BIGINT),
+        CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+-1
+16777220
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END AS FLOAT) AS BIGINT),
+        CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+NULL
+16777220
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = id THEN NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END AS FLOAT) AS BIGINT),
+        CASE WHEN id = 0 THEN 16777217 ELSE 16777219 END) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+16777216
+16777220
+
+# A BIGINT cast discards the fractional part before the comparison.
+# Only equal values or a branch that selects NULL use the fallback.
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CAST(CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END AS BIGINT),
+        CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+-1
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CAST(CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END AS BIGINT),
+        CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+NULL
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CAST(CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END AS BIGINT),
+        CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+-1
+4
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CAST(CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END AS BIGINT),
+        CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+NULL
+4
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = id THEN NULLIF(
+        CAST(CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END AS BIGINT),
+        CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+4
+
+query I
+SELECT CASE WHEN id < 5 THEN unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = id THEN NULLIF(
+        CAST(CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END AS BIGINT),
+        CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END) END,
+    timestamp_micros(0))) END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+4
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END,
+        CAST(CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END AS BIGINT)) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+-1
+4
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END,
+        CAST(CASE WHEN id = 0 THEN 3.1 ELSE 4.1 END AS BIGINT)) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+-1
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CAST(CASE WHEN id = 0 THEN 3.0 ELSE 4.1 END AS BIGINT),
+        CASE WHEN id = 0 THEN 3.0 ELSE 4.1 END) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+-1
+4
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN 3.0 ELSE 4.1 END,
+        CAST(CASE WHEN id = 0 THEN 3.0 ELSE 4.1 END AS BIGINT)) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+-1
+4
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CAST(CASE WHEN id = 0 THEN 3.1 ELSE 4.0 END AS BIGINT),
+        CASE WHEN id = 0 THEN 3.1 ELSE 4.0 END) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+-1
+
+query I
+SELECT COALESCE(unix_micros(timestampadd('MICROSECOND',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN 3.1 ELSE 4.0 END,
+        CAST(CASE WHEN id = 0 THEN 3.1 ELSE 4.0 END AS BIGINT)) END,
+    timestamp_micros(0))), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+3
+-1
+
+# Truncation also changes the quantity passed to calendar arithmetic.
+# January 1 plus four days is midnight on January 5 in UTC.
+query I rowsort
+SELECT NVL(unix_micros(timestampadd('DAY',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CAST(CASE i WHEN 0 THEN 3 ELSE 4.1 END AS INT),
+        CASE i WHEN 0 THEN 3 ELSE 4.1 END) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+1704412800000000
+
+query I rowsort
+SELECT NVL(unix_micros(timestampadd('DAY',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CASE i WHEN 0 THEN 3 ELSE 4.1 END,
+        CAST(CASE i WHEN 0 THEN 3 ELSE 4.1 END AS INT)) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+1704412800000000
+
+query I rowsort
+SELECT NVL(unix_micros(timestampadd('DAY',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CAST(CASE WHEN i = 0 THEN 3 ELSE 4.1 END AS INT),
+        CASE WHEN i = 0 THEN 3 ELSE 4.1 END) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+1704412800000000
+
+query I rowsort
+SELECT NVL(unix_micros(timestampadd('DAY',
+    CASE WHEN i = 0 THEN NULL ELSE NULLIF(
+        CASE WHEN i = 0 THEN 3 ELSE 4.1 END,
+        CAST(CASE WHEN i = 0 THEN 3 ELSE 4.1 END AS INT)) END,
+    '2024-01-01')), 0)
+FROM range(2) t(i);
+----
+0
+1704412800000000
+
+# Casting a timestamp to DATE discards the time. The two operand orders
+# measure hours from midnight or from the original 05:00 and 09:00.
+# Both explicit and implicit conversions back to TIMESTAMP must agree.
+query I
+SELECT COALESCE(timestampdiff('HOUR',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                                   ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE) AS TIMESTAMP),
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END) END,
+    TIMESTAMP '2024-01-03 12:00:00'), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+60
+-1
+
+query I
+SELECT CASE WHEN id < 5 THEN timestampdiff('HOUR',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                                   ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE) AS TIMESTAMP),
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END) END,
+    TIMESTAMP '2024-01-03 12:00:00') END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+60
+NULL
+
+query I
+SELECT COALESCE(timestampdiff('HOUR',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                                   ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE) AS TIMESTAMP),
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END) END,
+    TIMESTAMP '2024-01-03 12:00:00'), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+-1
+36
+
+query I
+SELECT CASE WHEN id < 5 THEN timestampdiff('HOUR',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                                   ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE) AS TIMESTAMP),
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END) END,
+    TIMESTAMP '2024-01-03 12:00:00') END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+NULL
+36
+
+query I
+SELECT COALESCE(timestampdiff('HOUR',
+    CASE WHEN id = id THEN NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                                   ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE) AS TIMESTAMP),
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END) END,
+    TIMESTAMP '2024-01-03 12:00:00'), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+60
+36
+
+query I
+SELECT CASE WHEN id < 5 THEN timestampdiff('HOUR',
+    CASE WHEN id = id THEN NULLIF(
+        CAST(CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                                   ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE) AS TIMESTAMP),
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END) END,
+    TIMESTAMP '2024-01-03 12:00:00') END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+60
+36
+
+query I
+SELECT COALESCE(timestampdiff('HOUR',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END,
+        CAST(CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                                   ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE) AS TIMESTAMP)) END,
+    TIMESTAMP '2024-01-03 12:00:00'), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+55
+-1
+
+query I
+SELECT CASE WHEN id < 5 THEN timestampdiff('HOUR',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END,
+        CAST(CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                                   ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE) AS TIMESTAMP)) END,
+    TIMESTAMP '2024-01-03 12:00:00') END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+55
+NULL
+
+query I
+SELECT COALESCE(timestampdiff('HOUR',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END,
+        CAST(CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                                   ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE) AS TIMESTAMP)) END,
+    TIMESTAMP '2024-01-03 12:00:00'), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+-1
+27
+
+query I
+SELECT CASE WHEN id < 5 THEN timestampdiff('HOUR',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END,
+        CAST(CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                                   ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE) AS TIMESTAMP)) END,
+    TIMESTAMP '2024-01-03 12:00:00') END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+NULL
+27
+
+query I
+SELECT COALESCE(timestampdiff('HOUR',
+    CASE WHEN id = id THEN NULLIF(
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END,
+        CAST(CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                                   ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE) AS TIMESTAMP)) END,
+    TIMESTAMP '2024-01-03 12:00:00'), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+55
+27
+
+query I
+SELECT CASE WHEN id < 5 THEN timestampdiff('HOUR',
+    CASE WHEN id = id THEN NULLIF(
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END,
+        CAST(CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                                   ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE) AS TIMESTAMP)) END,
+    TIMESTAMP '2024-01-03 12:00:00') END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+55
+27
+
+query I
+SELECT COALESCE(timestampdiff('HOUR',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                              ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE),
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END) END,
+    TIMESTAMP '2024-01-03 12:00:00'), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+60
+-1
+
+query I
+SELECT CASE WHEN id < 5 THEN timestampdiff('HOUR',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                              ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE),
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END) END,
+    TIMESTAMP '2024-01-03 12:00:00') END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+60
+NULL
+
+query I
+SELECT COALESCE(timestampdiff('HOUR',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                              ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE),
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END) END,
+    TIMESTAMP '2024-01-03 12:00:00'), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+-1
+36
+
+query I
+SELECT CASE WHEN id < 5 THEN timestampdiff('HOUR',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                              ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE),
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END) END,
+    TIMESTAMP '2024-01-03 12:00:00') END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+NULL
+36
+
+query I
+SELECT COALESCE(timestampdiff('HOUR',
+    CASE WHEN id = id THEN NULLIF(
+        CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                              ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE),
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END) END,
+    TIMESTAMP '2024-01-03 12:00:00'), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+60
+36
+
+query I
+SELECT CASE WHEN id < 5 THEN timestampdiff('HOUR',
+    CASE WHEN id = id THEN NULLIF(
+        CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                              ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE),
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END) END,
+    TIMESTAMP '2024-01-03 12:00:00') END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+60
+36
+
+query I
+SELECT COALESCE(timestampdiff('HOUR',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END,
+        CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                              ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE)) END,
+    TIMESTAMP '2024-01-03 12:00:00'), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+55
+-1
+
+query I
+SELECT CASE WHEN id < 5 THEN timestampdiff('HOUR',
+    CASE WHEN id = 1 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END,
+        CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                              ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE)) END,
+    TIMESTAMP '2024-01-03 12:00:00') END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+55
+NULL
+
+query I
+SELECT COALESCE(timestampdiff('HOUR',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END,
+        CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                              ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE)) END,
+    TIMESTAMP '2024-01-03 12:00:00'), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+-1
+27
+
+query I
+SELECT CASE WHEN id < 5 THEN timestampdiff('HOUR',
+    CASE WHEN id = 0 THEN NULL ELSE NULLIF(
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END,
+        CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                              ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE)) END,
+    TIMESTAMP '2024-01-03 12:00:00') END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+NULL
+27
+
+query I
+SELECT COALESCE(timestampdiff('HOUR',
+    CASE WHEN id = id THEN NULLIF(
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END,
+        CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                              ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE)) END,
+    TIMESTAMP '2024-01-03 12:00:00'), -1)
+FROM range(0, 2) t(id) ORDER BY id;
+----
+55
+27
+
+query I
+SELECT CASE WHEN id < 5 THEN timestampdiff('HOUR',
+    CASE WHEN id = id THEN NULLIF(
+        CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                         ELSE TIMESTAMP '2024-01-02 09:00:00' END,
+        CAST(CASE WHEN id = 0 THEN TIMESTAMP '2024-01-01 05:00:00'
+                              ELSE TIMESTAMP '2024-01-02 09:00:00' END AS DATE)) END,
+    TIMESTAMP '2024-01-03 12:00:00') END
+FROM range(0, 2) t(id) ORDER BY id;
+----
+55
+27
+
+# A skipped branch must also skip casts inside its scalar subquery.
+query I
+SELECT CASE WHEN FALSE THEN (
+    SELECT unix_micros(timestampadd('DAY', id, 'bad')) FROM (SELECT 1 AS id) a
+) ELSE 1 END;
+----
+1
+
+query I
+SELECT COALESCE(1, (
+    SELECT unix_micros(timestampadd('DAY', id, 'bad')) FROM (SELECT 1 AS id) a
+));
+----
+1
+
+query I
+SELECT CASE WHEN FALSE THEN (
+    SELECT timestampdiff('DAY', timestamp_micros(id), 'bad') FROM (SELECT 1 AS id) a
+) ELSE 1 END;
+----
+1
+
+query I
+SELECT COALESCE(1, (
+    SELECT timestampdiff('DAY', timestamp_micros(id), 'bad') FROM (SELECT 1 AS id) a
+));
+----
+1
+
+# An all-NULL expression makes the sum NULL before Spark folds the call.
+# This removes the row dependency and skips the later invalid argument.
+query I
+SELECT unix_micros(timestampadd('DAY', id + (date_part('day', CAST(NULL AS DATE))), 'bad'))
+FROM range(1) t(id);
+----
+NULL
+
+query I
+SELECT unix_micros(timestampadd('DAY', (date_part('day', CAST(NULL AS DATE))) + id, 'bad'))
+FROM range(1) t(id);
+----
+NULL
+
+query I
+SELECT timestampdiff('DAY', timestamp_micros(id + (date_part('day', CAST(NULL AS DATE)))), 'bad')
+FROM range(1) t(id);
+----
+NULL
+
+query I
+SELECT timestampdiff('DAY', timestamp_micros((date_part('day', CAST(NULL AS DATE))) + id), 'bad')
+FROM range(1) t(id);
+----
+NULL
+
+# A literal false join condition leaves no right-hand rows to evaluate.
+# Selecting the right column must return a typed NULL.
+query I
+SELECT b.x FROM range(1) a(id)
+LEFT JOIN (
+    SELECT unix_micros(timestampadd('DAY', id, 'bad')) AS x FROM range(1) t(id)
+) b ON FALSE;
+----
+NULL
+
+query I
+SELECT b.x FROM range(1) a(id)
+LEFT JOIN (
+    SELECT DISTINCT unix_micros(timestampadd('DAY', id, 'bad')) AS x
+    FROM range(1) t(id)
+) b ON FALSE;
+----
+NULL
+
+query I
+SELECT b.x FROM range(1) a(id)
+LEFT JOIN (
+    SELECT unix_micros(timestampadd('DAY', 1, 'bad')) AS x
+) b ON FALSE;
+----
+NULL
+
+query I
+SELECT b.x FROM range(1) a(id)
+LEFT JOIN (
+    SELECT unix_micros(timestampadd('DAY', id, 'bad')) AS x FROM range(0) t(id)
+) b ON FALSE;
+----
+NULL
+
+query I
+SELECT 1 FROM range(1) a(id)
+LEFT JOIN (
+    SELECT DISTINCT unix_micros(timestampadd('DAY', id, 'bad')) AS x
+    FROM range(1) t(id)
+) b ON FALSE;
+----
+1
+
+query I
+SELECT b.x FROM range(1) a(id)
+LEFT JOIN (
+    SELECT timestampdiff('DAY', timestamp_micros(id), 'bad') AS x
+    FROM range(1) t(id)
+) b ON FALSE;
+----
+NULL
+
+query I
+SELECT b.x FROM range(1) a(id)
+LEFT JOIN (
+    SELECT DISTINCT timestampdiff('DAY', timestamp_micros(id), 'bad') AS x
+    FROM range(1) t(id)
+) b ON FALSE;
+----
+NULL
+
+query I
+SELECT b.x FROM range(1) a(id)
+LEFT JOIN (
+    SELECT timestampdiff('DAY', timestamp_micros(1), 'bad') AS x
+) b ON FALSE;
+----
+NULL
+
+query I
+SELECT b.x FROM range(1) a(id)
+LEFT JOIN (
+    SELECT timestampdiff('DAY', timestamp_micros(id), 'bad') AS x
+    FROM range(0) t(id)
+) b ON FALSE;
+----
+NULL
+
+query I
+SELECT 1 FROM range(1) a(id)
+LEFT JOIN (
+    SELECT DISTINCT timestampdiff('DAY', timestamp_micros(id), 'bad') AS x
+    FROM range(1) t(id)
+) b ON FALSE;
+----
+1
+
+# EXISTS observes only whether a row survives. DISTINCT cannot change
+# that without an offset, so its unused output must never be evaluated.
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT unix_micros(timestampadd('DAY', id, 'bad')) FROM range(1) a(id)
+);
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT unix_micros(timestampadd('DAY', id, 'bad')) FROM range(0) a(id)
+);
+----
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT unix_micros(timestampadd('DAY', id, 'bad'))
+    FROM (SELECT 1 AS id) a
+);
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT unix_micros(timestampadd('DAY', id, 'bad'))
+    FROM (SELECT NULLIF(id, id) AS id FROM range(1) a(id)) t
+);
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT unix_micros(timestampadd('DAY', id, 'bad')) AS x
+    FROM range(1) t(id)
+);
+----
+1
+
+query I
+SELECT 1
+WHERE NOT EXISTS (
+    SELECT DISTINCT unix_micros(timestampadd('DAY', id, 'bad')) AS x
+    FROM range(1) t(id)
+);
+----
+
+query I
+SELECT 1 FROM range(1)
+WHERE FALSE AND EXISTS (
+    SELECT DISTINCT unix_micros(timestampadd('DAY', id, 'bad')) AS x
+    FROM range(1) t(id)
+);
+----
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT x
+    FROM (
+        SELECT DISTINCT unix_micros(timestampadd('DAY', id, 'bad')) AS x
+        FROM range(1) t(id)
+    ) b
+);
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT unix_micros(timestampadd('DAY', id, 'bad')) AS x
+    FROM range(1) t(id)
+) OR TRUE;
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT timestampdiff('DAY', timestamp_micros(id), 'bad')
+    FROM range(1) a(id)
+);
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT timestampdiff('DAY', timestamp_micros(id), 'bad')
+    FROM range(0) a(id)
+);
+----
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT timestampdiff('DAY', timestamp_micros(id), 'bad')
+    FROM (SELECT 1 AS id) a
+);
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT timestampdiff('DAY', timestamp_micros(id), 'bad')
+    FROM (SELECT NULLIF(id, id) AS id FROM range(1) a(id)) t
+);
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT timestampdiff('DAY', timestamp_micros(id), 'bad') AS x
+    FROM range(1) t(id)
+);
+----
+1
+
+query I
+SELECT 1
+WHERE NOT EXISTS (
+    SELECT DISTINCT timestampdiff('DAY', timestamp_micros(id), 'bad') AS x
+    FROM range(1) t(id)
+);
+----
+
+query I
+SELECT 1 FROM range(1)
+WHERE FALSE AND EXISTS (
+    SELECT DISTINCT timestampdiff('DAY', timestamp_micros(id), 'bad') AS x
+    FROM range(1) t(id)
+);
+----
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT x
+    FROM (
+        SELECT DISTINCT timestampdiff('DAY', timestamp_micros(id), 'bad') AS x
+        FROM range(1) t(id)
+    ) b
+);
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT timestampdiff('DAY', timestamp_micros(id), 'bad') AS x
+    FROM range(1) t(id)
+) OR TRUE;
+----
+1
+
+# Spark removes a redundant LIMIT 0 when it already knows that the input
+# has no rows. Required casts can then fail before execution.
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT DISTINCT unix_micros(timestampadd('DAY', id, 'bad'))
+FROM range(0) a(id) LIMIT 0;
+
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT DISTINCT timestampdiff('DAY', timestamp_micros(id), 'bad')
+FROM range(0) a(id) LIMIT 0;
+
+# An explicit inner LIMIT changes which row bound the outer limit sees.
+# xfail spark>=4.0: test: The runner's outer limit triggers the cast. Direct Spark 4.2 returns no rows.
+query I
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(id))
+FROM (SELECT id FROM range(0) t(id) OFFSET 0) src LIMIT 0;
+----
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(id))
+FROM (SELECT id FROM range(0) t(id) LIMIT 0 OFFSET 0) src LIMIT 0;
+
+# DISTINCT, grouping and window projections preserve an empty input.
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(id))
+FROM (SELECT DISTINCT id FROM range(0) t(id)) src LIMIT 0;
+
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(id))
+FROM (SELECT id FROM range(0) t(id) GROUP BY id) src LIMIT 0;
+
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(id))
+FROM (SELECT id, row_number() OVER (ORDER BY id) AS r FROM range(0) t(id)) src LIMIT 0;
+
+# Empty joins and unions can also have a known upper bound of zero.
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(id))
+FROM (SELECT t.id FROM range(0) t(id) JOIN range(0) u(k) ON t.id = u.k) src LIMIT 0;
+
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(id))
+FROM (SELECT t.id FROM range(0) t(id) CROSS JOIN range(1) u(k)) src LIMIT 0;
+
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(id))
+FROM (SELECT t.id FROM range(0) t(id) LEFT JOIN range(1) u(k) ON t.id = u.k) src LIMIT 0;
+
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT timestampdiff('DAY', 'bad', timestamp_micros(id))
+FROM (
+    SELECT id FROM (SELECT DISTINCT id FROM range(0) t(id)) d
+    UNION ALL
+    SELECT id FROM range(0) t(id)
+) src LIMIT 0;
+
+# A scalar SELECT without FROM can fold into a skipped branch. An
+# explicit LIMIT keeps the subquery separate, so its cast can fail.
+query I
+SELECT CASE WHEN FALSE THEN (SELECT timestampdiff('DAY', timestamp_micros(1), 'bad'))
+            ELSE 1 END;
+----
+1
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN FALSE THEN (SELECT timestampdiff('DAY', timestamp_micros(1), 'bad') LIMIT 1)
+            ELSE 1 END;
+
+# Unlike ON FALSE, this predicate becomes false only after constant folding.
+query error CAST_INVALID_INPUT
+SELECT b.x FROM range(1) a(id)
+LEFT JOIN (SELECT timestampdiff('DAY', timestamp_micros(1), 'bad') AS x) b ON 1 = 2;
+
+# LIMIT 1 can discard the DISTINCT key. Even OFFSET 0 prevents this rewrite.
+query I
+SELECT 1 WHERE EXISTS (
+    SELECT DISTINCT timestampdiff('DAY', timestamp_micros(i), 'bad') FROM range(2) t(i) LIMIT 1
+);
+----
+1
+
+query error CAST_INVALID_INPUT
+SELECT 1 WHERE EXISTS (
+    SELECT DISTINCT timestampdiff('DAY', timestamp_micros(i), 'bad') FROM range(2) t(i) LIMIT 1 OFFSET 0
+);
+
+# Only the second EXISTS has rows. Pruning the unused values must
+# preserve the two independent inputs of the OR.
+query I
+SELECT 1
+WHERE EXISTS (SELECT DISTINCT timestampdiff('DAY', timestamp_micros(id), 'bad') FROM range(0) t(id))
+   OR EXISTS (SELECT timestampdiff('DAY', timestamp_micros(id), 'bad') FROM range(1) t(id));
+----
+1
+
+# ROLLUP can produce a grand total on empty input. LIMIT 0 must
+# discard that row even if the failing expression is never selected.
+query I
+SELECT 1 FROM (
+    SELECT timestampdiff('DAY', timestamp_micros(1), 'bad') AS x
+    FROM range(0) t(id) GROUP BY ROLLUP(id) LIMIT 0
+) u;
+----
+
+# Even with identical SELECT lists the ranges are independent.
+query I
+SELECT 1
+WHERE EXISTS (SELECT timestampdiff('DAY', timestamp_micros(id), 'bad') FROM range(0) t(id))
+   OR EXISTS (SELECT timestampdiff('DAY', timestamp_micros(id), 'bad') FROM range(1) t(id));
+----
+1
+
+# A single input row can also generate two groups. The filter
+# above this union cannot move below its limit.
+query I
+SELECT count(*) FROM (
+    SELECT timestampdiff('DAY', ts, timestamp_micros(1)) AS x FROM (
+        SELECT timestamp_micros(id) AS ts FROM range(1) t(id) GROUP BY ROLLUP(id)
+        UNION ALL SELECT CAST(NULL AS TIMESTAMP) AS ts FROM range(1) t(id)
+        LIMIT 2
+    ) u WHERE true
+) v;
+----
+2
+
+statement ok
+RESET datafusion.execution.time_zone;
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = false;

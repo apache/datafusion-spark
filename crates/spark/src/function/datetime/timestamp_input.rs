@@ -8,19 +8,24 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "core")]
+use crate::function::cast_plan::{
+    conditional, exists_value, is_local, max_rows, node_contains,
+};
 use arrow::array::TimestampMicrosecondArray;
 use arrow::compute::{is_null, nullif};
 use arrow::datatypes::{
     DataType, FieldRef, TimeUnit, TimestampMicrosecondType, TimestampSecondType,
 };
 use arrow::temporal_conversions::{MICROSECONDS, MICROSECONDS_IN_DAY};
-use chrono::{NaiveDate, Utc};
+use chrono::Utc;
 use datafusion_common::cast::{
     as_date32_array, as_string_view_array, as_timestamp_nanosecond_array,
 };
 use datafusion_common::{Result, ScalarValue, exec_datafusion_err, plan_err};
 #[cfg(feature = "core")]
 use datafusion_common::{
+    alias::AliasGenerator,
     config::ConfigOptions,
     tree_node::{Transformed, TreeNode},
 };
@@ -178,7 +183,7 @@ fn parse_timestamp(input: &str, session: TimeZoneRules) -> Option<i64> {
         None => (0, 0, session),
     };
     let days = match date {
-        Some(d) => parse_days(d, time.is_some())?,
+        Some(d) => i64::from(super::make_date::parse_days(d, time.is_some(), 6)?),
         // Spark interprets a time without a date as today in the input zone.
         None => zone
             .adjust_to_local_time::<TimestampSecondType>(Utc::now().timestamp())
@@ -189,29 +194,6 @@ fn parse_timestamp(input: &str, session: TimeZoneRules) -> Option<i64> {
         .local_to_utc::<TimestampSecondType>(days * 86_400 + seconds)
         .ok()?;
     i64::try_from(i128::from(utc) * i128::from(MICROSECONDS) + i128::from(micros)).ok()
-}
-
-fn parse_days(s: &str, with_time: bool) -> Option<i64> {
-    let sign = if s.starts_with('-') { -1 } else { 1 };
-    let mut parts = s.strip_prefix(['+', '-']).unwrap_or(s).split('-');
-    let year = parts.next()?;
-    if !(4..=6).contains(&year.len()) || !year.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let year = sign * year.parse::<i32>().ok()?;
-    let mut component = || match parts.next() {
-        None if !with_time => Some(1),
-        Some(s) if s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit()) => {
-            s.parse().ok()
-        }
-        _ => None,
-    };
-    // A Gregorian cycle keeps even the largest microsecond years in range.
-    let date = NaiveDate::from_ymd_opt(year.rem_euclid(400), component()?, component()?)?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some(i64::from(year.div_euclid(400)) * 146_097 + i64::from(date.to_epoch_days()))
 }
 
 fn parse_time(mut s: &str, session: TimeZoneRules) -> Option<(i64, i64, TimeZoneRules)> {
@@ -270,19 +252,20 @@ impl datafusion::optimizer::AnalyzerRule for TimestampLiterals {
         use datafusion::optimizer::{
             Optimizer, OptimizerContext, OptimizerRule,
             decorrelate_predicate_subquery::DecorrelatePredicateSubquery,
-            eliminate_limit::EliminateLimit, optimize_projections::OptimizeProjections,
+            optimize_projections::OptimizeProjections,
         };
         if !Self::contains(&plan, |expr| Self::timestamp_start(expr).is_some())? {
             return Ok(plan);
         }
         // Projection pruning can inline a column containing 'epoch'. Resolve
         // special strings while the original expressions are still visible.
+        let aliases = AliasGenerator::new();
         let mut union = false;
         let mut volatile = false;
         let plan = plan
             .transform_up_with_subqueries(|node| {
                 union |= matches!(node, LogicalPlan::Union(_));
-                Self::resolve_node(node, config, &mut volatile)
+                Self::resolve_node(node, config, &aliases, &mut volatile)
             })?
             .data;
         let context =
@@ -296,7 +279,7 @@ impl datafusion::optimizer::AnalyzerRule for TimestampLiterals {
         };
         let analyze = |plan: LogicalPlan| {
             plan.transform_up_with_subqueries(|node| {
-                if !Self::node_contains(&node, |e| Self::timestamp_start(e).is_some())? {
+                if !node_contains(&node, |e| Self::timestamp_start(e).is_some())? {
                     return Ok(Transformed::no(node));
                 }
                 let schema = Self::input_schema(&node)?;
@@ -320,24 +303,8 @@ impl datafusion::optimizer::AnalyzerRule for TimestampLiterals {
                 )
             )
         {
-            // Spark removes a redundant limit before replacing LIMIT 0
-            // with an empty relation. If the input already has no rows,
-            // its live expressions still participate in constant folding.
-            use datafusion_expr::logical_plan::FetchType;
             let context = context().with_max_passes(1);
-            let plan = plan
-                .transform_up_with_subqueries(|node| {
-                    // Even OFFSET 0 creates a separate child in Spark.
-                    if let LogicalPlan::Limit(l) = &node
-                        && matches!(l.get_fetch_type()?, FetchType::Literal(Some(0)))
-                        && l.skip.is_none()
-                        && Self::max_rows(&l.input) == Some(0)
-                    {
-                        return Ok(Transformed::yes(l.input.as_ref().clone()));
-                    }
-                    EliminateLimit::new().rewrite(node, &context)
-                })?
-                .data;
+            let plan = crate::function::cast_plan::prune(plan, &context)?;
             let optimizer = Optimizer::with_rules(vec![
                 Arc::new(DecorrelatePredicateSubquery::new()),
                 Arc::new(OptimizeProjections::new()),
@@ -353,38 +320,12 @@ impl TimestampLiterals {
     fn contains(plan: &LogicalPlan, predicate: fn(&Expr) -> bool) -> Result<bool> {
         use datafusion_common::tree_node::TreeNodeRecursion::{Continue, Stop};
         Ok(plan.apply_with_subqueries(|node| {
-            Ok(if Self::node_contains(node, predicate)? {
+            Ok(if node_contains(node, predicate)? {
                 Stop
             } else {
                 Continue
             })
         })? == Stop)
-    }
-
-    fn node_contains(plan: &LogicalPlan, predicate: fn(&Expr) -> bool) -> Result<bool> {
-        use datafusion_common::tree_node::TreeNodeRecursion::{Continue, Stop};
-        Ok(plan.apply_expressions(|expr| {
-            Ok(if expr.exists(|e| Ok(predicate(e)))? {
-                Stop
-            } else {
-                Continue
-            })
-        })? == Stop)
-    }
-
-    // Spark's ConvertToLocalRelation evaluates projections and filters over
-    // VALUES before NullPropagation. Leave their casts in execution order.
-    fn is_local(mut plan: &LogicalPlan) -> bool {
-        loop {
-            plan = match plan {
-                LogicalPlan::Projection(p) => &p.input,
-                LogicalPlan::Filter(f) => &f.input,
-                LogicalPlan::Limit(l) => &l.input,
-                LogicalPlan::SubqueryAlias(a) => &a.input,
-                LogicalPlan::EmptyRelation(empty) => return !empty.produce_one_row,
-                _ => return matches!(plan, LogicalPlan::Values(_)),
-            };
-        }
     }
 
     fn input_schema(plan: &LogicalPlan) -> Result<datafusion_common::DFSchema> {
@@ -402,6 +343,7 @@ impl TimestampLiterals {
     fn resolve_node(
         plan: LogicalPlan,
         config: &ConfigOptions,
+        aliases: &AliasGenerator,
         volatile: &mut bool,
     ) -> Result<Transformed<LogicalPlan>> {
         use datafusion::optimizer::utils::NamePreserver;
@@ -424,8 +366,13 @@ impl TimestampLiterals {
                         return Ok(Transformed::no(Expr::Exists(e)));
                     }
                     let mut keep_local_row = false;
-                    let mut changed =
-                        Self::prune_exists(plan, false, config, &mut keep_local_row)?;
+                    let mut changed = Self::prune_exists(
+                        plan,
+                        false,
+                        config,
+                        aliases,
+                        &mut keep_local_row,
+                    )?;
                     if keep_local_row {
                         // Spark evaluates the local projection before pruning
                         // unused fields. A mark join can retain just the first
@@ -461,6 +408,7 @@ impl TimestampLiterals {
         plan: &mut Arc<LogicalPlan>,
         in_union: bool,
         config: &ConfigOptions,
+        aliases: &AliasGenerator,
         keep_local_row: &mut bool,
     ) -> Result<bool> {
         use datafusion::optimizer::{
@@ -480,7 +428,7 @@ impl TimestampLiterals {
                     })
                     .collect::<Result<_>>()
             } else {
-                Ok(vec![lit(1)])
+                Ok(vec![exists_value(aliases)])
             }
         };
         // An ORDER BY on an unselected field has a projection above the
@@ -490,7 +438,7 @@ impl TimestampLiterals {
             _ => &*plan,
         };
         if let LogicalPlan::Sort(sort) = sorted.as_ref() {
-            if Self::is_local(&sort.input) {
+            if is_local(&sort.input) {
                 return Ok(false);
             }
             // Make the unused SELECT list explicit. Let DataFusion trace
@@ -505,9 +453,9 @@ impl TimestampLiterals {
             // failing key intact for normal analysis and the LIMIT 0 retry.
             if let LogicalPlan::Projection(p) = &mut out
                 && let LogicalPlan::Sort(s) = p.input.as_ref()
-                && Self::max_rows(&s.input).is_some_and(|n| n <= 1)
+                && max_rows(&s.input).is_some_and(|n| n <= 1)
                 && let LogicalPlan::Projection(keys) = s.input.as_ref()
-                && Self::node_contains(&s.input, |e| Self::timestamp_start(e).is_some())?
+                && node_contains(&s.input, |e| Self::timestamp_start(e).is_some())?
                 && Self::propagate(
                     s.input.as_ref().clone(),
                     config,
@@ -524,12 +472,10 @@ impl TimestampLiterals {
         }
         match plan.as_ref() {
             LogicalPlan::Projection(p) => {
-                if Self::is_local(plan) {
+                if is_local(plan) {
                     *keep_local_row |= config.execution.enable_ansi_mode
                         && p.expr.len() > 1
-                        && Self::node_contains(plan, |e| {
-                            Self::timestamp_start(e).is_some()
-                        })?;
+                        && node_contains(plan, |e| Self::timestamp_start(e).is_some())?;
                     return Ok(false);
                 }
 
@@ -537,7 +483,7 @@ impl TimestampLiterals {
                 // need every output, but none of this branch's values
                 // are observed. Preserve the names and types only.
                 if in_union
-                    || Self::node_contains(plan, |e| Self::timestamp_start(e).is_some())?
+                    || node_contains(plan, |e| Self::timestamp_start(e).is_some())?
                 {
                     *plan = Arc::new(LogicalPlan::Projection(Projection::try_new(
                         placeholders()?,
@@ -549,8 +495,13 @@ impl TimestampLiterals {
             }
             LogicalPlan::Limit(l) => {
                 let mut limit = l.clone();
-                if Self::prune_exists(&mut limit.input, in_union, config, keep_local_row)?
-                {
+                if Self::prune_exists(
+                    &mut limit.input,
+                    in_union,
+                    config,
+                    aliases,
+                    keep_local_row,
+                )? {
                     *plan = Arc::new(LogicalPlan::Limit(limit));
                     return Ok(true);
                 }
@@ -560,7 +511,8 @@ impl TimestampLiterals {
                 let mut inputs = u.inputs.clone();
                 let mut changed = false;
                 for input in &mut inputs {
-                    changed |= Self::prune_exists(input, true, config, keep_local_row)?;
+                    changed |=
+                        Self::prune_exists(input, true, config, aliases, keep_local_row)?;
                 }
                 if changed {
                     *plan = Arc::new(LogicalPlan::Union(Union::try_new(inputs)?));
@@ -642,13 +594,6 @@ impl TimestampLiterals {
         }
     }
 
-    // Spark defers constant cast errors in conditional branches, but
-    // not under AND or OR.
-    fn conditional(e: &Expr) -> bool {
-        matches!(e, Expr::Case(_))
-            || matches!(e, Expr::ScalarFunction(f) if f.func.short_circuits() || f.func.name() == "if")
-    }
-
     fn propagate(
         plan: LogicalPlan,
         config: &ConfigOptions,
@@ -656,7 +601,7 @@ impl TimestampLiterals {
         schema: &datafusion_common::DFSchema,
     ) -> Result<Transformed<LogicalPlan>> {
         use datafusion::optimizer::utils::NamePreserver;
-        let local = Self::is_local(&plan);
+        let local = is_local(&plan);
         let input = match &plan {
             LogicalPlan::Projection(p) => Some(Arc::clone(&p.input)),
             LogicalPlan::Filter(f) => Some(Arc::clone(&f.input)),
@@ -702,7 +647,7 @@ impl TimestampLiterals {
                         expr = only.clone();
                         changed = true;
                     }
-                    if Self::conditional(&expr) {
+                    if conditional(&expr) {
                         if depth.get() == 0 {
                             row_branch.set(inputs.row_dependent(
                                 &expr,
@@ -716,7 +661,7 @@ impl TimestampLiterals {
                     Ok(Transformed::new_transformed(expr, changed))
                 },
                 |expr| {
-                    if Self::conditional(&expr) {
+                    if conditional(&expr) {
                         depth.set(depth.get() - 1);
                         if depth.get() == 0
                             && !row_branch.get()
@@ -885,13 +830,13 @@ impl TimestampLiterals {
         match plan {
             LogicalPlan::Projection(p) => Self::exists_volatile(&p.input, has_offset),
             LogicalPlan::SubqueryAlias(a) => Self::exists_volatile(&a.input, has_offset),
-            LogicalPlan::Sort(s) if Self::max_rows(&s.input).is_some_and(|n| n <= 1) => {
+            LogicalPlan::Sort(s) if max_rows(&s.input).is_some_and(|n| n <= 1) => {
                 Self::exists_volatile(&s.input, has_offset)
             }
             LogicalPlan::Limit(l) => {
                 let has_offset =
                     has_offset || !matches!(l.get_skip_type()?, SkipType::Literal(0));
-                Ok(Self::node_contains(plan, Expr::is_volatile_node)?
+                Ok(node_contains(plan, Expr::is_volatile_node)?
                     || Self::exists_volatile(&l.input, has_offset)?)
             }
             LogicalPlan::Distinct(Distinct::All(input)) if !has_offset => {
@@ -906,59 +851,6 @@ impl TimestampLiterals {
                 Ok(false)
             }
             _ => Self::contains(plan, Expr::is_volatile_node),
-        }
-    }
-
-    // Spark removes a LIMIT that cannot discard any rows before pushing
-    // filters through UNION. DataFusion's max_rows() does not inspect table
-    // functions. For integer range(), use the bounds without reading a batch.
-    fn max_rows(plan: &LogicalPlan) -> Option<usize> {
-        use datafusion::functions_table::generate_series::{
-            GenerateSeriesTable, GenericSeriesState,
-        };
-        match plan {
-            LogicalPlan::Projection(p) => Self::max_rows(&p.input),
-            LogicalPlan::SubqueryAlias(a) => Self::max_rows(&a.input),
-            LogicalPlan::Filter(f)
-                if matches!(
-                    f.predicate.as_literal(),
-                    Some(ScalarValue::Boolean(Some(false)))
-                ) =>
-            {
-                Some(0)
-            }
-            LogicalPlan::Filter(f) => Self::max_rows(&f.input),
-            LogicalPlan::Sort(s) => Self::max_rows(&s.input),
-            LogicalPlan::Union(u) => u
-                .inputs
-                .iter()
-                .try_fold(0usize, |sum, p| sum.checked_add(Self::max_rows(p)?)),
-            LogicalPlan::TableScan(s) if s.fetch.is_none() => {
-                let provider =
-                    datafusion::datasource::source_as_provider(&s.source).ok()?;
-                let generator = provider
-                    .downcast_ref::<GenerateSeriesTable>()?
-                    .as_generator(1)
-                    .ok()?;
-                let guard = generator.read();
-                let range = guard.as_any().downcast_ref::<GenericSeriesState<i64>>()?;
-                if range.include_end() || *range.step() == 0 {
-                    return None;
-                }
-                if (*range.step() > 0 && range.start() >= range.end())
-                    || (*range.step() < 0 && range.start() <= range.end())
-                {
-                    return Some(0);
-                }
-                usize::try_from(
-                    range
-                        .start()
-                        .abs_diff(*range.end())
-                        .div_ceil(range.step().unsigned_abs()),
-                )
-                .ok()
-            }
-            _ => plan.max_rows(),
         }
     }
 
@@ -990,7 +882,7 @@ impl TimestampLiterals {
                     if matches!(l.get_skip_type()?, SkipType::Literal(0))
                         && let FetchType::Literal(fetch) = l.get_fetch_type()?
                         && fetch.is_none_or(|n| {
-                            Self::max_rows(&l.input).is_some_and(|rows| rows <= n)
+                            max_rows(&l.input).is_some_and(|rows| rows <= n)
                         }) =>
                 {
                     node = &l.input;
@@ -1476,8 +1368,7 @@ impl NullPropagation {
             // Leave mixed inputs to the branch rewrite.
             LogicalPlan::Union(u)
                 if u.inputs.iter().all(|p| {
-                    !TimestampLiterals::is_local(p)
-                        && matches!(self.column(p, index, config), Operand::Null)
+                    !is_local(p) && matches!(self.column(p, index, config), Operand::Null)
                 }) =>
             {
                 Operand::Null
@@ -1722,7 +1613,13 @@ impl NullPropagation {
                     match (value(a), value(b)) {
                         (Null | ConditionalNull, _) => Null,
                         (v, Null | ConditionalNull) => v,
-                        (Other(x), Other(y)) if proven && equal(x, y) => ConditionalNull,
+                        // Conditional operands may keep only the source of a cast.
+                        // Compare the unmodified expressions in that case.
+                        (Other(x), Other(y))
+                            if proven && !Other(x).conditional() && equal(x, y) =>
+                        {
+                            ConditionalNull
+                        }
                         _ if proven && equal(a, b) => ConditionalNull,
                         _ => unknown,
                     }
@@ -1865,6 +1762,7 @@ impl NullPropagation {
                         other.is_null()
                     }));
                 }
+                Expr::Alias(a) => is_null(&a.expr),
                 Expr::Cast(c) => is_null(&c.expr),
                 Expr::TryCast(c) => is_null(&c.expr),
                 Expr::BinaryExpr(b) if b.op == Operator::StringConcat => {
@@ -2103,7 +2001,7 @@ impl NullPropagation {
         if !guarded && !foldable && config.execution.enable_ansi_mode {
             use datafusion_common::tree_node::TreeNodeRecursion::{Continue, Jump, Stop};
             let check = expr.data.apply(|e| {
-                if TimestampLiterals::conditional(e) {
+                if conditional(e) {
                     return Ok(Jump);
                 }
                 if let Expr::Cast(c) = e
