@@ -164,6 +164,10 @@ SELECT sequence(s, DATE '1970-01-01') FROM (VALUES ('epoch')) t(s);
 statement error CAST_INVALID_INPUT
 SELECT sequence(s, DATE '1970-01-01') FROM (SELECT 'epoch' AS s) t;
 
+# xfail spark<4.0: intended: Spark 3.5 inlines NULLIF, so its result is foldable during special date resolution.
+statement error CAST_INVALID_INPUT
+SELECT sequence(DATE '1970-01-02', nullif('epoch', 'other'));
+
 # Spark reads the local calendar date without normalizing the suffix to UTC.
 query ?
 SELECT sequence(s, d) FROM (VALUES
