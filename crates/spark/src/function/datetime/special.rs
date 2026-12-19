@@ -12,9 +12,12 @@ use arrow::temporal_conversions::MICROSECONDS_IN_DAY;
 use chrono::Utc;
 use datafusion::optimizer::simplify_expressions::ExprSimplifier;
 use datafusion_common::config::ConfigOptions;
+use datafusion_common::tree_node::TreeNode;
 use datafusion_common::{DFSchema, Result};
 use datafusion_expr::simplify::SimplifyContext;
 use datafusion_expr::{Expr, ExprSchemable};
+
+use datafusion_functions::core::nullif::NullIfFunc;
 
 use super::timezone::TimeZoneRules;
 
@@ -36,10 +39,28 @@ impl SpecialDateTime {
             Expr::Literal(value, _) => value,
             Expr::Column(_) => return None,
             _ => {
-                if !arg.get_type(schema).ok()?.is_string()
-                    || !arg.column_refs().is_empty()
-                    || arg.is_volatile()
-                {
+                if !arg.get_type(schema).ok()?.is_string() {
+                    return None;
+                }
+                // Spark 4 rewrites NULLIF with a shared expression reference.
+                // It is still non-foldable when SpecialDatetimeValues runs,
+                // even when nested inside another constant expression.
+                let non_foldable = arg
+                    .exists(|expr| {
+                        Ok(match expr {
+                            Expr::Column(_)
+                            | Expr::OuterReferenceColumn(..)
+                            | Expr::ScalarSubquery(_) => true,
+                            Expr::ScalarFunction(f)
+                                if f.func.inner().is::<NullIfFunc>() =>
+                            {
+                                true
+                            }
+                            _ => expr.is_volatile_node(),
+                        })
+                    })
+                    .ok()?;
+                if non_foldable {
                     return None;
                 }
                 let context = SimplifyContext::builder()

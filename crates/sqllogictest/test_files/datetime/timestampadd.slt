@@ -212,6 +212,10 @@ SELECT timestampadd('DAY', 0, ts) FROM (VALUES ('epoch')) t(ts);
 query error CAST_INVALID_INPUT
 SELECT timestampadd('DAY', 0, ts) FROM (SELECT 'epoch' AS ts) t;
 
+# xfail spark<4.0: intended: Spark 3.5 inlines NULLIF, so its result is foldable during special date resolution.
+query error CAST_INVALID_INPUT
+SELECT timestampadd('DAY', 0, concat(nullif('ep', 'x'), 'och'));
+
 # All batches of a single expression share the same instant.
 query I
 SELECT count(DISTINCT (unix_micros(timestampadd('MICROSECOND', id, 'now')) - id))

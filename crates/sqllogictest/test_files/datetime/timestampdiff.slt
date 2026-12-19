@@ -154,6 +154,12 @@ SELECT timestampdiff('DAY', s, 'tomorrow') FROM (VALUES ('today')) t(s);
 ----
 NULL
 
+# xfail spark<4.0: intended: Spark 3.5 inlines NULLIF, so its result is foldable during special date resolution.
+query I
+SELECT timestampdiff('DAY', nullif('epoch', 'other'), timestamp_micros(0));
+----
+NULL
+
 statement ok
 SET datafusion.execution.enable_ansi_mode = true;
 
