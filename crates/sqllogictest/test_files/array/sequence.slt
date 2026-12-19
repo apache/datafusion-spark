@@ -65,6 +65,64 @@ SELECT sequence(DATE '2024-02-01', DATE '2024-02-07', INTERVAL '48' HOUR);
 ----
 [2024-02-01, 2024-02-03, 2024-02-05, 2024-02-07]
 
+# SQL day-time intervals count whole days, even through a projection.
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-04', step)
+FROM (VALUES (INTERVAL '24' HOUR), (INTERVAL '48' HOUR)) t(step);
+----
+[2024-11-02, 2024-11-03, 2024-11-04]
+[2024-11-02, 2024-11-04]
+
+# Preserve the interval type across both UNION branches and NULL selection.
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-04', coalesce(step, INTERVAL '24' HOUR))
+FROM (SELECT INTERVAL '48' HOUR AS step UNION ALL SELECT NULL) t ORDER BY step NULLS FIRST;
+----
+[2024-11-02, 2024-11-03, 2024-11-04]
+[2024-11-02, 2024-11-04]
+
+# A calendar interval with only hours has no day field.
+statement error sequence step must be an interval of day granularity
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', make_interval(0, 0, 0, 0, 24));
+
+statement ok
+SET datafusion.execution.time_zone = 'America/Los_Angeles';
+
+# One calendar day plus 24 elapsed hours lands at 23:00 on November 3.
+# Two calendar days and a 48-hour day-time interval land at midnight on November 4.
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06',
+                make_interval(0, 0, 0, CAST(d AS INT), CAST(h AS INT)))
+FROM (VALUES (1, 24), (2, 0), (NULL, 24)) t(d, h);
+----
+[2024-11-02, 2024-11-03, 2024-11-06]
+[2024-11-02, 2024-11-04, 2024-11-06]
+NULL
+
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', make_dt_interval(1, 24));
+----
+[2024-11-02, 2024-11-04, 2024-11-06]
+
+# Compare instants before converting back to dates. November 3 at 23:00
+# is already past the stop at the start of November 3.
+query ?
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-03', make_interval(0, 0, 0, 1, 24));
+----
+[2024-11-02]
+
+query ?
+SELECT sequence(DATE '2024-03-12', DATE '2024-03-08', make_interval(0, 0, 0, -1, -24));
+----
+[2024-03-12, 2024-03-09, 2024-03-08]
+
+statement ok
+RESET datafusion.execution.time_zone;
+
+# Unlike a pure DATE step, Spark evaluates the first excluded instant too.
+statement error long overflow
+SELECT sequence(DATE '2024-11-02', DATE '2024-11-06', make_interval(0, 0, 0, 106751990, 24));
+
 # Timestamp subtraction and make_dt_interval return durations in different units.
 query ?
 SELECT sequence(DATE '2024-01-01', DATE '2024-01-03',

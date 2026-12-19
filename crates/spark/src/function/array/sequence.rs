@@ -5,13 +5,13 @@
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, IntervalMonthDayNanoArray, ListArray, PrimitiveArray,
-    new_empty_array,
+    Array, ArrayRef, IntervalDayTimeArray, IntervalMonthDayNanoArray, ListArray,
+    PrimitiveArray, new_empty_array,
 };
 use arrow::buffer::{NullBuffer, OffsetBuffer};
 use arrow::datatypes::{
     ArrowPrimitiveType, DataType, Date32Type, Field, FieldRef, Int8Type, Int16Type,
-    Int32Type, Int64Type, IntervalUnit, TimeUnit,
+    Int32Type, Int64Type, IntervalUnit, TimeUnit, TimestampMicrosecondType,
 };
 use arrow::temporal_conversions::{
     MICROSECONDS_IN_DAY, MILLISECONDS_IN_DAY, NANOSECONDS_IN_DAY, SECONDS_IN_DAY,
@@ -19,8 +19,8 @@ use arrow::temporal_conversions::{
 use chrono::NaiveDate;
 use datafusion_common::cast::{
     as_duration_microsecond_array, as_duration_millisecond_array,
-    as_duration_nanosecond_array, as_duration_second_array, as_interval_mdn_array,
-    as_primitive_array, as_string_view_array,
+    as_duration_nanosecond_array, as_duration_second_array, as_interval_dt_array,
+    as_interval_mdn_array, as_primitive_array, as_string_view_array,
 };
 use datafusion_common::config::ConfigOptions;
 use datafusion_common::{Result, ScalarValue, exec_datafusion_err, exec_err, plan_err};
@@ -33,6 +33,7 @@ use datafusion_macros::user_doc;
 use num_traits::AsPrimitive;
 
 use crate::SparkError;
+use crate::function::datetime::timezone::TimeZoneRules;
 use crate::function::functions_nested_utils::make_scalar_function;
 use crate::function::nullability::SparkNullability;
 use crate::function::type_coercion::find_wider_common_type;
@@ -69,6 +70,9 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
 pub struct SparkSequence {
     signature: Signature,
     ansi_mode: bool,
+    // SQL day-time literals and make_interval both lower to MonthDayNano.
+    // Resolve the step's meaning before constant folding erases its origin.
+    day_time_step: bool,
 }
 
 impl Default for SparkSequence {
@@ -86,6 +90,7 @@ impl SparkSequence {
         Self {
             signature: Signature::user_defined(Volatility::Immutable),
             ansi_mode,
+            day_time_step: false,
         }
     }
 
@@ -124,8 +129,12 @@ impl ScalarUDFImpl for SparkSequence {
 
     fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
         let ansi_mode = config.execution.enable_ansi_mode;
-        (ansi_mode != self.ansi_mode)
-            .then(|| ScalarUDF::from(Self::new_with_ansi_mode(ansi_mode)))
+        (ansi_mode != self.ansi_mode).then(|| {
+            ScalarUDF::from(Self {
+                ansi_mode,
+                ..self.clone()
+            })
+        })
     }
 
     fn coerce_types(&self, types: &[DataType]) -> Result<Vec<DataType>> {
@@ -241,11 +250,24 @@ impl ScalarUDFImpl for SparkSequence {
                 _ => return exec_err!("sequence expects two or three arguments"),
             };
             match start.data_type() {
-                DataType::Int8 => sequence::<Int8Type>(start, stop, step),
-                DataType::Int16 => sequence::<Int16Type>(start, stop, step),
-                DataType::Int32 => sequence::<Int32Type>(start, stop, step),
-                DataType::Int64 => sequence::<Int64Type>(start, stop, step),
-                DataType::Date32 => sequence::<Date32Type>(start, stop, step),
+                DataType::Int8 => sequence::<Int8Type>(start, stop, step, None),
+                DataType::Int16 => sequence::<Int16Type>(start, stop, step, None),
+                DataType::Int32 => sequence::<Int32Type>(start, stop, step, None),
+                DataType::Int64 => sequence::<Int64Type>(start, stop, step, None),
+                DataType::Date32 => {
+                    let zone = args
+                        .config_options
+                        .execution
+                        .time_zone
+                        .as_ref()
+                        .map_or("UTC", |tz| tz.as_str());
+                    sequence::<Date32Type>(
+                        start,
+                        stop,
+                        step,
+                        (!self.day_time_step).then_some(zone),
+                    )
+                }
                 other => exec_err!("Unsupported sequence type {other}"),
             }
         })(&args.args)
@@ -257,7 +279,7 @@ impl ScalarUDFImpl for SparkSequence {
 fn date_step_type(t: &DataType) -> Option<&DataType> {
     match t {
         DataType::Dictionary(_, value) => date_step_type(value),
-        DataType::Duration(_) => Some(t),
+        DataType::Duration(_) | DataType::Interval(IntervalUnit::DayTime) => Some(t),
         DataType::Interval(_) => Some(&DataType::Interval(IntervalUnit::MonthDayNano)),
         _ => None,
     }
@@ -362,6 +384,7 @@ fn sequence<T: ArrowPrimitiveType>(
     start: &ArrayRef,
     stop: &ArrayRef,
     step: Option<&ArrayRef>,
+    calendar_zone: Option<&str>,
 ) -> Result<ArrayRef>
 where
     T::Native: Into<i64>,
@@ -378,6 +401,7 @@ where
         Default,
         Integer(&'a PrimitiveArray<T>),
         Interval(&'a IntervalMonthDayNanoArray),
+        DayTime(&'a IntervalDayTimeArray),
         Duration(&'a [i64], i64),
     }
     let step = match step {
@@ -401,36 +425,77 @@ where
                 as_duration_nanosecond_array(s)?.values(),
                 NANOSECONDS_IN_DAY,
             ),
+            DataType::Interval(IntervalUnit::DayTime) => {
+                Step::DayTime(as_interval_dt_array(s)?)
+            }
             _ => Step::Interval(as_interval_mdn_array(s)?),
         },
     };
+    // Ordinary rows need only a constant stride. Mixed calendar intervals
+    // require comparing actual instants before converting them back to DATE.
+    let mut zone = None;
+    let mut row_step = |i: usize, first: i64, last: i64| -> Result<Stride> {
+        let days = match step {
+            Step::Default if first <= last => 1,
+            Step::Default => -1,
+            Step::Integer(values) => values.value(i).into(),
+            Step::Duration(values, per_day) => whole_days(0, values[i], per_day)?,
+            Step::DayTime(values) => {
+                let v = values.value(i);
+                whole_days(v.days, i64::from(v.milliseconds), MILLISECONDS_IN_DAY)?
+            }
+            Step::Interval(values) => {
+                let v = values.value(i);
+                if v.months != 0 {
+                    return exec_err!("sequence only supports whole-day steps for dates");
+                }
+                if let Some(tz) = calendar_zone {
+                    if v.days == 0 {
+                        return exec_err!(
+                            "sequence step must be an interval of day granularity if start and end values are dates"
+                        );
+                    }
+                    if v.nanoseconds != 0 {
+                        if v.nanoseconds % NANOSECONDS_IN_DAY != 0 {
+                            return exec_err!(
+                                "sequence only supports whole-day steps for dates"
+                            );
+                        }
+                        let rules = match zone {
+                            Some(rules) => rules,
+                            None => *zone.insert(TimeZoneRules::parse(tz)?),
+                        };
+                        return CalendarStep::new(
+                            rules,
+                            first,
+                            last,
+                            v.days,
+                            v.nanoseconds / 1_000,
+                        )
+                        .map(Stride::Calendar);
+                    }
+                }
+                whole_days(v.days, v.nanoseconds, NANOSECONDS_IN_DAY)?
+            }
+        };
+        Ok(Stride::Fixed(days))
+    };
     let mut offsets = Vec::with_capacity(start.len() + 1);
-    let mut steps = Vec::with_capacity(start.len());
     let mut total = 0_i32;
     offsets.push(total);
     for i in 0..start.len() {
-        if nulls.as_ref().is_some_and(|n| n.is_null(i)) {
-            steps.push(0);
-        } else {
+        if !nulls.as_ref().is_some_and(|n| n.is_null(i)) {
             let first = start.value(i).into();
             let last = stop.value(i).into();
-            let stride = match step {
-                Step::Default if first <= last => 1,
-                Step::Default => -1,
-                Step::Integer(values) => values.value(i).into(),
-                Step::Duration(values, per_day) => whole_days(0, 0, values[i], per_day)?,
-                Step::Interval(values) => {
-                    let v = values.value(i);
-                    whole_days(v.months, v.days, v.nanoseconds, NANOSECONDS_IN_DAY)?
-                }
+            let len = match row_step(i, first, last)? {
+                Stride::Fixed(step) => sequence_length(first, last, step)?,
+                Stride::Calendar(step) => step.len()?,
             };
-            let len = sequence_length(first, last, stride)?;
             total = total.checked_add(len).ok_or_else(|| {
                 exec_datafusion_err!(
                     "sequence output exceeds the 32-bit list offset limit"
                 )
             })?;
-            steps.push(stride);
         }
         offsets.push(total);
     }
@@ -439,12 +504,24 @@ where
     values
         .try_reserve_exact(total as usize)
         .map_err(|e| exec_datafusion_err!("Cannot allocate sequence values: {e}"))?;
-    for (i, step) in steps.into_iter().enumerate() {
-        let first: i64 = start.value(i).into();
+    for i in 0..start.len() {
         let len = offsets[i + 1] - offsets[i];
-        // The length check guarantees that all emitted values are between the
-        // bounds. Never advance past the last value, which can be i64::MAX.
-        values.extend((0..len).map(|j| (first + i64::from(j) * step).as_()));
+        if len == 0 {
+            continue;
+        }
+        let first = start.value(i).into();
+        match row_step(i, first, stop.value(i).into())? {
+            Stride::Fixed(step) => {
+                // Never advance past the last value, which can be i64::MAX.
+                values.extend((0..len).map(|j| (first + i64::from(j) * step).as_()));
+            }
+            Stride::Calendar(step) => {
+                for j in 0..len {
+                    let local = CalendarStep::local(step.zone, step.instant(j)?)?;
+                    values.push(local.div_euclid(MICROSECONDS_IN_DAY).as_());
+                }
+            }
+        }
     }
     Ok(Arc::new(ListArray::try_new(
         Arc::new(Field::new("element", T::DATA_TYPE, false)),
@@ -454,8 +531,107 @@ where
     )?))
 }
 
-fn whole_days(months: i32, days: i32, ticks: i64, per_day: i64) -> Result<i64> {
-    if months != 0 || ticks % per_day != 0 {
+enum Stride {
+    Fixed(i64),
+    Calendar(CalendarStep),
+}
+
+// Spark's TemporalSequenceImpl scales both fields from the original start.
+// Daylight saving can change both the resulting date and whether it is in range.
+struct CalendarStep {
+    zone: TimeZoneRules,
+    start: i64,
+    stop: i64,
+    local_start: i64,
+    days: i32,
+    elapsed: i64,
+}
+
+impl CalendarStep {
+    fn new(
+        zone: TimeZoneRules,
+        first: i64,
+        last: i64,
+        days: i32,
+        elapsed: i64,
+    ) -> Result<Self> {
+        let midnight = |d: i64| {
+            zone.start_of_day(
+                d.checked_mul(MICROSECONDS_IN_DAY)
+                    .ok_or_else(|| exec_datafusion_err!("long overflow"))?,
+            )
+        };
+        let start = midnight(first)?;
+        Ok(Self {
+            zone,
+            start,
+            stop: midnight(last)?,
+            local_start: Self::local(zone, start)?,
+            days,
+            elapsed,
+        })
+    }
+
+    fn local(zone: TimeZoneRules, instant: i64) -> Result<i64> {
+        if let Some(offset) = zone.fixed_offset_seconds() {
+            return instant
+                .checked_add(i64::from(offset) * 1_000_000)
+                .ok_or_else(|| exec_datafusion_err!("long overflow"));
+        }
+        zone.adjust_to_local_time::<TimestampMicrosecondType>(instant)
+    }
+
+    fn instant(&self, i: i32) -> Result<i64> {
+        // An overlap keeps the original offset whenever it is still valid.
+        let overflow = || exec_datafusion_err!("long overflow");
+        let delta = i64::from(i)
+            .checked_mul(i64::from(self.days))
+            .and_then(|d| d.checked_mul(MICROSECONDS_IN_DAY))
+            .ok_or_else(overflow)?;
+        let candidate = self.start.checked_add(delta).ok_or_else(overflow)?;
+        let target = self.local_start.checked_add(delta).ok_or_else(overflow)?;
+        let shifted = if Self::local(self.zone, candidate)? == target {
+            candidate
+        } else {
+            self.zone.local_to_utc::<TimestampMicrosecondType>(target)?
+        };
+        let elapsed = i64::from(i)
+            .checked_mul(self.elapsed)
+            .ok_or_else(overflow)?;
+        shifted.checked_add(elapsed).ok_or_else(overflow)
+    }
+
+    fn len(&self) -> Result<i32> {
+        // Spark computes the estimate with JVM Long arithmetic. The actual
+        // instants (including the first excluded one) must fit in a timestamp.
+        let stride = i64::from(self.days)
+            .wrapping_mul(MICROSECONDS_IN_DAY)
+            .wrapping_add(self.elapsed);
+        if stride == 0 {
+            return exec_err!(
+                "Illegal sequence boundaries: calendar step cancels to zero"
+            );
+        }
+        let mut n = sequence_length(self.start, self.stop, stride)?;
+        let past = |t| {
+            if stride > 0 {
+                t > self.stop
+            } else {
+                t < self.stop
+            }
+        };
+        while n > 0 && past(self.instant(n - 1)?) {
+            n -= 1;
+        }
+        while !past(self.instant(n)?) {
+            n += 1;
+        }
+        Ok(n)
+    }
+}
+
+fn whole_days(days: i32, ticks: i64, per_day: i64) -> Result<i64> {
+    if ticks % per_day != 0 {
         return exec_err!("sequence only supports whole-day steps for dates");
     }
     let days = i64::from(days) + ticks / per_day;
@@ -498,52 +674,161 @@ fn sequence_length(start: i64, stop: i64, step: i64) -> Result<i32> {
 pub(crate) struct SequenceDates;
 
 #[cfg(feature = "core")]
-impl datafusion_expr::expr_rewriter::FunctionRewrite for SequenceDates {
+impl datafusion::optimizer::AnalyzerRule for SequenceDates {
     fn name(&self) -> &str {
         "SequenceDates"
     }
 
-    fn rewrite(
+    fn analyze(
         &self,
+        plan: datafusion_expr::LogicalPlan,
+        config: &ConfigOptions,
+    ) -> Result<datafusion_expr::LogicalPlan> {
+        use datafusion::optimizer::utils::NamePreserver;
+        use datafusion_common::tree_node::TreeNode;
+        use datafusion_expr::LogicalPlan;
+
+        plan.transform_up_with_subqueries(|plan| {
+            let schema = datafusion_expr::utils::merge_schema(&plan.inputs());
+            let input = match &plan {
+                LogicalPlan::Projection(p) => Some(Arc::clone(&p.input)),
+                LogicalPlan::Filter(f) => Some(Arc::clone(&f.input)),
+                LogicalPlan::Aggregate(a) => Some(Arc::clone(&a.input)),
+                LogicalPlan::Sort(s) => Some(Arc::clone(&s.input)),
+                LogicalPlan::Window(w) => Some(Arc::clone(&w.input)),
+                _ => None,
+            };
+            let names = NamePreserver::new(&plan);
+            plan.map_expressions(|expr| {
+                let name = names.save(&expr);
+                let result = expr.transform_up(|expr| {
+                    Self::rewrite(expr, &schema, input.as_deref(), config)
+                })?;
+                Ok(result.update_data(|expr| name.restore(expr)))
+            })
+        })
+        .map(|result| result.data)
+    }
+}
+
+#[cfg(feature = "core")]
+impl SequenceDates {
+    // A SQL interval literal is day-time even when referenced through a column.
+    // A calendar interval from make_interval or a physical input must retain
+    // its distinct day and elapsed fields. Never inspect a folded value.
+    fn day_time(expr: &Expr, input: Option<&datafusion_expr::LogicalPlan>) -> bool {
+        use datafusion_expr::Operator;
+        use datafusion_functions::core::coalesce::CoalesceFunc;
+        match expr {
+            Expr::Literal(ScalarValue::IntervalMonthDayNano(Some(v)), _) => v.months == 0,
+            Expr::Literal(v, _) => v.is_null(),
+            Expr::Alias(a) => Self::day_time(&a.expr, input),
+            Expr::Negative(e) => Self::day_time(e, input),
+            Expr::BinaryExpr(b) if matches!(b.op, Operator::Plus | Operator::Minus) => {
+                Self::day_time(&b.left, input) && Self::day_time(&b.right, input)
+            }
+            Expr::Case(c) => {
+                c.when_then_expr
+                    .iter()
+                    .all(|(_, v)| Self::day_time(v, input))
+                    && c.else_expr
+                        .as_ref()
+                        .is_none_or(|v| Self::day_time(v, input))
+            }
+            Expr::ScalarFunction(f) if f.func.inner().is::<CoalesceFunc>() => {
+                f.args.iter().all(|arg| Self::day_time(arg, input))
+            }
+            Expr::Cast(c) if matches!(c.expr.as_ref(), Expr::Literal(v, _) if v.is_null()) => {
+                true
+            }
+            Expr::Column(c) => {
+                let Some(plan) = input else { return false };
+                let Ok(index) = plan.schema().index_of_column(c) else {
+                    return false;
+                };
+                Self::day_time_column(plan, index)
+            }
+            _ => false,
+        }
+    }
+
+    fn day_time_column(plan: &datafusion_expr::LogicalPlan, i: usize) -> bool {
+        use datafusion_expr::LogicalPlan;
+        match plan {
+            LogicalPlan::SubqueryAlias(a) => Self::day_time_column(&a.input, i),
+            LogicalPlan::Union(u) => u.inputs.iter().all(|p| Self::day_time_column(p, i)),
+            LogicalPlan::Join(_)
+            | LogicalPlan::Filter(_)
+            | LogicalPlan::Limit(_)
+            | LogicalPlan::Sort(_)
+            | LogicalPlan::Repartition(_) => {
+                let (qualifier, field) = plan.schema().qualified_field(i);
+                plan.inputs().iter().any(|p| {
+                    p.schema()
+                        .index_of_column_by_name(qualifier, field.name())
+                        .is_some_and(|j| Self::day_time_column(p, j))
+                })
+            }
+            LogicalPlan::Projection(p) => Self::day_time(&p.expr[i], Some(&p.input)),
+            LogicalPlan::Values(v) => {
+                v.values.iter().all(|r| Self::day_time(&r[i], None))
+            }
+            _ => false,
+        }
+    }
+
+    fn rewrite(
         mut expr: Expr,
         schema: &datafusion_common::DFSchema,
+        input: Option<&datafusion_expr::LogicalPlan>,
         config: &ConfigOptions,
     ) -> Result<datafusion_common::tree_node::Transformed<Expr>> {
         use crate::function::datetime::special::SpecialDateTime;
-        use crate::function::datetime::timezone::TimeZoneRules;
         use datafusion_common::tree_node::Transformed;
         let Expr::ScalarFunction(call) = &mut expr else {
             return Ok(Transformed::no(expr));
         };
-        if !config.execution.enable_ansi_mode
-            || !call.func.inner().is::<SparkSequence>()
-            || call.args.len() < 2
-        {
+        let Some(sequence) = call.func.inner().downcast_ref::<SparkSequence>() else {
             return Ok(Transformed::no(expr));
+        };
+        let mut changed = false;
+        if let Some(step) = call.args.get(2)
+            && !sequence.day_time_step
+            && matches!(
+                step.get_type(schema),
+                Ok(DataType::Interval(IntervalUnit::MonthDayNano))
+            )
+            && Self::day_time(step, input)
+        {
+            call.func = Arc::new(ScalarUDF::from(SparkSequence {
+                day_time_step: true,
+                ..sequence.clone()
+            }));
+            changed = true;
         }
         // Only a string promoted to DATE by ANSI coercion can be special.
-        let bounds = [
-            call.args[0].get_type(schema)?,
-            call.args[1].get_type(schema)?,
-        ];
-        if find_wider_common_type(&bounds, true) != Some(DataType::Date32) {
-            return Ok(Transformed::no(expr));
+        if config.execution.enable_ansi_mode
+            && call.args.len() >= 2
+            && let (Ok(start), Ok(stop)) =
+                (call.args[0].get_type(schema), call.args[1].get_type(schema))
+        {
+            let bounds = [start, stop];
+            if find_wider_common_type(&bounds, true) == Some(DataType::Date32)
+                && let Some(index) = bounds.iter().position(string_input)
+                && let Some(value) =
+                    SpecialDateTime::from_expr(&call.args[index], schema, config)
+            {
+                let tz = config
+                    .execution
+                    .time_zone
+                    .as_ref()
+                    .map_or("UTC", |tz| tz.as_str());
+                let day = value.date(TimeZoneRules::parse(tz)?)?;
+                call.args[index] = datafusion_expr::lit(ScalarValue::Date32(Some(day)));
+                changed = true;
+            }
         }
-        let Some(index) = bounds.iter().position(string_input) else {
-            return Ok(Transformed::no(expr));
-        };
-        let arg = &mut call.args[index];
-        let Some(value) = SpecialDateTime::from_expr(arg, schema, config) else {
-            return Ok(Transformed::no(expr));
-        };
-        let tz = config
-            .execution
-            .time_zone
-            .as_ref()
-            .map_or("UTC", |tz| tz.as_str());
-        let day = value.date(TimeZoneRules::parse(tz)?)?;
-        *arg = datafusion_expr::lit(ScalarValue::Date32(Some(day)));
-        Ok(Transformed::yes(expr))
+        Ok(Transformed::new_transformed(expr, changed))
     }
 }
 
@@ -620,13 +905,17 @@ mod tests {
     #[test]
     fn duration_date_steps() -> Result<()> {
         use arrow::array::{Date32Array, DurationMillisecondArray, DurationSecondArray};
+        use arrow::datatypes::IntervalDayTime;
         let start = Arc::new(Date32Array::from(vec![0])) as ArrayRef;
         let stop = Arc::new(Date32Array::from(vec![2])) as ArrayRef;
         for step in [
             Arc::new(DurationSecondArray::from(vec![86_400])) as ArrayRef,
             Arc::new(DurationMillisecondArray::from(vec![86_400_000])),
+            Arc::new(IntervalDayTimeArray::from(vec![IntervalDayTime::new(
+                0, 86_400_000,
+            )])),
         ] {
-            let result = sequence::<Date32Type>(&start, &stop, Some(&step))?;
+            let result = sequence::<Date32Type>(&start, &stop, Some(&step), Some("UTC"))?;
             let list = result.as_any().downcast_ref::<ListArray>().unwrap();
             assert_eq!(
                 list.values().as_ref(),
@@ -639,7 +928,8 @@ mod tests {
             (-86_400, "Illegal sequence boundaries"),
         ] {
             let step = Arc::new(DurationSecondArray::from(vec![seconds])) as ArrayRef;
-            let err = sequence::<Date32Type>(&start, &stop, Some(&step)).unwrap_err();
+            let err = sequence::<Date32Type>(&start, &stop, Some(&step), Some("UTC"))
+                .unwrap_err();
             assert!(err.to_string().contains(message));
         }
         Ok(())
@@ -656,7 +946,8 @@ mod tests {
         ] {
             let step =
                 Arc::new(IntervalMonthDayNanoArray::from(vec![interval])) as ArrayRef;
-            let err = sequence::<Date32Type>(&date, &date, Some(&step)).unwrap_err();
+            let err = sequence::<Date32Type>(&date, &date, Some(&step), Some("UTC"))
+                .unwrap_err();
             assert!(err.to_string().contains("whole-day"));
         }
     }
@@ -670,7 +961,7 @@ mod tests {
         // Each row fits Spark's limit. Together they cannot fit one List array.
         let start = Arc::new(Int32Array::from(vec![1, 1])) as ArrayRef;
         let stop = Arc::new(Int32Array::from(vec![1 << 30, 1 << 30])) as ArrayRef;
-        let err = sequence::<Int32Type>(&start, &stop, None).unwrap_err();
+        let err = sequence::<Int32Type>(&start, &stop, None, None).unwrap_err();
         assert!(err.to_string().contains("list offset limit"));
     }
 
@@ -679,7 +970,7 @@ mod tests {
         let start =
             Arc::new(Int64Array::from(vec![i64::MAX - 1, i64::MIN + 1])) as ArrayRef;
         let stop = Arc::new(Int64Array::from(vec![i64::MAX, i64::MIN])) as ArrayRef;
-        let result = sequence::<Int64Type>(&start, &stop, None)?;
+        let result = sequence::<Int64Type>(&start, &stop, None, None)?;
         let list = result.as_any().downcast_ref::<ListArray>().unwrap();
         assert_eq!(list.value_offsets(), &[0, 2, 4]);
         assert_eq!(
