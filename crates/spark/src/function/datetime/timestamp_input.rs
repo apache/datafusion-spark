@@ -558,6 +558,13 @@ impl TimestampLiterals {
         }
     }
 
+    // Spark defers constant cast errors in conditional branches, but
+    // not under AND or OR.
+    fn conditional(e: &Expr) -> bool {
+        matches!(e, Expr::Case(_))
+            || matches!(e, Expr::ScalarFunction(f) if f.func.short_circuits() || f.func.name() == "if")
+    }
+
     fn propagate(
         plan: LogicalPlan,
         config: &ConfigOptions,
@@ -583,18 +590,16 @@ impl TimestampLiterals {
             // pruning can remove a row-dependent cast before it executes.
             let depth = std::cell::Cell::new(0usize);
             let row_branch = std::cell::Cell::new(false);
-            let conditional = |e: &Expr| {
-                // Spark does not defer constant folding under AND or OR.
-                matches!(e, Expr::Case(_))
-                    || matches!(e, Expr::ScalarFunction(f) if f.func.short_circuits() || f.func.name() == "if")
-            };
             let result = expr.transform_down_up(
                 |expr| {
-                    if conditional(&expr) {
+                    if Self::conditional(&expr) {
                         if depth.get() == 0 {
                             let mut inputs = NullPropagation::default();
                             row_branch.set(inputs.row_dependent(
-                                &expr, schema, input.as_deref(), config,
+                                &expr,
+                                schema,
+                                input.as_deref(),
+                                config,
                             )?);
                         }
                         depth.set(depth.get() + 1);
@@ -602,14 +607,17 @@ impl TimestampLiterals {
                     Ok(Transformed::no(expr))
                 },
                 |expr| {
-                    if conditional(&expr) {
+                    if Self::conditional(&expr) {
                         depth.set(depth.get() - 1);
                         if depth.get() == 0
                             && !row_branch.get()
                             && !local
                             && config.execution.enable_ansi_mode
                             && !expr.is_volatile()
-                            && expr.exists(|e| Ok(Self::timestamp_start(e).is_some() && !e.any_column_refs()))?
+                            && expr.exists(|e| {
+                                Ok(Self::timestamp_start(e).is_some()
+                                    && !e.any_column_refs())
+                            })?
                         {
                             return Self::fold_constant_branch(expr, schema, config);
                         }
@@ -623,7 +631,14 @@ impl TimestampLiterals {
                     {
                         return Ok(Transformed::no(expr));
                     }
-                    Self::rewrite(expr, schema, config, input.as_deref(), depth.get() > 0, row_branch.get())
+                    Self::rewrite(
+                        expr,
+                        schema,
+                        config,
+                        input.as_deref(),
+                        depth.get() > 0,
+                        row_branch.get(),
+                    )
                 },
             )?;
             Ok(result.update_data(|expr| name.restore(expr)))
@@ -644,7 +659,18 @@ impl TimestampLiterals {
             .with_config_options(Arc::new(config.clone()))
             .with_schema(Arc::new(schema.clone()))
             .build();
-        let Ok(folded) = ExprSimplifier::new(context).simplify(expr.clone()) else {
+        // DataFusion simplifies searched CASE. Match Spark's equivalent
+        // comparison for a simple CASE with a literal base as well.
+        let mut branch = expr.clone();
+        if let Expr::Case(c) = &mut branch
+            && c.expr.as_deref().is_some_and(|e| e.as_literal().is_some())
+            && let Some(base) = c.expr.take()
+        {
+            for (when, _) in &mut c.when_then_expr {
+                **when = base.as_ref().clone().eq(when.as_ref().clone());
+            }
+        }
+        let Ok(folded) = ExprSimplifier::new(context).simplify(branch) else {
             return Ok(Transformed::no(expr));
         };
         if matches!(folded, Expr::Literal(_, _)) {
@@ -1150,6 +1176,9 @@ enum Operand {
     RowNull,
     // A non-nullable input whose self-comparison Spark can eliminate.
     Input,
+    // A projected expression has a constant cast that could not fold.
+    // It must run before a consuming conditional can discard the column.
+    Required,
     #[default]
     Row,
 }
@@ -1160,7 +1189,7 @@ impl Operand {
         match self {
             Self::Null | Self::PrunedNull | Self::RowNull => true,
             Self::Constant(v) => v.is_null(),
-            Self::Input | Self::Row => false,
+            Self::Input | Self::Required | Self::Row => false,
         }
     }
 }
@@ -1705,6 +1734,7 @@ impl NullPropagation {
         let row_test = matches!(inner, Expr::Case(c)
             if c.when_then_expr.iter().any(|(test,_)|test.any_column_refs()));
         let mut foldable = !early.data.is_volatile();
+        let mut required = false;
         let Ok(expr) = early.data.transform_up(|e| {
             if let Expr::Column(c) = &e {
                 match self.lookup(input, c, config) {
@@ -1715,6 +1745,10 @@ impl NullPropagation {
                             ScalarValue::try_new_null(&e.get_type(context.schema())?)?,
                         )));
                     }
+                    Required => {
+                        required = true;
+                        foldable = false;
+                    }
                     _ => foldable = false,
                 }
             }
@@ -1722,6 +1756,33 @@ impl NullPropagation {
         }) else {
             return Row;
         };
+        if required {
+            return Required;
+        }
+        // A cast of a column can disappear with a null-safe comparison.
+        // In a projection such as CAST('bad' AS INT) + id, Spark tries
+        // the constant child first, unless a conditional defers it.
+        if !guarded && !foldable && config.execution.enable_ansi_mode {
+            use datafusion_common::tree_node::TreeNodeRecursion::{Continue, Jump, Stop};
+            let check = expr.data.apply(|e| {
+                if TimestampLiterals::conditional(e) {
+                    return Ok(Jump);
+                }
+                if let Expr::Cast(c) = e
+                    && !c.expr.any_column_refs()
+                    && !c.expr.is_volatile()
+                    && !ExprSimplifier::new(context.clone())
+                        .simplify(e.clone())
+                        .is_ok_and(|v| v.as_literal().is_some())
+                {
+                    return Ok(Stop);
+                }
+                Ok(Continue)
+            });
+            if matches!(check, Ok(Stop)) {
+                return Required;
+            }
+        }
         if !foldable
             && !expr
                 .data

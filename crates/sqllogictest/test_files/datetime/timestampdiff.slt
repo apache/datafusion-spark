@@ -1725,6 +1725,80 @@ SELECT timestampdiff('DAY', q, ts) FROM (
     SELECT DISTINCT rand() FROM range(0, 2) r(x) LIMIT 1 OFFSET 1
 );
 
+
+# Spark tests the constant base of a simple CASE against each WHEN in order.
+query error CAST_INVALID_INPUT
+SELECT CASE 2 WHEN 2 THEN timestampdiff('DAY', 'bad', timestamp_micros(0)) ELSE 1 END
+FROM range(0, 0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT CASE 2 WHEN 2 THEN unix_micros(timestampadd('DAY', 'bad', timestamp_micros(0)))
+              ELSE 1 END
+FROM range(0, 0) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT CASE 2 WHEN 2 THEN unix_micros(timestampadd('DAY', 1, 'bad')) ELSE 1 END
+FROM range(0, 0) t(id);
+
+query I
+SELECT CASE 2 WHEN 1 THEN timestampdiff('DAY', 'bad', timestamp_micros(0))
+              WHEN 2 THEN 1 ELSE 2 END
+FROM range(0, 1) t(id);
+----
+1
+
+# A projected expression can have a constant cast that fails before
+# Spark eliminates the null-safe comparison. Use a valid start to isolate the cast.
+query error (CAST_INVALID_INPUT|Cast error)
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', '1970-01-01',
+           CASE WHEN e IS DISTINCT FROM e THEN '1970-01-01' END) END
+FROM (SELECT id, CAST('bad' AS INT) + id AS e FROM range(0, 1) t(id)) x;
+
+query error (CAST_INVALID_INPUT|Cast error)
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', '1970-01-01',
+           CASE WHEN e IS DISTINCT FROM e THEN '1970-01-01' END) END
+FROM (SELECT id, CAST('bad' AS INT) / id AS e FROM range(0, 1) t(id)) x;
+
+query error (CAST_INVALID_INPUT|Cast error)
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', '1970-01-01',
+           CASE WHEN e IS DISTINCT FROM e THEN '1970-01-01' END) END
+FROM (SELECT id, CAST('bad' AS INT) % id AS e FROM range(0, 1) t(id)) x;
+
+query error (CAST_INVALID_INPUT|Cast error)
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', '1970-01-01',
+           CASE WHEN e IS DISTINCT FROM e THEN '1970-01-01' END) END
+FROM (SELECT id, CAST('bad' AS INT) * 2 + id AS e FROM range(0, 1) t(id)) x;
+
+query error (CAST_INVALID_INPUT|Cast error)
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN 'bad' END) END
+FROM (SELECT id, CAST('bad' AS INT) + id AS e FROM range(0, 1) t(id)) x;
+
+query error (CAST_INVALID_INPUT|Cast error|Failed to cast field)
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN '1970-01-01' END) END
+FROM (SELECT id, concat_ws('.', CAST(id AS STRING), NULL, CAST(CAST('bad' AS INT) AS STRING)) AS e
+      FROM range(0, 1) t(id)) x;
+
+query error (CAST_INVALID_INPUT|Cast error|Failed to cast field)
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN '1970-01-01' END) END
+FROM (SELECT id, isnan(CAST(id AS DOUBLE) + CAST('bad' AS DOUBLE)) AS e FROM range(0, 1) t(id)) x;
+
+query error (CAST_INVALID_INPUT|Cast error|Failed to cast field)
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', 'bad',
+           CASE WHEN e IS DISTINCT FROM e THEN '1970-01-01' END) END
+FROM (SELECT id, CAST('bad' AS INT) + ABS(id) AS e FROM range(0, 1) t(id)) x;
+
+# Inside the guard the same expression is never required.
+query I
+SELECT CASE WHEN id = 0 THEN timestampdiff('DAY', '1970-01-01',
+           CASE WHEN (CAST('bad' AS INT) + id) IS DISTINCT FROM (CAST('bad' AS INT) + id)
+                THEN '1970-01-01' END) END
+FROM range(0, 1) t(id);
+----
+NULL
+
 # An EXISTS projection is unused even outside a top-level filter.
 query I
 SELECT 1 WHERE 1 = 0 OR EXISTS (
