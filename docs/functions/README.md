@@ -26,6 +26,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [Hashing Functions](scalar/hashing.md) (4)
 - [Other Functions](scalar/other.md) (6)
 - [JSON Functions](scalar/json.md) (3)
+- [Lambda Functions](scalar/lambda.md) (1)
 - [URL Functions](scalar/url.md) (3)
 - [Variant Functions](scalar/variant.md) (1)
 
@@ -84,6 +85,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [equal_null](scalar/other.md#equal_null)
 - [expm1](scalar/math.md#expm1)
 - [factorial](scalar/math.md#factorial)
+- [filter](scalar/lambda.md#filter)
 - [find_in_set](scalar/string.md#find_in_set)
 - [floor](scalar/math.md#floor)
 - [format_string](scalar/string.md#format_string)

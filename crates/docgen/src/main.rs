@@ -37,15 +37,15 @@ Instead, edit the #[user_doc] attributes on the functions and run the script.
 -->
 ";
 
-/// Name, aliases and documentation of a scalar, aggregate or window function.
+/// Name, aliases and documentation of a scalar, higher-order, aggregate or window function.
 struct FunctionDoc {
     name: String,
     aliases: Vec<String>,
     documentation: Option<Documentation>,
 }
 
-/// Collects [`FunctionDoc`]s from a list of `ScalarUDF`s, `AggregateUDF`s or `WindowUDF`s,
-/// which share these methods but no common trait.
+/// Collects [`FunctionDoc`]s from a list of `ScalarUDF`s, `HigherOrderUDF`s, `AggregateUDF`s or
+/// `WindowUDF`s, which share these methods but no common trait.
 macro_rules! function_docs {
     ($udfs:expr) => {
         $udfs
@@ -93,8 +93,12 @@ fn main() {
     };
     let out_dir = Path::new(&out_dir);
 
-    let scalar: Vec<FunctionDoc> =
+    let mut scalar: Vec<FunctionDoc> =
         function_docs!(datafusion_spark::all_default_scalar_functions());
+    // They return one value per row too, and have a doc section of their own.
+    scalar.extend(function_docs!(
+        datafusion_spark::all_default_higher_order_functions()
+    ));
     let aggregate: Vec<FunctionDoc> =
         function_docs!(datafusion_spark::all_default_aggregate_functions());
     let window: Vec<FunctionDoc> =

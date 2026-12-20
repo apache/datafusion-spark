@@ -188,9 +188,9 @@ mod session_state;
 #[cfg(feature = "core")]
 pub use session_state::SessionStateBuilderSpark;
 
-use datafusion_common::Result;
+use datafusion_common::{DataFusionError, Result};
 use datafusion_expr::registry::FunctionRegistry;
-use datafusion_expr::{AggregateUDF, ScalarUDF, WindowUDF};
+use datafusion_expr::{AggregateUDF, HigherOrderUDF, ScalarUDF, WindowUDF};
 use datafusion_session::TableFunction;
 use log::debug;
 use std::sync::Arc;
@@ -251,6 +251,11 @@ pub fn all_default_scalar_functions() -> Vec<Arc<ScalarUDF>> {
         .collect::<Vec<_>>()
 }
 
+/// Returns all default higher-order functions, which take lambda functions as arguments
+pub fn all_default_higher_order_functions() -> Vec<Arc<HigherOrderUDF>> {
+    function::lambda::higher_order_functions()
+}
+
 /// Returns all default aggregate functions
 pub fn all_default_aggregate_functions() -> Vec<Arc<AggregateUDF>> {
     function::aggregate::functions()
@@ -268,6 +273,9 @@ pub fn all_default_table_functions() -> Vec<Arc<TableFunction>> {
 
 /// Registers all enabled packages with a [`FunctionRegistry`], overriding any existing
 /// functions if there is a name clash.
+///
+/// Higher-order functions are left out if the registry does not support them, which is the
+/// default for [`FunctionRegistry::register_higher_order_function`].
 pub fn register_all(registry: &mut dyn FunctionRegistry) -> Result<()> {
     let scalar_functions: Vec<Arc<ScalarUDF>> = all_default_scalar_functions();
     scalar_functions.into_iter().try_for_each(|udf| {
@@ -277,6 +285,20 @@ pub fn register_all(registry: &mut dyn FunctionRegistry) -> Result<()> {
         }
         Ok(()) as Result<()>
     })?;
+
+    for function in all_default_higher_order_functions() {
+        match registry.register_higher_order_function(function) {
+            Ok(Some(existing)) => {
+                debug!("Overwrite existing higher-order UDF: {}", existing.name());
+            }
+            Ok(None) => {}
+            Err(DataFusionError::NotImplemented(message)) => {
+                debug!("Skip higher-order functions: {message}");
+                break;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 
     let aggregate_functions: Vec<Arc<AggregateUDF>> = all_default_aggregate_functions();
     aggregate_functions.into_iter().try_for_each(|udf| {
@@ -297,4 +319,82 @@ pub fn register_all(registry: &mut dyn FunctionRegistry) -> Result<()> {
     })?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datafusion_expr::planner::ExprPlanner;
+    use datafusion_expr::registry::MemoryFunctionRegistry;
+    use std::collections::HashSet;
+
+    #[test]
+    fn register_all_registers_higher_order_functions() -> Result<()> {
+        let mut registry = MemoryFunctionRegistry::new();
+        register_all(&mut registry)?;
+        for function in all_default_higher_order_functions() {
+            registry.higher_order_function(function.name())?;
+        }
+        Ok(())
+    }
+
+    /// A registry that does not implement `register_higher_order_function`
+    struct NoHigherOrderFunctions(MemoryFunctionRegistry);
+
+    impl FunctionRegistry for NoHigherOrderFunctions {
+        fn udfs(&self) -> HashSet<String> {
+            self.0.udfs()
+        }
+        fn higher_order_function_names(&self) -> HashSet<String> {
+            HashSet::new()
+        }
+        fn udafs(&self) -> HashSet<String> {
+            self.0.udafs()
+        }
+        fn udwfs(&self) -> HashSet<String> {
+            self.0.udwfs()
+        }
+        fn udf(&self, name: &str) -> Result<Arc<ScalarUDF>> {
+            self.0.udf(name)
+        }
+        fn higher_order_function(&self, name: &str) -> Result<Arc<HigherOrderUDF>> {
+            self.0.higher_order_function(name)
+        }
+        fn udaf(&self, name: &str) -> Result<Arc<AggregateUDF>> {
+            self.0.udaf(name)
+        }
+        fn udwf(&self, name: &str) -> Result<Arc<WindowUDF>> {
+            self.0.udwf(name)
+        }
+        fn register_udf(
+            &mut self,
+            udf: Arc<ScalarUDF>,
+        ) -> Result<Option<Arc<ScalarUDF>>> {
+            self.0.register_udf(udf)
+        }
+        fn register_udaf(
+            &mut self,
+            udaf: Arc<AggregateUDF>,
+        ) -> Result<Option<Arc<AggregateUDF>>> {
+            self.0.register_udaf(udaf)
+        }
+        fn register_udwf(
+            &mut self,
+            udwf: Arc<WindowUDF>,
+        ) -> Result<Option<Arc<WindowUDF>>> {
+            self.0.register_udwf(udwf)
+        }
+        fn expr_planners(&self) -> Vec<Arc<dyn ExprPlanner>> {
+            self.0.expr_planners()
+        }
+    }
+
+    #[test]
+    fn register_all_allows_registries_without_higher_order_functions() -> Result<()> {
+        let mut registry = NoHigherOrderFunctions(MemoryFunctionRegistry::new());
+        register_all(&mut registry)?;
+        registry.udf("sha2")?;
+        registry.udaf("collect_list")?;
+        Ok(())
+    }
 }
