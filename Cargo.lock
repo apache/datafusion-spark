@@ -2164,6 +2164,7 @@ name = "datafusion-spark"
 version = "56.1.0"
 dependencies = [
  "arrow",
+ "arrow-buffer",
  "base64",
  "bigdecimal",
  "chrono",
