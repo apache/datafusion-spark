@@ -2,13 +2,139 @@
 # SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 # SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
-# This file was originally created by a porting script from:
-#   https://github.com/lakehq/sail/tree/43b6ed8221de5c4c4adbedbb267ae1351158b43c/crates/sail-spark-connect/tests/gold_data/function
-# This file is part of the implementation of the datafusion-spark function library.
-# For more information, please see:
-#   https://github.com/apache/datafusion/issues/15914
+# The unit tests of `GetJsonObject` have more cases, with escapes and control characters.
 
-## Original Query: SELECT get_json_object('{"a":"b"}', '$.a');
-## PySpark 3.5.5 Result: {'get_json_object({"a":"b"}, $.a)': 'b', 'typeof(get_json_object({"a":"b"}, $.a))': 'string', 'typeof({"a":"b"})': 'string', 'typeof($.a)': 'string'}
-#query
-#SELECT get_json_object('{"a":"b"}'::string, '$.a'::string);
+query T
+SELECT get_json_object('{"a":"b"}', '$.a');
+----
+b
+
+# Fields and elements. `n` is the row number, and `~` stands for a single quote, because Spark
+# 3.5 reads two of them in a string literal as nothing.
+query IT
+SELECT n, get_json_object('{"a":{"b":[1, 2.50, {"c d" : null}],"e":{}}, "f.g":"x", "h":true}', replace(path, '~', chr(39)))
+FROM (VALUES
+    (1, '$'), (2, '$.a'), (3, '$.a.b'), (4, '$.a.b[0]'), (5, '$.a.b[1]'), (6, '$.a.b[2]'), (7, '$.a.b[3]'),
+    (8, '$.a.e'), (9, '$[~f.g~]'), (10, '$.f.g'), (11, '$.h'), (12, '$.a[~b~][0]'), (13, '$.a.b[2][~c d~]'),
+    (14, '$.b'), (15, '$.h.i'), (16, '$[0]'), (17, NULL)
+) AS t(n, path)
+ORDER BY n;
+----
+1 {"a":{"b":[1,2.5,{"c d":null}],"e":{}},"f.g":"x","h":true}
+2 {"b":[1,2.5,{"c d":null}],"e":{}}
+3 [1,2.5,{"c d":null}]
+4 1
+5 2.5
+6 {"c d":null}
+7 NULL
+8 {}
+9 x
+10 NULL
+11 true
+12 1
+13 NULL
+14 NULL
+15 NULL
+16 NULL
+17 NULL
+
+# Wildcards
+query IT
+SELECT n, get_json_object(json, path)
+FROM (VALUES
+    (1, '[{"a":"b"},{"a":"c"}]', '$[*].a'), (2, '[{"a":"b"}]', '$[*].a'), (3, '[{"b":1}]', '$[*].a'),
+    (4, '[[1,2],[3]]', '$[*]'), (5, '[[1,2],[3]]', '$[*][*]'), (6, '[[1,2],[3]]', '$[*][0]'), (7, '[[1],[2]]', '$[0][*]'),
+    (8, '[]', '$[*]'), (9, '{"a":{"b":1}}', '$.*'), (10, '[{"a":["x","y"]},{"a":["z"]}]', '$[*].a[*]'),
+    (11, '{"a":[],"a":[[1]]}', '$.a[*][*]')
+) AS t(n, json, path)
+ORDER BY n;
+----
+1 ["b","c"]
+2 "b"
+3 NULL
+4 [[1,2],[3]]
+5 [1,2,3]
+6 [1,3]
+7 [1]
+8 NULL
+9 NULL
+10 [["x","y"],["z"]]
+11 [] [1]
+
+# Numbers
+query IT
+SELECT n, get_json_object(json, '$')
+FROM (VALUES (1, '1e10'), (2, '-0'), (3, '-0.0'), (4, '123456789012345678901234567890'), (5, '1e999'), (6, '0.00010')) AS t(n, json)
+ORDER BY n;
+----
+1 1.0E10
+2 0
+3 -0.0
+4 123456789012345678901234567890
+5 "Infinity"
+6 1.0E-4
+
+# JSON that is malformed, and that is malformed only after the outermost value
+query IT
+SELECT n, get_json_object(replace(json, '~', chr(39)), '$.a')
+FROM (VALUES
+    (1, '{"a":1'), (2, '{"a":1,"b":}'), (3, '{"a":1,}'), (4, '{a:1}'), (5, '{"a":01}'), (6, '{"a":NaN}'), (7, ''),
+    (8, '{~a~:~b~}'), (9, '{"a":1} garbage'), (10, '{"a":1,"a":2}'), (11, '{"a":null,"a":2}'), (12, NULL)
+) AS t(n, json)
+ORDER BY n;
+----
+1 NULL
+2 NULL
+3 NULL
+4 NULL
+5 NULL
+6 NULL
+7 NULL
+8 b
+9 1
+10 1
+11 2
+12 NULL
+
+# Paths that are not valid, and whitespace in paths
+query IT
+SELECT n, get_json_object('{"a":[1,2]}', replace(path, '~', chr(39)))
+FROM (VALUES
+    (1, 'a'), (2, ''), (3, '$a'), (4, '$.'), (5, '$..a'), (6, '$.a[-1]'), (7, '$.a[0'), (8, '$.a[0 ]'), (9, ' $.a'),
+    (10, '$. a'), (11, '$.a[ 0]'), (12, '$.a[0] '), (13, '$ [~a~]'), (14, '$[~~]')
+) AS t(n, path)
+ORDER BY n;
+----
+1 NULL
+2 NULL
+3 NULL
+4 NULL
+5 NULL
+6 NULL
+7 NULL
+8 NULL
+9 NULL
+10 [1,2]
+11 1
+12 1
+13 [1,2]
+14 NULL
+
+# The path is not parsed if there is no JSON.
+query T
+SELECT get_json_object(CAST(NULL AS STRING), '$[99999999999999999999]');
+----
+NULL
+
+# Errors
+statement error
+SELECT get_json_object('[1]', '$[99999999999999999999]');
+
+statement error requires the "STRING" type
+SELECT get_json_object(1, '$');
+
+statement error requires the "STRING" type
+SELECT get_json_object('1', 1);
+
+statement error
+SELECT get_json_object('1');
