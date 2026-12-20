@@ -10,10 +10,11 @@ use arrow::datatypes::{
     Decimal256Type, Float16Type, Float32Type, Float64Type, Int8Type, Int16Type,
     Int32Type, Int64Type, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
+use arrow_buffer::DivisorI64;
 use datafusion_common::types::{
     NativeType, logical_float32, logical_float64, logical_int32,
 };
-use datafusion_common::{Result, ScalarValue, exec_err, not_impl_err};
+use datafusion_common::{Result, ScalarValue, exec_err, internal_err, not_impl_err};
 use datafusion_expr::{
     Coercion, ColumnarValue, Documentation, ScalarFunctionArgs, ScalarUDFImpl, Signature,
     TypeSignature, TypeSignatureClass, Volatility,
@@ -218,6 +219,48 @@ fn round_float<T: num_traits::Float>(value: T, scale: i32) -> T {
     }
 }
 
+/// Round an integer value to the given scale using precomputed remainder and factor,
+/// so `remainder = value % factor`, consult with `round_integer` for details.
+fn round_integer_using_remainder(
+    value: i64,
+    remainder: i64,
+    factor: i64,
+    scale: i32,
+    enable_ansi_mode: bool,
+) -> Result<i64> {
+    let threshold = factor / 2;
+    let result = if remainder >= threshold {
+        if enable_ansi_mode {
+            value
+                .checked_sub(remainder)
+                .and_then(|v| v.checked_add(factor))
+                .ok_or_else(|| {
+                    (exec_err!("Int64 overflow on round({value}, {scale})")
+                        as Result<(), _>)
+                        .unwrap_err()
+                })?
+        } else {
+            value.wrapping_sub(remainder).wrapping_add(factor)
+        }
+    } else if remainder <= -threshold {
+        if enable_ansi_mode {
+            value
+                .checked_sub(remainder)
+                .and_then(|v| v.checked_sub(factor))
+                .ok_or_else(|| {
+                    (exec_err!("Int64 overflow on round({value}, {scale})")
+                        as Result<(), _>)
+                        .unwrap_err()
+                })?
+        } else {
+            value.wrapping_sub(remainder).wrapping_sub(factor)
+        }
+    } else {
+        value - remainder
+    };
+    Ok(result)
+}
+
 /// Round an integer value to the given scale using HALF_UP rounding mode.
 ///
 /// Only meaningful when `scale` is negative — a non-negative scale leaves
@@ -251,42 +294,12 @@ fn round_integer(value: i64, scale: i32, enable_ansi_mode: bool) -> Result<i64> 
     if scale >= 0 {
         return Ok(value);
     }
-    let abs_scale = (-scale) as u32;
+    let abs_scale = scale.unsigned_abs();
     let Some(factor) = 10_i64.checked_pow(abs_scale) else {
         return Ok(0);
     };
     let remainder = value % factor;
-    let threshold = factor / 2;
-    let result = if remainder >= threshold {
-        if enable_ansi_mode {
-            value
-                .checked_sub(remainder)
-                .and_then(|v| v.checked_add(factor))
-                .ok_or_else(|| {
-                    (exec_err!("Int64 overflow on round({value}, {scale})")
-                        as Result<(), _>)
-                        .unwrap_err()
-                })?
-        } else {
-            value.wrapping_sub(remainder).wrapping_add(factor)
-        }
-    } else if remainder <= -threshold {
-        if enable_ansi_mode {
-            value
-                .checked_sub(remainder)
-                .and_then(|v| v.checked_sub(factor))
-                .ok_or_else(|| {
-                    (exec_err!("Int64 overflow on round({value}, {scale})")
-                        as Result<(), _>)
-                        .unwrap_err()
-                })?
-        } else {
-            value.wrapping_sub(remainder).wrapping_sub(factor)
-        }
-    } else {
-        value - remainder
-    };
-    Ok(result)
+    round_integer_using_remainder(value, remainder, factor, scale, enable_ansi_mode)
 }
 
 // ---------------------------------------------------------------------------
@@ -391,9 +404,24 @@ macro_rules! impl_integer_array_round {
     ($array:expr, $arrow_type:ty, $scale:expr, $enable_ansi_mode:expr) => {{
         let array = $array.as_primitive::<$arrow_type>();
         type Native = <$arrow_type as arrow::datatypes::ArrowPrimitiveType>::Native;
+        if $scale >= 0 {
+            return Ok(ColumnarValue::Array(Arc::clone($array)));
+        }
+        let abs_scale = $scale.unsigned_abs();
+        let Some(factor) = 10_i64.checked_pow(abs_scale) else {
+            // return a zero array
+            let zeros: PrimitiveArray<$arrow_type> = array.unary(|_| Native::ZERO);
+            return Ok(ColumnarValue::Array(Arc::new(zeros)));
+        };
+        let Some(divisor) = DivisorI64::new(factor) else {
+            return internal_err!("Could not create divisor for factor {factor}");
+        };
         let result: PrimitiveArray<$arrow_type> = if $enable_ansi_mode {
             array.try_unary(|x| {
-                let v = round_integer(x as i64, $scale, true)?;
+                let (_, remainder) = divisor.wrapping_div_rem(x as i64);
+                let v = round_integer_using_remainder(
+                    x as i64, remainder, factor, $scale, true,
+                )?;
                 Native::try_from(v).map_err(|_| {
                     (exec_err!(
                         "{} overflow on round({x}, {})",
@@ -404,7 +432,11 @@ macro_rules! impl_integer_array_round {
                 })
             })?
         } else {
-            array.unary(|x| round_integer(x as i64, $scale, false).unwrap() as Native)
+            array.unary(|x| {
+                let (_, remainder) = divisor.wrapping_div_rem(x as i64);
+                round_integer_using_remainder(x as i64, remainder, factor, $scale, false)
+                    .unwrap() as Native
+            })
         };
         Ok(ColumnarValue::Array(Arc::new(result)))
     }};
