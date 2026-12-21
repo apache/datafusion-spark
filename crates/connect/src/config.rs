@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+// SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+//! Spark's settings, as the client sees them.
+
+use std::collections::BTreeMap;
+
+use std::sync::Arc;
+
+use datafusion::execution::SessionState;
+use datafusion::prelude::SessionContext;
+
+/// Spark's defaults for the settings Spark Connect clients read.
+const DEFAULTS: &[(&str, &str)] = &[
+    ("spark.sql.session.timeZone", "UTC"),
+    ("spark.sql.sources.default", "parquet"),
+    ("spark.sql.ansi.enabled", "true"),
+    ("spark.sql.timestampType", "TIMESTAMP_LTZ"),
+    // Above this size, clients upload a local relation as an artifact, which this server does
+    // not support, instead of sending it in the plan.
+    ("spark.sql.session.localRelationCacheThreshold", "67108864"),
+    // Spark 4.2 clients read this one too.
+    ("spark.sql.session.localRelationSizeLimit", "3221225472"),
+    ("spark.sql.session.localRelationChunkSizeRows", "10000"),
+    ("spark.sql.session.localRelationChunkSizeBytes", "16777216"),
+    (
+        "spark.sql.session.localRelationBatchOfChunksSizeBytes",
+        "1073741824",
+    ),
+    ("spark.sql.repl.eagerEval.enabled", "false"),
+    ("spark.sql.repl.eagerEval.maxNumRows", "20"),
+    ("spark.sql.repl.eagerEval.truncate", "20"),
+    ("spark.sql.pyspark.inferNestedDictAsStruct.enabled", "false"),
+    (
+        "spark.sql.pyspark.legacy.inferArrayTypeFromFirstElement.enabled",
+        "false",
+    ),
+    (
+        "spark.sql.pyspark.legacy.inferMapTypeFromFirstPair.enabled",
+        "false",
+    ),
+    ("spark.sql.execution.pandas.inferPandasDictAsMap", "false"),
+    (
+        "spark.sql.execution.pandas.convertToArrowArraySafely",
+        "true",
+    ),
+    ("spark.sql.execution.pandas.structHandlingMode", "legacy"),
+    ("spark.sql.execution.arrow.useLargeVarTypes", "false"),
+    (
+        "spark.sql.execution.arrow.pyspark.selfDestruct.enabled",
+        "false",
+    ),
+    ("spark.sql.execution.pythonUDF.arrow.enabled", "false"),
+    ("spark.sql.execution.pythonUDTF.arrow.enabled", "false"),
+    ("spark.sql.execution.pyspark.binaryAsBytes", "true"),
+    ("spark.sql.pyspark.jvmStacktrace.enabled", "false"),
+    ("spark.sql.connect.serverStacktrace.enabled", "false"),
+];
+
+/// Spark settings with a DataFusion setting of the same meaning.
+const DATAFUSION_KEYS: &[(&str, &str)] = &[
+    (
+        "spark.sql.ansi.enabled",
+        "datafusion.execution.enable_ansi_mode",
+    ),
+    (
+        "spark.sql.session.timeZone",
+        "datafusion.execution.time_zone",
+    ),
+];
+
+/// The DataFusion setting with the same meaning as the Spark setting `key`.
+fn datafusion_key(key: &str) -> Option<&'static str> {
+    DATAFUSION_KEYS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, d)| *d)
+}
+
+/// Spark's default for `key`.
+fn default(key: &str) -> Option<String> {
+    DEFAULTS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v.to_string())
+}
+
+/// The Spark settings of a session that DataFusion has no equivalent of, kept with the session's
+/// DataFusion settings so that planning can read them.
+#[derive(Debug, Default, Clone)]
+pub struct SparkSettings {
+    values: BTreeMap<String, String>,
+}
+
+impl SparkSettings {
+    fn of(state: &SessionState) -> Option<Arc<Self>> {
+        state.config().get_extension::<Self>()
+    }
+
+    /// The value of `key` in the session of `state`, or its default.
+    pub fn get(state: &SessionState, key: &str) -> Option<String> {
+        Self::of(state)
+            .and_then(|s| s.values.get(key).cloned())
+            .or_else(|| default(key))
+    }
+}
+
+/// A session's settings, as `spark.conf` reads and writes them: DataFusion's own, and the
+/// session's [`SparkSettings`].
+pub struct SessionConf;
+
+impl SessionConf {
+    /// Gives the session of `ctx` its Spark settings.
+    pub fn init(ctx: &SessionContext) {
+        let settings = SparkSettings::default();
+        ctx.state_ref()
+            .write()
+            .config_mut()
+            .set_extension(Arc::new(settings));
+    }
+
+    /// A setting with a DataFusion equivalent is read from DataFusion, so that it also sees
+    /// SQL's `SET`, which sets the DataFusion option.
+    pub fn get(ctx: &SessionContext, key: &str) -> Option<String> {
+        let state = ctx.state_ref();
+        let state = state.read();
+        let datafusion = |key: &str| {
+            state
+                .config_options()
+                .entries()
+                .into_iter()
+                .find(|e| e.key == key)
+                .and_then(|e| e.value)
+                .filter(|v| !v.is_empty())
+        };
+        match datafusion_key(key) {
+            Some(df_key) => datafusion(df_key).or_else(|| default(key)),
+            None => SparkSettings::get(&state, key).or_else(|| datafusion(key)),
+        }
+    }
+
+    pub fn set(ctx: &SessionContext, key: &str, value: &str) -> Result<(), String> {
+        let df_key = datafusion_key(key).unwrap_or(key);
+        let result = ctx
+            .state_ref()
+            .write()
+            .config_mut()
+            .options_mut()
+            .set(df_key, value);
+        match result {
+            Ok(()) if df_key != key => Ok(()),
+            Err(e) if df_key.starts_with("datafusion.") => Err(e.to_string()),
+            // Spark's own settings that DataFusion has no equivalent of are kept in the session's
+            // `SparkSettings`, for the client to read back and for planning.
+            _ => {
+                Self::update(ctx, |values| {
+                    values.insert(key.to_string(), value.to_string());
+                });
+                Ok(())
+            }
+        }
+    }
+
+    /// Returns `key` to Spark's default.
+    pub fn unset(ctx: &SessionContext, key: &str) {
+        if let (Some(df_key), Some(value)) = (datafusion_key(key), default(key)) {
+            // Spark's defaults are valid values of the DataFusion options.
+            let _ = ctx
+                .state_ref()
+                .write()
+                .config_mut()
+                .options_mut()
+                .set(df_key, &value);
+        }
+        Self::update(ctx, |values| {
+            values.remove(key);
+        });
+    }
+
+    fn update(ctx: &SessionContext, change: impl FnOnce(&mut BTreeMap<String, String>)) {
+        let state = ctx.state_ref();
+        let mut state = state.write();
+        let config = state.config_mut();
+        let mut settings = config
+            .get_extension::<SparkSettings>()
+            .map(|s| s.as_ref().clone())
+            .unwrap_or_default();
+        change(&mut settings.values);
+        config.set_extension(Arc::new(settings));
+    }
+
+    pub fn all(ctx: &SessionContext, prefix: Option<&str>) -> Vec<(String, String)> {
+        let state = ctx.state_ref();
+        let state = state.read();
+        let mut all: BTreeMap<String, String> = DEFAULTS
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        for e in state.config_options().entries() {
+            all.insert(e.key, e.value.unwrap_or_default());
+        }
+        if let Some(s) = SparkSettings::of(&state) {
+            all.extend(s.values.clone());
+        }
+        drop(state);
+        for (key, _) in DATAFUSION_KEYS {
+            if let Some(value) = Self::get(ctx, key) {
+                all.insert(key.to_string(), value);
+            }
+        }
+        all.into_iter()
+            .filter(|(k, _)| prefix.is_none_or(|p| k.starts_with(p)))
+            .collect()
+    }
+}
