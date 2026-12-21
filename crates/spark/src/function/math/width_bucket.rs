@@ -298,12 +298,15 @@ macro_rules! width_bucket_kernel_impl {
                     }
                 }
 
-                let width = (h - l) / (buckets as f64);
-                if width == 0.0 || !width.is_finite() {
+                let span = (h - l).abs();
+                if span == 0.0 || !span.is_finite() {
                     b.append_null();
                     continue;
                 }
-                let mut bucket = ((x - l) / width).floor() as i64 + 1;
+                // Multiply before dividing, in Spark's order. Dividing by a
+                // precomputed bucket width rounds differently, e.g. 0.3 / 0.1.
+                let dist = if asc { x - l } else { l - x };
+                let mut bucket = ((buckets as f64) * dist / span).floor() as i64 + 1;
                 if bucket < 1 {
                     bucket = 1;
                 }
@@ -446,12 +449,14 @@ fn bucket_from_f64(
         }
     }
 
-    let width = (h - l) / (num_buckets as f64);
-    if width == 0.0 || !width.is_finite() {
+    let span = (h - l).abs();
+    if span == 0.0 || !span.is_finite() {
         return None;
     }
 
-    let mut bucket = ((x - l) / width).floor() as i64 + 1;
+    // Multiply before dividing, in Spark's order.
+    let dist = if ascending { x - l } else { l - x };
+    let mut bucket = ((num_buckets as f64) * dist / span).floor() as i64 + 1;
     if bucket < 1 {
         bucket = 1;
     }
@@ -617,6 +622,32 @@ mod tests {
         assert!(out.is_null(0));
     }
 
+    #[test]
+    fn test_width_bucket_f64_boundary_multiplies_before_dividing() {
+        // 0.3 / (1.0 / 10) is 2.9999999999999996, but Spark computes
+        // 10 * 0.3 / 1.0 = 3.0, so these values land one bucket higher.
+        let v = f64_array(&[0.2, 0.3, 0.6, 0.7]);
+        let lo = f64_array(&[0.0; 4]);
+        let hi = f64_array(&[1.0; 4]);
+        let n = i64_array_all(4, 10);
+
+        let out = width_bucket_kern(&[v, lo, hi, n]).unwrap();
+        let out = out.as_primitive::<Int64Type>();
+        assert_eq!(out.values(), &[3, 4, 7, 8]);
+    }
+
+    #[test]
+    fn test_width_bucket_f64_boundary_descending_range() {
+        let v = f64_array(&[0.8, 0.7, 0.4, 0.3]);
+        let lo = f64_array(&[1.0; 4]);
+        let hi = f64_array(&[0.0; 4]);
+        let n = i64_array_all(4, 10);
+
+        let out = width_bucket_kern(&[v, lo, hi, n]).unwrap();
+        let out = out.as_primitive::<Int64Type>();
+        assert_eq!(out.values(), &[2, 4, 7, 8]);
+    }
+
     // --- Duration(Microsecond) ----------------------------------------------
 
     #[test]
@@ -656,6 +687,18 @@ mod tests {
     }
 
     #[test]
+    fn test_width_bucket_interval_ym_boundary() {
+        // 14 * 9 / 18 = 7.0 exactly, so the value is in bucket 8.
+        let v = ym_array(&[9]);
+        let lo = ym_array(&[0]);
+        let hi = ym_array(&[18]);
+        let n = i64_array_all(1, 14);
+
+        let out = width_bucket_kern(&[v, lo, hi, n]).unwrap();
+        assert_eq!(out.as_primitive::<Int64Type>().values(), &[8]);
+    }
+
+    #[test]
     fn test_width_bucket_interval_ym_desc() {
         let v = ym_array(&[11, 12, 0, -1, 13]);
         let lo = ym_array(&[12; 5]);
@@ -679,6 +722,18 @@ mod tests {
         let out = width_bucket_kern(&[v, lo, hi, n]).unwrap();
         let out = out.as_primitive::<Int64Type>();
         assert_eq!(out.values(), &[1, 6, 12, 13, 13]);
+    }
+
+    #[test]
+    fn test_width_bucket_interval_mdn_months_only_boundary() {
+        // Goes through `bucket_from_f64`: 14 * 9 / 18 = 7.0 exactly, so bucket 8.
+        let v = mdn_array(&[(9, 0, 0), (9, 0, 0)]);
+        let lo = mdn_array(&[(0, 0, 0), (18, 0, 0)]);
+        let hi = mdn_array(&[(18, 0, 0), (0, 0, 0)]);
+        let n = i64_array_all(2, 14);
+
+        let out = width_bucket_kern(&[v, lo, hi, n]).unwrap();
+        assert_eq!(out.as_primitive::<Int64Type>().values(), &[8, 8]);
     }
 
     #[test]
