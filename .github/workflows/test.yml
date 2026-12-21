@@ -23,3 +23,9 @@ jobs:
       # Unit tests and doctests. `--all-features` includes the `core` feature,
       # which gates `SessionStateBuilderSpark` and its tests.
       - run: cargo test -p datafusion-spark --all-features
+      # The Spark SQL parser and planner. `core` gates the `SessionContext`
+      # integration and the end-to-end tests.
+      - run: cargo test -p datafusion-spark-sql --all-features
+      # The Spark Connect server, driven by a gRPC client.
+      - run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+      - run: cargo test -p datafusion-spark-connect
