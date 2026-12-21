@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use super::fdlibm;
 use crate::function::implicit_cast::{SparkInputType, SparkInputTypes};
 use arrow::array::{ArrayRef, AsArray, Float64Array};
 use arrow::datatypes::{DataType, Float64Type};
@@ -112,6 +113,6 @@ fn log1p_or_null(value: f64) -> Option<f64> {
     if value <= -1.0 {
         None
     } else {
-        Some(value.ln_1p())
+        Some(fdlibm::log1p(value))
     }
 }

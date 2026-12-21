@@ -12,6 +12,7 @@ pub mod ceil;
 pub mod divide;
 pub mod expm1;
 pub mod factorial;
+mod fdlibm;
 pub mod floor;
 pub mod greatest_least;
 pub mod hex;
