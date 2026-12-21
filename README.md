@@ -67,6 +67,8 @@ for more.
 - `crates/sqllogictest` – SQL logic tests for the Spark functions
 - `crates/cli` – `datafusion-spark-cli`, a SQL shell with the Spark functions registered
   (`cargo run -p datafusion-spark-cli`)
+- `crates/connect` – `datafusion-spark-connect`, a Spark Connect server, so PySpark can run
+  queries on DataFusion (`cargo run -p datafusion-spark-connect --example server`)
 - `.ai/skills` – agent skills for working on this repository (see `AGENTS.md`)
 
 ## Building and testing
