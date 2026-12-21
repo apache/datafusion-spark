@@ -294,6 +294,17 @@ class TranslateTest(unittest.TestCase):
             r.translate("SELECT arrow_cast(1, 'Timestamp(s)')", "utc"), "SELECT timestamp_seconds(1)"
         )
 
+    def test_spark_subscript(self):
+        for sql, expected in {
+            "SELECT spark_subscript(array(1, 2), 0)": "SELECT (array(1, 2))[0]",
+            "SELECT spark_subscript(spark_subscript(a, 0), spark_cast(1, 'int'))":
+                "SELECT ((a)[0])[CAST(1 AS int)]",
+        }.items():
+            with self.subTest(sql=sql):
+                self.assertEqual(r.translate(sql), expected)
+        with self.assertRaises(r.Skip):
+            r.translate("SELECT spark_subscript(a)")
+
     def test_spark_cast(self):
         cases = {
             "SELECT spark_cast(arrow_cast(1, 'Int8'), 'timestamp')":

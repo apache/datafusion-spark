@@ -536,12 +536,12 @@ fn list_element(data_type: &DataType) -> Option<&DataType> {
 }
 
 /// Spark's `FractionalType`: FLOAT, DOUBLE and DECIMAL.
-fn is_fractional(data_type: &DataType) -> bool {
+pub(crate) fn is_fractional(data_type: &DataType) -> bool {
     data_type.is_floating() || data_type.is_decimal()
 }
 
 /// Spark's `DatetimeType`: DATE, TIMESTAMP, TIMESTAMP_NTZ and TIME.
-fn is_datetime(data_type: &DataType) -> bool {
+pub(crate) fn is_datetime(data_type: &DataType) -> bool {
     matches!(
         data_type,
         DataType::Date32
@@ -559,7 +559,7 @@ fn is_calendar_interval(data_type: &DataType) -> bool {
 
 /// Spark's `AtomicType`: every type except NULL, arrays, maps, structs and
 /// `CalendarIntervalType`. The year-month and day-time interval types are atomic.
-fn is_atomic(data_type: &DataType) -> bool {
+pub(crate) fn is_atomic(data_type: &DataType) -> bool {
     matches!(
         data_type,
         DataType::Boolean

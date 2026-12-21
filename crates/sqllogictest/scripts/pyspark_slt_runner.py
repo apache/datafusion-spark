@@ -787,7 +787,8 @@ def rewrite_casts(sql: str, time_zone: str = "UTC") -> str:
     with a Spark CAST, or raise Skip.
 
     `spark_cast` is this crate's emulation of Spark's CAST, and its second
-    argument is already a Spark type name.
+    argument is already a Spark type name. `spark_subscript(base, index)` is
+    its emulation of Spark's `base[index]`, and is replaced with that.
     """
     tokens = _tokenize(sql)
     out = []
@@ -798,7 +799,7 @@ def rewrite_casts(sql: str, time_zone: str = "UTC") -> str:
         open_index = _next_significant(tokens, i + 1)
         if not (
             kind == "word"
-            and name in ("arrow_cast", "spark_cast")
+            and name in ("arrow_cast", "spark_cast", "spark_subscript")
             and open_index < len(tokens)
             and tokens[open_index][1] == "("
         ):
@@ -807,6 +808,15 @@ def rewrite_casts(sql: str, time_zone: str = "UTC") -> str:
             continue
         close = _matching_paren(tokens, open_index)
         args = _call_args(tokens, open_index, close)
+        if name == "spark_subscript":
+            if len(args) != 2:
+                raise Skip("spark_subscript without exactly two arguments")
+            base, index = (
+                rewrite_casts("".join(t for _, t in arg), time_zone).strip() for arg in args
+            )
+            out.append(f"({base})[{index}]")
+            i = close + 1
+            continue
         type_string = _type_string(name, args)
         arg_sql = rewrite_casts("".join(t for _, t in args[0]), time_zone).strip()
         if name == "arrow_cast":

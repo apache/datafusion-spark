@@ -1,0 +1,153 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# Tests for spark_subscript, which is Spark's base[index] for an array or a map.
+# The PySpark runner runs spark_subscript(x, i) as (x)[i].
+# Expected values verified with pyspark==4.2.0.
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+
+###
+### Arrays: 0-based, and out of bounds is NULL with ANSI mode off
+###
+
+query IIIII
+SELECT spark_subscript(array(1, 2, 3), 0), spark_subscript(array(1, 2, 3), 2), spark_subscript(array(1, 2, 3), 3), spark_subscript(array(1, 2, 3), -1), spark_subscript(array(1, 2, 3), -2);
+----
+1 3 NULL NULL NULL
+
+query II
+SELECT spark_subscript(array(1, 2, 3), CAST(1 AS TINYINT)) AS a, spark_subscript(array(1, 2, 3), CAST(1 AS BIGINT)) AS b;
+----
+2 2
+
+# A BIGINT index keeps its low 32 bits
+query I
+SELECT spark_subscript(array(1, 2, 3), 4294967297L);
+----
+2
+
+query III
+SELECT spark_subscript(array(1, 2, 3), NULL) AS a, spark_subscript(array(1, 2, 3), CAST(NULL AS INT)) AS b, spark_subscript(CAST(NULL AS ARRAY<INT>), 9);
+----
+NULL NULL NULL
+
+query I
+SELECT spark_subscript(spark_subscript(array(array(1, 2), array(3)), 0), 1);
+----
+2
+
+query II
+SELECT spark_subscript(a, 1), spark_subscript(a, i) FROM (VALUES
+  (1, array(1, 2, 3), CAST(0 AS INT)),
+  (2, array(4), CAST(1 AS INT)),
+  (3, CAST(NULL AS ARRAY<INT>), CAST(0 AS INT)),
+  (4, array(5, NULL), CAST(NULL AS INT)),
+  (5, array(6, 7), CAST(-1 AS INT))) AS t(id, a, i) ORDER BY id;
+----
+2 1
+NULL NULL
+NULL NULL
+NULL NULL
+7 NULL
+
+query T
+SELECT spark_subscript(array('a', 'b'), i) FROM (VALUES (CAST(0 AS INT)), (CAST(1 AS INT)), (CAST(2 AS INT))) AS t(i) ORDER BY i;
+----
+a
+b
+NULL
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The second parameter of `spark_subscript` requires the "INTEGRAL" type, however it has the type "STRING"
+SELECT spark_subscript(array(1, 2, 3), '1');
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\]
+SELECT spark_subscript(array(1, 2, 3), CAST(1 AS DOUBLE));
+
+query error \[INVALID_EXTRACT_BASE_FIELD_TYPE\]
+SELECT spark_subscript('abc', 0);
+
+###
+### Maps: the key is cast to the key type of the map
+###
+
+query III
+SELECT spark_subscript(map_from_arrays(array('a', 'b'), array(1, 2)), 'b'), spark_subscript(map_from_arrays(array('a', 'b'), array(1, 2)), 'z'), spark_subscript(map_from_arrays(array('a', 'b'), array(1, 2)), NULL);
+----
+2 NULL NULL
+
+query TTTT
+SELECT spark_subscript(map_from_arrays(array(CAST(1 AS INT)), array('x')), '1') AS a, spark_subscript(map_from_arrays(array(CAST(1 AS INT)), array('x')), CAST(1 AS BIGINT)) AS b, spark_subscript(map_from_arrays(array(CAST(1 AS INT)), array('x')), CAST(1.5 AS DOUBLE)) AS c, spark_subscript(map_from_arrays(array('1'), array('x')), CAST(1 AS INT)) AS d;
+----
+x x x x
+
+query TT
+SELECT spark_subscript(map_from_arrays(array(CAST(1.10 AS DECIMAL(3, 2))), array('x')), CAST(1.1 AS DECIMAL(2, 1))), spark_subscript(map_from_arrays(array(DATE '2020-01-01'), array('x')), '2020-01-01');
+----
+x x
+
+query TT
+SELECT spark_subscript(map_from_arrays(array(CAST(0.0 AS DOUBLE)), array('x')), CAST('-0.0' AS DOUBLE)), spark_subscript(map_from_arrays(array(CAST('NaN' AS DOUBLE)), array('x')), CAST('NaN' AS DOUBLE));
+----
+x x
+
+query I
+SELECT spark_subscript(m, k) FROM (VALUES
+  (1, map_from_arrays(array('a', 'b'), array(1, 2)), 'b'),
+  (2, map_from_arrays(array('c'), array(3)), 'a'),
+  (3, CAST(NULL AS MAP<STRING, INT>), 'a'),
+  (4, map_from_arrays(array('d'), array(4)), CAST(NULL AS STRING))) AS t(id, m, k) ORDER BY id;
+----
+2
+NULL
+NULL
+NULL
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The second parameter of `spark_subscript` requires the "INT" type, however it has the type "BOOLEAN"
+SELECT spark_subscript(map_from_arrays(array(CAST(1 AS INT)), array('x')), true);
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\]
+SELECT spark_subscript(map_from_arrays(array(named_struct('a', CAST(1 AS INT))), array('x')), named_struct('a', CAST(1 AS BIGINT)));
+
+###
+### ANSI mode
+###
+
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query I
+SELECT spark_subscript(array(1, 2, 3), 0);
+----
+1
+
+query error \[INVALID_ARRAY_INDEX\] The index 3 is out of bounds\. The array has 3 elements\.
+SELECT spark_subscript(array(1, 2, 3), 3);
+
+query error \[INVALID_ARRAY_INDEX\] The index -1 is out of bounds\.
+SELECT spark_subscript(array(1, 2, 3), -1);
+
+query error \[INVALID_ARRAY_INDEX\]
+SELECT spark_subscript(a, 1) FROM (VALUES (array(1, 2)), (array(3))) AS t(a);
+
+query II
+SELECT spark_subscript(CAST(NULL AS ARRAY<INT>), 9), spark_subscript(array(1, 2, 3), CAST(NULL AS INT));
+----
+NULL NULL
+
+# A missing map key is NULL in ANSI mode too
+query I
+SELECT spark_subscript(map_from_arrays(array('a'), array(1)), 'z');
+----
+NULL
+
+# With ANSI mode on, the field types of a struct key can be cast
+query T
+SELECT spark_subscript(map_from_arrays(array(named_struct('a', CAST(1 AS INT))), array('x')), named_struct('a', CAST(1 AS BIGINT)));
+----
+x
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;

@@ -21,9 +21,12 @@ Part of the [datafusion-spark function reference](../README.md).
 - [array_position](#array_position)
 - [array_remove](#array_remove)
 - [array_repeat](#array_repeat)
+- [element_at](#element_at)
 - [shuffle](#shuffle)
 - [size](#size)
 - [slice](#slice)
+- [spark_subscript](#spark_subscript)
+- [try_element_at](#try_element_at)
 
 ## `array`
 
@@ -181,6 +184,31 @@ array_repeat(element, count)
 NULL
 ```
 
+## `element_at`
+
+Returns the element of an array at a 1-based index, or the value of a map for a key. The DataFusion built-in `element_at` only accepts a map, and returns a list of the matching value. A negative index counts from the end of the array, and an index of 0 is an error. An index past either end of the array is an error if `datafusion.execution.enable_ansi_mode` is on, and returns NULL if it is off. A key that is not in the map returns NULL in both modes. For floating point keys, also inside arrays and structs, NaN is equal to NaN and -0.0 is equal to 0.0. The map key and the key are cast to their tightest common type: numbers widen, and a date widens to a timestamp. Other combinations are an error, for example a string and a number, or two different decimals.
+
+```sql
+element_at(array, index)
+element_at(map, key)
+```
+
+### Arguments
+
+- **array**: Array or map expression. NULL returns NULL.
+- **index**: For an array, an index of any integer type (cast to INT). For a map, the key to look up. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT element_at(array(1, 2, 3), 2);
+2
+> SELECT element_at(array(1, 2, 3), -1);
+3
+> SELECT element_at(map_from_arrays(array(1, 2), array('a', 'b')), 2);
+b
+```
+
 ## `shuffle`
 
 Returns a random permutation of the array. DataFusion has no built-in `shuffle`. NULL elements are kept and shuffled with the others, and a NULL array returns NULL. With a `seed`, the order is the same on every run. It comes from a different random number generator than Spark's, so it does not match Spark's order for the same seed.
@@ -249,4 +277,49 @@ slice(x, start, length)
 [3, 4]
 > SELECT slice(array(1, 2, 3, 4), 100, 2);
 []
+```
+
+## `spark_subscript`
+
+Returns `base[index]` as Spark does: the element of an array at a 0-based index, or the value of a map for a key. Spark has no function of this name. It is for planners that plan Spark's `[]` syntax, as DataFusion's own `[]` is 1-based. An array index that is negative or past the end is an error if `datafusion.execution.enable_ansi_mode` is on, and returns NULL if it is off. A BIGINT index is truncated to an INT, as in Spark. A key that is not in the map returns NULL in both modes. Unlike in `element_at`, the key is cast to the key type of the map, so a string finds a numeric key. For floating point keys, also inside arrays and structs, NaN is equal to NaN and -0.0 is equal to 0.0.
+
+```sql
+spark_subscript(base, index)
+```
+
+### Arguments
+
+- **base**: Array or map expression. NULL returns NULL.
+- **index**: For an array, an index of any integer type. For a map, the key to look up. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT spark_subscript(array(1, 2, 3), 0);
+1
+> SELECT spark_subscript(map_from_arrays(array(1, 2), array('a', 'b')), '2');
+b
+```
+
+## `try_element_at`
+
+Returns the element of an array at a 1-based index, or the value of a map for a key, like `element_at`, but an index past either end of the array returns NULL whatever the ANSI mode setting. An index of 0 is still an error. DataFusion has no built-in `try_element_at`.
+
+```sql
+try_element_at(array, index)
+try_element_at(map, key)
+```
+
+### Arguments
+
+- **array**: Array or map expression. NULL returns NULL.
+- **index**: For an array, an index of any integer type (cast to INT). For a map, the key to look up. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT try_element_at(array(1, 2, 3), 2);
+2
+> SELECT try_element_at(array(1, 2, 3), 4);
+NULL
 ```

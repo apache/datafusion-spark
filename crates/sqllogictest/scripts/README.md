@@ -150,6 +150,7 @@ Spark parses most of the SQL as written. The runner makes only these changes:
   `FLOAT8` to `DOUBLE` and `TEXT` to `STRING`
 - `column1`, `column2`, ... become `col1`, `col2`, ..., which is how Spark names
   `VALUES` columns
+- `spark_subscript(x, i)`, this crate's emulation of Spark's `[]`, becomes `(x)[i]`
 - `spark_cast(x, 'type')`, this crate's emulation of Spark's `CAST`, becomes
   `CAST(x AS type)`
 - `arrow_cast(x, 'Type')` becomes `CAST(x AS type)` when the Arrow type has the
