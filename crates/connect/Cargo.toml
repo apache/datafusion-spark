@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+[package]
+name = "datafusion-spark-connect"
+description = "A Spark Connect server for Apache DataFusion"
+version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+authors = { workspace = true }
+readme = "README.md"
+keywords = ["arrow", "datafusion", "spark", "spark-connect"]
+categories = ["database-implementations"]
+documentation = "https://docs.rs/datafusion-spark-connect"
+license = { workspace = true }
+edition = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+name = "datafusion_spark_connect"
+
+[dependencies]
+datafusion = { workspace = true, default-features = true }
+datafusion-spark = { path = "../spark", features = ["core", "sql"] }
+datafusion-spark-sql = { path = "../sql", features = ["core"] }
+futures = "0.3"
+log = { workspace = true }
+prost = "0.14"
+prost-types = "0.14"
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = "0.1"
+tonic = "0.14"
+tonic-prost = "0.14"
+uuid = { version = "1", features = ["v4"] }
+
+[build-dependencies]
+tonic-prost-build = "0.14"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal"] }
+tokio-stream = { version = "0.1", features = ["net"] }
