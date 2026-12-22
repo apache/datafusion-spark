@@ -107,6 +107,10 @@ name = "floor"
 
 [[bench]]
 harness = false
+name = "round"
+
+[[bench]]
+harness = false
 name = "from_utc_timestamp"
 
 [[bench]]
