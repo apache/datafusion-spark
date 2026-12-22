@@ -15,6 +15,7 @@ categories = ["database-implementations"]
 documentation = "https://docs.rs/datafusion-spark-connect"
 license = { workspace = true }
 edition = { workspace = true }
+rust-version = { workspace = true }
 
 [lints]
 workspace = true
@@ -29,4 +30,5 @@ tonic = "0.14"
 tonic-prost = "0.14"
 
 [build-dependencies]
+protox = "0.10"
 tonic-prost-build = "0.14"
