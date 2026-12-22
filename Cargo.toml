@@ -20,7 +20,8 @@ rust-version = "1.95.0"
 version = "56.1.0"
 
 [workspace.dependencies]
-arrow = { version = "60.0.0", features = ["prettyprint", "chrono-tz"] }
+arrow = { version = "60.2.0", features = ["prettyprint", "chrono-tz"] }
+arrow-buffer = { version = "60.2.0" }
 bigdecimal = "0.4.8"
 chrono = { version = "0.4.45", default-features = false }
 criterion = "0.8"

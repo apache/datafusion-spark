@@ -615,3 +615,167 @@ SELECT round(true);
 # round(timestamp) should fail
 query error Error during planning: Function 'round' failed to match any signature
 SELECT round(CAST('2023-01-01T00:00:00' AS timestamp));
+
+# -------------------------------------------------------------------
+# Array path for integers (precomputed divisor)
+# Literal arguments take the scalar path, so these tests read table columns.
+# Rows 1-7 round at the threshold, both signs and zero. Row 8 holds each
+# type's maximum and row 9 each type's minimum. Row 10 is all NULL.
+# Row 11 holds a UInt32 above i32::MAX. Spark has no unsigned types, so the
+# unsigned results are DataFusion's own.
+# -------------------------------------------------------------------
+
+statement ok
+CREATE TABLE round_int (id int, t tinyint, s smallint, i int, v bigint, u bigint unsigned, w int unsigned) AS VALUES
+  (1, 25, 25, 25, 25, NULL, NULL),
+  (2, 35, 35, 35, 35, NULL, NULL),
+  (3, -25, -25, -25, -25, NULL, NULL),
+  (4, -35, -35, -35, -35, NULL, NULL),
+  (5, 24, 24, 24, 24, NULL, NULL),
+  (6, -24, -24, -24, -24, NULL, NULL),
+  (7, 0, 0, 0, 0, NULL, NULL),
+  (8, 127, 32767, 2147483647, 9223372036854775807, 18446744073709551615, 4294967295),
+  (9, -128, -32768, -2147483648, -9223372036854775807 - 1, NULL, 0),
+  (10, NULL, NULL, NULL, NULL, NULL, NULL),
+  (11, NULL, NULL, NULL, 1500000000000000000, NULL, 3000000005),
+  (12, NULL, NULL, NULL, -1500000000000000000, NULL, NULL);
+
+# Legacy mode: rows 8 and 9 wrap after rounding in i64
+query IIIII rowsort
+SELECT id, round(t, -1), round(s, -1), round(i, -1), round(v, -1) FROM round_int;
+----
+1 30 30 30 30
+10 NULL NULL NULL NULL
+11 NULL NULL NULL 1500000000000000000
+12 NULL NULL NULL -1500000000000000000
+2 40 40 40 40
+3 -30 -30 -30 -30
+4 -40 -40 -40 -40
+5 20 20 20 20
+6 -20 -20 -20 -20
+7 0 0 0 0
+8 -126 -32766 -2147483646 -9223372036854775806
+9 126 32766 2147483646 9223372036854775806
+
+# 10^9 is the largest factor that fits in i32, and every i32 rounds to 0 at -10.
+# TINYINT checks the same boundary with a factor that fits in the type and one that doesn't
+query IIIII rowsort
+SELECT id, round(t, -2), round(t, -3), round(i, -9), round(i, -10) FROM round_int;
+----
+1 0 0 0 0
+10 NULL NULL NULL NULL
+11 NULL NULL NULL NULL
+12 NULL NULL NULL NULL
+2 0 0 0 0
+3 0 0 0 0
+4 0 0 0 0
+5 0 0 0 0
+6 0 0 0 0
+7 0 0 0 0
+8 100 0 2000000000 0
+9 -100 0 -2000000000 0
+
+# UInt32 rounds in i64, so a value above i32::MAX keeps its magnitude.
+# The UInt32 maximum rounds to 4294967300, which wraps to 4
+query II rowsort
+SELECT id, round(w, -1) FROM round_int WHERE id IN (8, 9, 11);
+----
+11 3000000010
+8 4
+9 0
+
+# 10^18 is the largest factor that fits in i64. 10^19 and 10^2147483648 overflow,
+# so the result is a zero array with nulls kept. Rows 8 and 9 are left out: at -19
+# Spark wraps them, or fails in ANSI mode (#527)
+query IIII rowsort
+SELECT id, round(v, -18), round(v, -19), round(v, CAST(-2147483648 AS int)) FROM round_int WHERE id NOT IN (8, 9);
+----
+1 0 0 0
+10 NULL NULL NULL
+11 2000000000000000000 0 0
+12 -2000000000000000000 0 0
+2 0 0 0
+3 0 0 0
+4 0 0 0
+5 0 0 0
+6 0 0 0
+7 0 0 0
+
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query IIIII rowsort
+SELECT id, round(t, -1), round(s, -1), round(i, -1), round(v, -1) FROM round_int WHERE id NOT IN (8, 9);
+----
+1 30 30 30 30
+10 NULL NULL NULL NULL
+11 NULL NULL NULL 1500000000000000000
+12 NULL NULL NULL -1500000000000000000
+2 40 40 40 40
+3 -30 -30 -30 -30
+4 -40 -40 -40 -40
+5 20 20 20 20
+6 -20 -20 -20 -20
+7 0 0 0 0
+
+query II rowsort
+SELECT id, round(v, -18) FROM round_int WHERE id IN (8, 9);
+----
+8 9000000000000000000
+9 -9000000000000000000
+
+# The i32 boundary gives the same results in ANSI mode: no value overflows
+query IIIII rowsort
+SELECT id, round(t, -2), round(t, -3), round(i, -9), round(i, -10) FROM round_int;
+----
+1 0 0 0 0
+10 NULL NULL NULL NULL
+11 NULL NULL NULL NULL
+12 NULL NULL NULL NULL
+2 0 0 0 0
+3 0 0 0 0
+4 0 0 0 0
+5 0 0 0 0
+6 0 0 0 0
+7 0 0 0 0
+8 100 0 2000000000 0
+9 -100 0 -2000000000 0
+
+query II rowsort
+SELECT id, round(w, -1) FROM round_int WHERE id IN (9, 11);
+----
+11 3000000010
+9 0
+
+# Scale 0 and a positive scale return the input unchanged, including UInt64
+# values above i64::MAX, which used to fail the narrowing check in ANSI mode
+query IIIII rowsort
+SELECT id, round(v, 0), round(v, 2), round(u, 0), round(u, 2) FROM round_int WHERE id IN (8, 9, 10);
+----
+10 NULL NULL NULL NULL
+8 9223372036854775807 9223372036854775807 18446744073709551615 18446744073709551615
+9 -9223372036854775808 -9223372036854775808 NULL NULL
+
+query error DataFusion error: Execution error: Int64 overflow on round
+SELECT round(v, -1) FROM round_int WHERE id = 8;
+
+query error DataFusion error: Execution error: Int64 overflow on round
+SELECT round(v, -1) FROM round_int WHERE id = 9;
+
+query error DataFusion error: Execution error: Int8Type overflow on round
+SELECT round(t, -1) FROM round_int;
+
+query error DataFusion error: Execution error: Int16Type overflow on round
+SELECT round(s, -1) FROM round_int;
+
+query error DataFusion error: Execution error: Int32Type overflow on round
+SELECT round(i, -1) FROM round_int;
+
+query error DataFusion error: Execution error: UInt32Type overflow on round
+SELECT round(w, -1) FROM round_int WHERE id = 8;
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+
+statement ok
+DROP TABLE round_int;

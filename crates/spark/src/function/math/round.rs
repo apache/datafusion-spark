@@ -5,15 +5,17 @@
 use std::sync::Arc;
 
 use arrow::array::*;
+use arrow::compute::{max, min};
 use arrow::datatypes::{
     ArrowNativeTypeOp, DataType, Decimal32Type, Decimal64Type, Decimal128Type,
     Decimal256Type, Float16Type, Float32Type, Float64Type, Int8Type, Int16Type,
     Int32Type, Int64Type, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
+use arrow_buffer::{DivisorI32, DivisorI64};
 use datafusion_common::types::{
     NativeType, logical_float32, logical_float64, logical_int32,
 };
-use datafusion_common::{Result, ScalarValue, exec_err, not_impl_err};
+use datafusion_common::{Result, ScalarValue, exec_err, internal_err, not_impl_err};
 use datafusion_expr::{
     Coercion, ColumnarValue, Documentation, ScalarFunctionArgs, ScalarUDFImpl, Signature,
     TypeSignature, TypeSignatureClass, Volatility,
@@ -251,7 +253,7 @@ fn round_integer(value: i64, scale: i32, enable_ansi_mode: bool) -> Result<i64> 
     if scale >= 0 {
         return Ok(value);
     }
-    let abs_scale = (-scale) as u32;
+    let abs_scale = scale.unsigned_abs();
     let Some(factor) = 10_i64.checked_pow(abs_scale) else {
         return Ok(0);
     };
@@ -383,16 +385,48 @@ fn round_decimal<V: ArrowNativeTypeOp>(
     })
 }
 
+/// Whether every value of `array` rounds at `scale` without overflowing its type.
+///
+/// Rounding is monotonic, so checking the minimum and the maximum is enough.
+/// A value that doesn't fit in `i64` counts as overflow.
+fn rounds_without_overflow<T>(array: &PrimitiveArray<T>, scale: i32) -> bool
+where
+    T: ArrowNumericType,
+    T::Native: TryFrom<i64>,
+    i64: TryFrom<T::Native>,
+{
+    [min(array), max(array)].into_iter().flatten().all(|v| {
+        i64::try_from(v)
+            .ok()
+            .and_then(|v| round_integer(v, scale, true).ok())
+            .is_some_and(|r| T::Native::try_from(r).is_ok())
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Macros for array dispatch
 // ---------------------------------------------------------------------------
 
 macro_rules! impl_integer_array_round {
-    ($array:expr, $arrow_type:ty, $scale:expr, $enable_ansi_mode:expr) => {{
+    ($array:expr, $arrow_type:ty, $wide:ty, $divisor:ident, $scale:expr, $enable_ansi_mode:expr) => {{
         let array = $array.as_primitive::<$arrow_type>();
         type Native = <$arrow_type as arrow::datatypes::ArrowPrimitiveType>::Native;
-        let result: PrimitiveArray<$arrow_type> = if $enable_ansi_mode {
-            array.try_unary(|x| {
+        if $scale >= 0 {
+            return Ok(ColumnarValue::Array(Arc::clone($array)));
+        }
+
+        let abs_scale = $scale.unsigned_abs();
+        // Every `i32` is below half of 10^10, the smallest factor that overflows `i32`.
+        // That doesn't hold for `i64` at scale -19 (#527).
+        let Some(factor) = <$wide>::checked_pow(10, abs_scale) else {
+            let zeros: PrimitiveArray<$arrow_type> = array.unary(|_| Native::ZERO);
+            return Ok(ColumnarValue::Array(Arc::new(zeros)));
+        };
+
+        if $enable_ansi_mode && !rounds_without_overflow(array, $scale) {
+            // The min or max overflows,
+            // so return an error pointing to the first overflowing row
+            let result: PrimitiveArray<$arrow_type> = array.try_unary(|x| {
                 let v = round_integer(x as i64, $scale, true)?;
                 Native::try_from(v).map_err(|_| {
                     (exec_err!(
@@ -402,10 +436,29 @@ macro_rules! impl_integer_array_round {
                     ) as Result<(), _>)
                         .unwrap_err()
                 })
-            })?
-        } else {
-            array.unary(|x| round_integer(x as i64, $scale, false).unwrap() as Native)
+            })?;
+            return Ok(ColumnarValue::Array(Arc::new(result)));
+        }
+
+        let Some(divisor) = $divisor::new(factor) else {
+            return internal_err!("Could not create divisor for factor {factor}");
         };
+
+        let threshold = factor / 2;
+        // Legacy mode wraps, and in ANSI mode no row overflows,
+        // so use branchless vectorisable rounding.
+        let result: PrimitiveArray<$arrow_type> = array.unary(move |x| {
+            let x = x as $wide;
+            let (_, remainder) = divisor.wrapping_div_rem(x);
+            let step = if remainder >= threshold {
+                factor
+            } else if remainder <= -threshold {
+                -factor
+            } else {
+                0
+            };
+            (x - remainder).wrapping_add(step) as Native
+        });
         Ok(ColumnarValue::Array(Arc::new(result)))
     }};
 }
@@ -450,30 +503,86 @@ fn spark_round(args: &[ColumnarValue], enable_ansi_mode: bool) -> Result<Columna
 
             // Integer types
             DataType::Int8 => {
-                impl_integer_array_round!(array, Int8Type, scale, enable_ansi_mode)
+                impl_integer_array_round!(
+                    array,
+                    Int8Type,
+                    i32,
+                    DivisorI32,
+                    scale,
+                    enable_ansi_mode
+                )
             }
             DataType::Int16 => {
-                impl_integer_array_round!(array, Int16Type, scale, enable_ansi_mode)
+                impl_integer_array_round!(
+                    array,
+                    Int16Type,
+                    i32,
+                    DivisorI32,
+                    scale,
+                    enable_ansi_mode
+                )
             }
             DataType::Int32 => {
-                impl_integer_array_round!(array, Int32Type, scale, enable_ansi_mode)
+                impl_integer_array_round!(
+                    array,
+                    Int32Type,
+                    i32,
+                    DivisorI32,
+                    scale,
+                    enable_ansi_mode
+                )
             }
             DataType::Int64 => {
-                impl_integer_array_round!(array, Int64Type, scale, enable_ansi_mode)
+                impl_integer_array_round!(
+                    array,
+                    Int64Type,
+                    i64,
+                    DivisorI64,
+                    scale,
+                    enable_ansi_mode
+                )
             }
 
             // Unsigned integer types
             DataType::UInt8 => {
-                impl_integer_array_round!(array, UInt8Type, scale, enable_ansi_mode)
+                impl_integer_array_round!(
+                    array,
+                    UInt8Type,
+                    i32,
+                    DivisorI32,
+                    scale,
+                    enable_ansi_mode
+                )
             }
             DataType::UInt16 => {
-                impl_integer_array_round!(array, UInt16Type, scale, enable_ansi_mode)
+                impl_integer_array_round!(
+                    array,
+                    UInt16Type,
+                    i32,
+                    DivisorI32,
+                    scale,
+                    enable_ansi_mode
+                )
             }
             DataType::UInt32 => {
-                impl_integer_array_round!(array, UInt32Type, scale, enable_ansi_mode)
+                impl_integer_array_round!(
+                    array,
+                    UInt32Type,
+                    i64,
+                    DivisorI64,
+                    scale,
+                    enable_ansi_mode
+                )
             }
             DataType::UInt64 => {
-                impl_integer_array_round!(array, UInt64Type, scale, enable_ansi_mode)
+                impl_integer_array_round!(
+                    array,
+                    UInt64Type,
+                    i64,
+                    DivisorI64,
+                    scale,
+                    enable_ansi_mode
+                )
             }
 
             // Float types

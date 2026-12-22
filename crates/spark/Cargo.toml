@@ -37,6 +37,7 @@ name = "datafusion_spark"
 
 [dependencies]
 arrow = { workspace = true }
+arrow-buffer = { workspace = true }
 base64 = "0.23"
 bigdecimal = { workspace = true }
 chrono = { workspace = true }
@@ -103,6 +104,10 @@ name = "sha2"
 [[bench]]
 harness = false
 name = "floor"
+
+[[bench]]
+harness = false
+name = "round"
 
 [[bench]]
 harness = false
