@@ -149,6 +149,54 @@ NULL NULL NULL
 statement ok
 DROP TABLE unix_floor_us;
 
+# Nanosecond columns cover all three divisors (10^3, 10^6 and 10^9)
+statement ok
+CREATE TABLE unix_floor_ns AS SELECT arrow_cast(column1, 'Timestamp(Nanosecond, None)') AS ts FROM (VALUES
+  (-1), (-999), (-1000), (-1001), (-999999999), (-1000000000), (-1000000001),
+  (0), (999), (1000), (1000000001),
+  (-9223372036854775807 - 1), (9223372036854775807), (NULL)
+);
+
+query IIII
+SELECT CAST(ts AS BIGINT), unix_micros(ts), unix_millis(ts), unix_seconds(ts) FROM unix_floor_ns;
+----
+-1 -1 -1 -1
+-999 -1 -1 -1
+-1000 -1 -1 -1
+-1001 -2 -1 -1
+-999999999 -1000000 -1000 -1
+-1000000000 -1000000 -1000 -1
+-1000000001 -1000001 -1001 -2
+0 0 0 0
+999 0 0 0
+1000 1 0 0
+1000000001 1000000 1000 1
+-9223372036854775808 -9223372036854776 -9223372036855 -9223372037
+9223372036854775807 9223372036854775 9223372036854 9223372036
+NULL NULL NULL NULL
+
+statement ok
+DROP TABLE unix_floor_ns;
+
+# Millisecond columns to seconds
+statement ok
+CREATE TABLE unix_floor_ms AS SELECT arrow_cast(column1, 'Timestamp(Millisecond, None)') AS ts FROM (VALUES
+  (-1), (-1000), (-1001), (999), (1000), (NULL)
+);
+
+query II
+SELECT CAST(ts AS BIGINT), unix_seconds(ts) FROM unix_floor_ms;
+----
+-1 -1
+-1000 -1
+-1001 -2
+999 0
+1000 1
+NULL NULL
+
+statement ok
+DROP TABLE unix_floor_ms;
+
 # Same results when the expressions are constant-folded
 query II
 SELECT
