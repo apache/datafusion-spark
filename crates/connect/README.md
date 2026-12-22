@@ -11,7 +11,7 @@ clients can run queries on DataFusion. For now the crate has only the Spark Conn
 
 ## The protocol
 
-`proto/spark/connect` has the `.proto` files of Spark 4.1.1, from
+`proto/spark/connect` has the `.proto` files of Spark 4.2.0, from
 [`sql/connect/common/src/main/protobuf/spark/connect`][protos], unchanged.
 `example_plugins.proto` is left out because it is only for Spark's tests. `build.rs` parses
 them with [`protox`], so building the crate doesn't need `protoc`, and compiles them with
@@ -22,4 +22,4 @@ To move to a newer Spark, copy the files of that release over these and rebuild.
 [Spark Connect]: https://spark.apache.org/docs/latest/spark-connect-overview.html
 [Apache DataFusion]: https://datafusion.apache.org
 [`protox`]: https://github.com/andrewhickman/protox
-[protos]: https://github.com/apache/spark/tree/v4.1.1/sql/connect/common/src/main/protobuf/spark/connect
+[protos]: https://github.com/apache/spark/tree/v4.2.0/sql/connect/common/src/main/protobuf/spark/connect
