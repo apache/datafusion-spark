@@ -4,17 +4,18 @@
 
 use std::sync::Arc;
 
+use crate::function::implicit_cast::{SparkInputType, SparkInputTypes};
 use crate::function::nullability::{SparkNullability, spark_nullability};
 use arrow::array::{
     Array, ArrayRef, AsArray, Date32Array, Date32Builder, StringArrayType,
 };
 use arrow::datatypes::{DataType, Date32Type, FieldRef};
 use chrono::{Datelike, Weekday};
-use datafusion_common::types::{NativeType, logical_date, logical_string};
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::{Result, ScalarValue, exec_err, internal_err};
 use datafusion_expr::{
-    Coercion, ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs,
-    ScalarUDFImpl, Signature, TypeSignatureClass, Volatility,
+    ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
+    ScalarUDFImpl, Signature, Volatility,
 };
 use datafusion_macros::user_doc;
 
@@ -30,7 +31,7 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant_always_n
     description = "Returns the first date after `start_date` that falls on `day_of_week`. \
         The result is always later than `start_date`: if `start_date` is already that day, \
         the date one week later is returned. DataFusion has no built-in `next_day`. \
-        Strings and timestamps are cast to DATE first. \
+        A TIMESTAMP `start_date` is cast to DATE in the session time zone (`datafusion.execution.time_zone`, UTC when unset), and a STRING is cast to DATE. \
         Returns NULL if either input is NULL, or if `day_of_week` is not a recognized day name \
         (including names padded with whitespace) when ANSI mode is disabled. Spark raises an \
         `[ILLEGAL_DAY_OF_WEEK]` error for an unrecognized day name when ANSI mode is enabled.",
@@ -56,7 +57,7 @@ NULL
 )]
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkNextDay {
-    signature: Signature,
+    input_types: SparkInputTypes,
 }
 
 impl Default for SparkNextDay {
@@ -68,26 +69,11 @@ impl Default for SparkNextDay {
 impl SparkNextDay {
     pub fn new() -> Self {
         Self {
-            // Spark casts the start date to DATE, so STRING and TIMESTAMP are accepted
-            signature: Signature::coercible(
-                vec![
-                    Coercion::new_implicit(
-                        TypeSignatureClass::Native(logical_date()),
-                        vec![
-                            TypeSignatureClass::Native(logical_string()),
-                            TypeSignatureClass::Timestamp,
-                        ],
-                        NativeType::Date,
-                    ),
-                    Coercion::new_implicit(
-                        TypeSignatureClass::Native(logical_string()),
-                        // Preserve the previous Exact signature's weekday-to-string coercion.
-                        vec![TypeSignatureClass::Any],
-                        NativeType::String,
-                    ),
-                ],
-                Volatility::Immutable,
-            ),
+            input_types: SparkInputTypes::new(
+                vec![SparkInputType::Date, SparkInputType::String],
+                Volatility::Stable,
+            )
+            .with_spark_casts(),
         }
     }
 }
@@ -98,7 +84,16 @@ impl ScalarUDFImpl for SparkNextDay {
     }
 
     fn signature(&self) -> &Signature {
-        &self.signature
+        self.input_types.signature()
+    }
+
+    fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+        self.input_types.coerce(self.name(), arg_types)
+    }
+
+    fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
+        let input_types = self.input_types.with_config(config)?;
+        Some(ScalarUDF::from(Self { input_types }))
     }
 
     fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
@@ -117,10 +112,13 @@ impl ScalarUDFImpl for SparkNextDay {
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
         let enable_ansi_mode = args.config_options.execution.enable_ansi_mode;
-        let [date, day_of_week] = args.args.as_slice() else {
+        let args = self
+            .input_types
+            .cast_args(args.args, &args.config_options)?;
+        let [date, day_of_week] = args.as_slice() else {
             return exec_err!(
                 "Spark `next_day` function requires 2 arguments, got {}",
-                args.args.len()
+                args.len()
             );
         };
 
@@ -147,7 +145,7 @@ impl ScalarUDFImpl for SparkNextDay {
                     }
                     _ => exec_err!(
                         "Spark `next_day` function: first arg must be date, second arg must be string. Got {:?}",
-                        args.args
+                        args
                     ),
                 }
             }
@@ -193,7 +191,7 @@ impl ScalarUDFImpl for SparkNextDay {
                     }
                     _ => exec_err!(
                         "Spark `next_day` function: first arg must be date, second arg must be string. Got {:?}",
-                        args.args
+                        args
                     ),
                 }
             }
@@ -243,7 +241,7 @@ impl ScalarUDFImpl for SparkNextDay {
                     }
                     _ => exec_err!(
                         "Spark `next_day` function: first arg must be date, second arg must be string. Got {:?}",
-                        args.args
+                        args
                     ),
                 }
             }

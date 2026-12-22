@@ -28,6 +28,7 @@ use arrow::compute::{CastOptions, cast_with_options};
 use arrow::datatypes::{DataType, Int64Type, TimeUnit, TimestampMicrosecondType};
 use arrow::temporal_conversions::MICROSECONDS;
 use arrow::util::display::FormatOptions;
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::{
     Result, ScalarValue, exec_datafusion_err, internal_err, not_impl_err,
 };
@@ -75,6 +76,22 @@ impl SparkCastOptions {
             eval_mode,
             timezone: None,
             missing_timezone_reason: None,
+        }
+    }
+
+    /// The options of a Spark session: its ANSI mode
+    /// (`datafusion.execution.enable_ansi_mode`) and its time zone
+    /// (`datafusion.execution.time_zone`, UTC when unset).
+    pub fn from_config(config: &ConfigOptions) -> Self {
+        let timezone = config
+            .execution
+            .time_zone
+            .as_ref()
+            .map_or("UTC", |tz| tz.as_str());
+        let options = Self::new(EvalMode::from_config(config));
+        match SparkTimeZone::parse(timezone) {
+            Ok(timezone) => options.with_timezone(timezone),
+            Err(e) => options.without_timezone_because(e.to_string()),
         }
     }
 

@@ -71,15 +71,32 @@ SELECT date_add(CAST(NULL AS date), CAST(NULL AS int));
 ----
 NULL
 
-# Spark implicitly casts a string to DATE (https://github.com/apache/datafusion-spark/issues/41)
-# xfail spark: Spark implicitly casts a string argument to DATE/TIMESTAMP, invalid strings give NULL (https://github.com/apache/datafusion-spark/issues/41)
-statement error Failed to coerce arguments to satisfy a call to 'date_add' function
+# A STRING is cast to DATE
+query D
 SELECT date_add('2024-01-01', CAST(1 AS INT));
+----
+2024-01-02
 
-# An integer literal is BIGINT here and INT in Spark, where this works (https://github.com/apache/datafusion-spark/issues/97)
-# xfail spark: An integer literal is BIGINT here and INT in Spark (https://github.com/apache/datafusion-spark/issues/97)
-statement error Failed to coerce arguments to satisfy a call to 'date_add' function
+# An integer literal is BIGINT here and INT in Spark. Both are cast to the INT
+# that Spark declares.
+query D
 SELECT date_add(DATE '2024-01-01', 1);
+----
+2024-01-02
+
+# A STRING num_days is cast to INT
+query D
+SELECT date_add(DATE '2024-01-01', '2');
+----
+2024-01-03
+
+# Spark does not cast a fractional num_days to INT: date_add and date_sub are not
+# ImplicitCastInputTypes
+statement error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The second parameter of `date_add` requires the \("INT" or "SMALLINT" or "TINYINT"\) type, however it has the type "DECIMAL\(2,1\)"
+SELECT date_add(DATE '2024-01-01', CAST(1.5 AS DECIMAL(2,1)));
+
+statement error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The second parameter of `date_add` requires the \("INT" or "SMALLINT" or "TINYINT"\) type, however it has the type "DOUBLE"
+SELECT date_add(DATE '2024-01-01', CAST(1.5 AS DOUBLE));
 
 # date_add is null-intolerant, as in Spark: a NULL argument makes every row NULL
 query D

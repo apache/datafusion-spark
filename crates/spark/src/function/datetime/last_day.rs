@@ -4,15 +4,18 @@
 
 use std::sync::Arc;
 
+use super::date_part_name::date_input_types;
+use crate::function::implicit_cast::SparkInputTypes;
 use crate::function::nullability::{SparkNullability, spark_nullability};
 use arrow::array::{ArrayRef, AsArray, Date32Array};
 use arrow::datatypes::{DataType, Date32Type, FieldRef};
 use chrono::{Datelike, Duration, NaiveDate};
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::utils::take_function_args;
 use datafusion_common::{Result, ScalarValue, exec_datafusion_err, internal_err};
 use datafusion_expr::{
-    ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDFImpl,
-    Signature, Volatility,
+    ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
+    ScalarUDFImpl, Signature,
 };
 use datafusion_macros::user_doc;
 
@@ -26,7 +29,7 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
     doc_section(label = "Time and Date Functions"),
     description = "Returns the last day of the month that `date` falls in, taking leap years into account. \
         DataFusion has no built-in `last_day`. Returns NULL if `date` is NULL. \
-        The input must be a DATE; strings and timestamps are not implicitly cast as they are in Spark ([#41](https://github.com/apache/datafusion-spark/issues/41)).",
+        A TIMESTAMP `date` is cast to DATE in the session time zone (`datafusion.execution.time_zone`, UTC when unset), and a STRING is cast to DATE.",
     syntax_example = "last_day(date)",
     sql_example = r#"```sql
 > SELECT last_day(DATE '2009-01-12');
@@ -36,11 +39,14 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
 > SELECT last_day(NULL::DATE);
 NULL
 ```"#,
-    argument(name = "date", description = "DATE expression. NULL returns NULL.")
+    argument(
+        name = "date",
+        description = "DATE expression, or a TIMESTAMP or STRING that is cast to DATE. NULL returns NULL."
+    )
 )]
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkLastDay {
-    signature: Signature,
+    input_types: SparkInputTypes,
 }
 
 impl Default for SparkLastDay {
@@ -52,7 +58,7 @@ impl Default for SparkLastDay {
 impl SparkLastDay {
     pub fn new() -> Self {
         Self {
-            signature: Signature::exact(vec![DataType::Date32], Volatility::Immutable),
+            input_types: date_input_types(),
         }
     }
 }
@@ -63,7 +69,16 @@ impl ScalarUDFImpl for SparkLastDay {
     }
 
     fn signature(&self) -> &Signature {
-        &self.signature
+        self.input_types.signature()
+    }
+
+    fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+        self.input_types.coerce(self.name(), arg_types)
+    }
+
+    fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
+        let input_types = self.input_types.with_config(config)?;
+        Some(ScalarUDF::from(Self { input_types }))
     }
 
     fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
@@ -81,7 +96,9 @@ impl ScalarUDFImpl for SparkLastDay {
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        let ScalarFunctionArgs { args, .. } = args;
+        let args = self
+            .input_types
+            .cast_args(args.args, &args.config_options)?;
         let [arg] = take_function_args("last_day", args)?;
         match arg {
             ColumnarValue::Scalar(ScalarValue::Date32(days)) => {

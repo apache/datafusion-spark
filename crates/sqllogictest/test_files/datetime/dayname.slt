@@ -132,25 +132,21 @@ SELECT dayname(arrow_cast('2024-05-20 23:59:59', 'Timestamp(Microsecond, None)')
 ----
 Mon
 
-# A timestamp with a time zone is cast to a date in its own time zone. With
-# the default UTC session time zone this matches Spark.
+# A timestamp with a time zone is cast to a date in the session time zone,
+# which is UTC by default.
 query T
 SELECT dayname(arrow_cast('2024-05-21T02:00:00Z', 'Timestamp(Microsecond, Some("UTC"))'));
 ----
 Tue
 
-# Spark casts a timestamp to a date in the session time zone, so in
-# America/New_York the instant 2024-05-21T02:00:00Z is a Monday. DataFusion
-# uses the timestamp's own time zone (UTC) and returns Tue. Session time zone
-# aware timestamp to date casting is tracked by
-# https://github.com/apache/datafusion-spark/issues/88
+# In America/New_York the instant 2024-05-21T02:00:00Z is a Monday
 statement ok
 set datafusion.execution.time_zone = 'America/New_York';
 
-# query T
-# SELECT dayname(arrow_cast('2024-05-21T02:00:00Z', 'Timestamp(Microsecond, Some("UTC"))'));
-# ----
-# Mon
+query T
+SELECT dayname(arrow_cast('2024-05-21T02:00:00Z', 'Timestamp(Microsecond, Some("UTC"))'));
+----
+Mon
 
 statement ok
 reset datafusion.execution.time_zone;
@@ -170,8 +166,8 @@ NULL
 Sun
 
 # Spark raises DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE for an integer
-statement error Function 'dayname' requires Date, but received Int32
+statement error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `dayname` requires the "DATE" type, however it has the type "INT"
 SELECT dayname(CAST(1 AS INT));
 
-statement error 'dayname' does not support zero arguments
+statement error \[WRONG_NUM_ARGS\.WITHOUT_SUGGESTION\] The `dayname` requires 1 parameters but the actual number is 0
 SELECT dayname();
