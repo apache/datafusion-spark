@@ -43,6 +43,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [shiftleft](#shiftleft)
 - [shiftright](#shiftright)
 - [shiftrightunsigned](#shiftrightunsigned)
+- [sqrt](#sqrt)
 - [unhex](#unhex)
 - [width_bucket](#width_bucket)
 
@@ -673,6 +674,27 @@ shiftrightunsigned(expr, n)
 2
 > SELECT shiftrightunsigned(-16::int, 3);
 536870910
+```
+
+## `sqrt`
+
+Returns the square root of `expr` as a DOUBLE, as `java.lang.Math.sqrt` does: a negative value returns NaN, not an error, and `-0.0` returns `-0.0`. Numeric arguments are cast to DOUBLE. Returns NULL if the input is NULL.
+
+```sql
+sqrt(expr)
+```
+
+### Arguments
+
+- **expr**: Numeric expression, cast to DOUBLE. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT sqrt(4);
+2.0
+> SELECT sqrt(-1);
+NaN
 ```
 
 ## `unhex`
