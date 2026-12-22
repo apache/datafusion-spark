@@ -6,10 +6,11 @@ use std::sync::{Arc, LazyLock};
 
 use crate::function::nullability::SparkNullability;
 use arrow::datatypes::{DataType, FieldRef, Int64Type, TimeUnit};
+use arrow_buffer::DivisorI64;
 use datafusion_common::cast::as_int64_array;
 use datafusion_common::types::logical_date;
 use datafusion_common::utils::take_function_args;
-use datafusion_common::{Result, ScalarValue, internal_err};
+use datafusion_common::{Result, ScalarValue, internal_datafusion_err, internal_err};
 use datafusion_doc::DocSection;
 use datafusion_expr::simplify::{ExprSimplifyResult, SimplifyContext};
 use datafusion_expr::{
@@ -252,10 +253,20 @@ NULL
                     ticks.map(|ticks| ticks.div_euclid(divisor)),
                 )))
             }
-            ColumnarValue::Array(ticks) => Ok(ColumnarValue::Array(Arc::new(
-                as_int64_array(&ticks)?
-                    .unary::<_, Int64Type>(|ticks| ticks.div_euclid(divisor)),
-            ))),
+            ColumnarValue::Array(ticks) => {
+                let divisor = DivisorI64::new(divisor).ok_or_else(|| {
+                    internal_datafusion_err!("Could not create divisor")
+                })?;
+
+                Ok(ColumnarValue::Array(Arc::new(
+                    as_int64_array(&ticks)?.unary::<_, Int64Type>(move |ticks| {
+                        let (q, r) = divisor.wrapping_div_rem(ticks);
+                        // subtract 1 if the remainder is negative, to floor instead of truncate
+                        let round_down = i64::from(r < 0);
+                        q - round_down
+                    }),
+                )))
+            }
             other => internal_err!("Expected Int64 ticks, got {other:?}"),
         }
     }
