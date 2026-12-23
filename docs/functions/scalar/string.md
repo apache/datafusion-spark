@@ -38,6 +38,8 @@ Part of the [datafusion-spark function reference](../README.md).
 - [substr](#substr)
 - [substring](#substring)
 - [translate](#translate)
+- [ucase](#ucase)
+- [upper](#upper)
 
 ## `ascii`
 
@@ -546,3 +548,44 @@ A1B2C3
 > SELECT translate('translate', 'rnlt', '12');
 1a2sae
 ```
+
+## `ucase`
+
+_Alias of [upper](#upper)._
+
+## `upper`
+
+Returns `str` with every character converted to uppercase, using the full Unicode case mapping on code points, so the output can be longer than the input (`ß` becomes `SS`). ASCII-only input takes a per-byte fast path. NULL returns NULL, and an empty string returns an empty string. Unlike DataFusion's `upper`, other atomic values (integers, decimals, booleans, binary, dates and times) are cast to a string first, so `upper(123)` is `123`, and `ucase` is an alias. FLOAT, DOUBLE, TIMESTAMP and interval inputs, and decimals with a scale above 6, are not accepted: DataFusion's cast to a string formats them differently from Spark (see apache/datafusion-spark#88). Binary input is decoded as UTF-8, replacing invalid byte sequences with U+FFFD, like `make_valid_utf8`. The mapping follows the locale-insensitive root rules, not Turkish rules, so `i` becomes `I` and `İ` stays `İ`. The case mapping follows the Rust standard library Unicode tables.
+
+```sql
+upper(str)
+```
+
+### Arguments
+
+- **str**: String expression. Other atomic values are cast to a string first, except FLOAT, DOUBLE, TIMESTAMP and interval inputs, and decimals with a scale above 6, which are rejected. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT upper('SparkSql');
+SPARKSQL
+> SELECT ucase('SparkSql');
+SPARKSQL
+> SELECT upper('ß');
+SS
+> SELECT upper('ςαλατα');
+ΣΑΛΑΤΑ
+> SELECT upper(NULL);
+NULL
+```
+
+### Alternative Syntax
+
+```sql
+ucase(str)
+```
+
+### Aliases
+
+- ucase

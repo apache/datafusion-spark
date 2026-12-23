@@ -27,6 +27,7 @@ pub mod space;
 pub mod substring;
 pub mod to_binary;
 pub mod translate;
+pub mod upper;
 
 use datafusion_expr::ScalarUDF;
 use datafusion_functions::make_udf_function;
@@ -56,6 +57,7 @@ make_udf_function!(quote::SparkQuote, quote);
 make_udf_function!(to_binary::SparkToBinary, to_binary);
 make_udf_function!(to_binary::SparkTryToBinary, try_to_binary);
 make_udf_function!(translate::SparkTranslate, translate);
+make_udf_function!(upper::SparkUpper, upper);
 
 pub mod expr_fn {
     use datafusion_functions::export_functions;
@@ -172,6 +174,7 @@ pub mod expr_fn {
         "Replaces each character of input found in from with the character at the same position in to, deleting characters past the end of to.",
         input from to
     ));
+    export_functions!((upper, "Converts a string to uppercase.", str));
 }
 
 pub fn functions() -> Vec<Arc<ScalarUDF>> {
@@ -200,5 +203,6 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
         to_binary(),
         try_to_binary(),
         translate(),
+        upper(),
     ]
 }
