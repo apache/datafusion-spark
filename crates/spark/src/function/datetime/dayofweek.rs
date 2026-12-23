@@ -29,34 +29,41 @@ const MILLISECONDS_PER_DAY: i64 = 86_400_000;
 /// which is defined for every `Int`. Epoch day 0 (1970-01-01) is a Thursday, so
 /// `+ 4` moves Sunday to 0 before the shift to 1-based. The day is an `i64` so
 /// that a `Date64` outside the `Date32` range still has a day of the week.
+/// Epoch days are either Date32 values or Date64 milliseconds divided by the
+/// number of milliseconds per day, so adding four cannot overflow.
 #[inline]
 pub(super) fn day_of_week(days: i64) -> i32 {
-    ((days.rem_euclid(7) + 4) % 7 + 1) as i32
+    ((days + 4).rem_euclid(7) + 1) as i32
 }
 
 /// Spark `WeekDay`: Monday = 0, Tuesday = 1, ..., Sunday = 6.
 ///
 /// Spark computes `LocalDate.ofEpochDay(days).getDayOfWeek.ordinal()`.
+/// The same epoch-day bounds as `day_of_week` apply.
 #[inline]
 pub(super) fn week_day(days: i64) -> i32 {
-    ((days.rem_euclid(7) + 3) % 7) as i32
+    (days + 3).rem_euclid(7) as i32
 }
 
 /// Applies `kernel` to the epoch day of every date in a `Date32` or `Date64`
 /// array, or returns `None` for any other type.
 ///
-/// `unary` also evaluates the slots under NULLs, which is safe because the
-/// kernels are total, and lets the loop vectorize.
+/// Use the branch-free Date32 loop for columns where most rows are valid.
+/// For dense nulls, visit only the valid slots.
 fn map_dates<F: Fn(i64) -> i32 + Copy>(
     array: &dyn Array,
     kernel: F,
 ) -> Option<Int32Array> {
     match array.data_type() {
-        DataType::Date32 => Some(
-            array
-                .as_primitive::<Date32Type>()
-                .unary(|days| kernel(i64::from(days))),
-        ),
+        DataType::Date32 => {
+            let dates = array.as_primitive::<Date32Type>();
+            let from_days = |days| kernel(i64::from(days));
+            Some(if dates.null_count() <= dates.len() / 2 {
+                dates.unary(from_days)
+            } else {
+                dates.unary_opt(|days| Some(from_days(days)))
+            })
+        }
         // Date64 holds milliseconds since the epoch. Arrow's cast to Date32
         // would turn days outside the i32 range into NULL, and it divides
         // toward zero, which moves a time before the epoch to the next day.
