@@ -18,6 +18,25 @@ SELECT log1p(-CAST(0.5 AS DOUBLE));
 ----
 -0.6931471805599453
 
+# StrictMath.log1p differs from the macOS system library for 2.0 and
+# 0.670311110015402, and from Rust's libm crate for -0.91845703125.
+query R
+SELECT log1p(CAST(2.0 AS DOUBLE));
+----
+1.0986122886681096
+
+query R
+SELECT log1p(a)
+FROM (VALUES
+    (CAST(0.670311110015402 AS DOUBLE)),
+    (-CAST(0.91845703125 AS DOUBLE)),
+    (-CAST(0.0 AS DOUBLE))
+) AS t(a);
+----
+0.5130099025005954
+-2.5066251737426435
+-0
+
 # A value immediately greater than the boundary -1
 query R
 SELECT log1p(-CAST(0.9999999999999999 AS DOUBLE));
