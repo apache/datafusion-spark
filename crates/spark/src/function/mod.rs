@@ -6,6 +6,8 @@ pub mod aggregate;
 pub mod array;
 pub mod bitmap;
 pub mod bitwise;
+#[cfg(feature = "core")]
+mod cast_plan;
 pub mod collection;
 pub mod conditional;
 pub mod conversion;

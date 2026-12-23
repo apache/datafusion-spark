@@ -1,0 +1,539 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = true;
+
+statement ok
+SET datafusion.execution.time_zone = 'America/Los_Angeles';
+
+# A skipped branch must also skip casts inside its scalar subquery.
+query ?
+SELECT CASE WHEN FALSE THEN (
+    SELECT sequence(id, 'bad') FROM (SELECT 1 AS id) a
+) ELSE ARRAY(1) END;
+----
+[1]
+
+query ?
+SELECT COALESCE(ARRAY(1), (SELECT sequence(id, 'bad') FROM (SELECT 1 AS id) a));
+----
+[1]
+
+# An all-NULL expression makes the sum NULL before Spark folds the call.
+# This removes the row dependency and skips the later invalid argument.
+query ?
+SELECT sequence(id + (COALESCE(CAST(NULL AS BIGINT), NULL)), 2, 'bad')
+FROM range(1) t(id);
+----
+NULL
+
+query ?
+SELECT sequence((COALESCE(CAST(NULL AS BIGINT), NULL)) + id, 2, 'bad')
+FROM range(1) t(id);
+----
+NULL
+
+query ?
+SELECT sequence(id + (COALESCE(CAST(NULL AS BIGINT), id * NULL)), 2, 'bad')
+FROM range(1) t(id);
+----
+NULL
+
+query ?
+SELECT sequence((COALESCE(CAST(NULL AS BIGINT), id * NULL)) + id, 2, 'bad')
+FROM range(1) t(id);
+----
+NULL
+
+query ?
+SELECT sequence(COALESCE(NULL, CAST(NULL AS BIGINT)) + id, 2, 'bad')
+FROM range(1) t(id);
+----
+NULL
+
+query ?
+SELECT sequence(id + COALESCE(NULL, NULL), 'bad') FROM range(1) t(id);
+----
+NULL
+
+query ?
+SELECT sequence(id + COALESCE(NULL, CAST(NULL AS BIGINT)), 'bad')
+FROM range(1) t(id);
+----
+NULL
+
+query ?
+SELECT sequence(id + COALESCE(CAST(NULL AS BIGINT), NULL), 'bad')
+FROM range(1) t(id);
+----
+NULL
+
+query ?
+SELECT sequence(id + (date_part('day', CAST(NULL AS DATE))), 2, 'bad')
+FROM range(1) t(id);
+----
+NULL
+
+query ?
+SELECT sequence((date_part('day', CAST(NULL AS DATE))) + id, 2, 'bad')
+FROM range(1) t(id);
+----
+NULL
+
+# A value that becomes NULL at execution still depends on the row.
+# Spark folds the invalid constant cast before evaluating these inputs.
+query error CAST_INVALID_INPUT
+SELECT sequence(max(CASE WHEN id > 10 THEN id END), 2, 'bad') FROM range(1) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence(min(CAST(NULL AS BIGINT)), 2, 'bad') FROM range(1) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 2, 'bad') FROM (SELECT max(id) AS id FROM range(0) a(id)) t;
+
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 2, 'bad')
+FROM (SELECT max(id) AS id FROM range(1) a(id) WHERE id > 3) t;
+
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 2, 'bad')
+FROM (SELECT max(id) AS id FROM (VALUES (CAST(NULL AS BIGINT))) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT sequence(max(id) FILTER (WHERE id = 2), 'bad') FROM range(1) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 2, 'bad')
+FROM (SELECT DISTINCT CASE WHEN id = 4 THEN id END AS id FROM range(1) a(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 2, 'bad')
+FROM (SELECT b.id FROM range(1) a(x) LEFT JOIN range(1) b(id) ON a.x = b.id + 10) u;
+
+# Scalar subqueries may produce NULL or return no rows.
+query error CAST_INVALID_INPUT
+SELECT sequence((SELECT max(id) FROM range(0) a(id)), 2, 'bad')
+FROM range(1) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence((SELECT max(id) FROM range(1) a(id) WHERE id = 4), 2, 'bad')
+FROM range(1) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence((SELECT 2 WHERE FALSE), 2, 'bad') FROM range(1) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence((SELECT sum(id) FROM range(0) a(id)), 2, 'bad')
+FROM range(1) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence((SELECT max(a.id) FROM range(1) a(id) WHERE a.id = t.id + 3), 2, 'bad')
+FROM range(1) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence((SELECT 2 WHERE FALSE), 'bad') FROM range(1) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence((SELECT max(id) FROM range(0) a(id)), 'bad') FROM range(1) t(id);
+
+# A NULL branch does not erase the dependency in another UNION ALL input.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 2, 'bad')
+FROM (
+    SELECT CAST(NULL AS INT) AS id
+    UNION ALL
+    SELECT id FROM range(0) t(id)
+) u;
+
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 2, 'bad')
+FROM (
+    SELECT id FROM range(0) t(id)
+    UNION ALL
+    SELECT CAST(NULL AS INT) AS id
+) u;
+
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 2, 'bad')
+FROM (
+    SELECT CASE WHEN id <> 0 THEN id END AS id FROM range(1) t(id)
+    UNION ALL
+    SELECT CAST(NULL AS INT)
+) u;
+
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 2, 'bad')
+FROM (
+    SELECT NULLIF(id, id) AS id FROM range(1) t(id)
+    UNION ALL
+    SELECT CAST(NULL AS BIGINT)
+) u;
+
+# A window column stays row-dependent even if every output is NULL.
+query error CAST_INVALID_INPUT
+SELECT sequence(lag(id) OVER (ORDER BY id), 2, 'bad') FROM range(1) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence(first_value(NULLIF(id, id)) OVER (), 2, 'bad')
+FROM range(1) t(id);
+
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 2, 'bad')
+FROM (SELECT lag(id) OVER (ORDER BY id) AS id FROM range(1) t(id)) u;
+
+query error CAST_INVALID_INPUT
+SELECT sequence(lag(id) OVER (ORDER BY id), 'bad') FROM range(1) t(id);
+
+# A literal false join condition leaves no right-hand rows to evaluate.
+# Selecting the right column must return a typed NULL.
+query ?
+SELECT b.x FROM range(1) a(id)
+LEFT JOIN (
+    SELECT sequence(id, 'bad') AS x FROM range(1) t(id)
+) b ON FALSE;
+----
+NULL
+
+query ?
+SELECT b.x FROM range(1) a(id)
+LEFT JOIN (
+    SELECT DISTINCT sequence(id, 'bad') AS x FROM range(1) t(id)
+) b ON FALSE;
+----
+NULL
+
+query ?
+SELECT b.x FROM range(1) a(id)
+LEFT JOIN (
+    SELECT sequence(1, 'bad') AS x
+) b ON FALSE;
+----
+NULL
+
+query ?
+SELECT b.x FROM range(1) a(id)
+LEFT JOIN (
+    SELECT sequence(id, 'bad') AS x FROM range(0) t(id)
+) b ON FALSE;
+----
+NULL
+
+query I
+SELECT 1 FROM range(1) a(id)
+LEFT JOIN (
+    SELECT DISTINCT sequence(id, 2, 'bad') AS x FROM range(1) t(id)
+) b ON FALSE;
+----
+1
+
+# EXISTS observes only whether a row survives. DISTINCT cannot change
+# that without an offset, so its unused output must never be evaluated.
+query I
+SELECT 1 FROM range(1) a(id)
+WHERE CASE WHEN a.id = 0 THEN EXISTS (
+    SELECT sequence(id, 'bad') FROM range(1) t(id)
+) END;
+----
+1
+
+query I
+SELECT 1 WHERE EXISTS (SELECT DISTINCT sequence(id, 'bad') FROM range(1) a(id));
+----
+1
+
+query I
+SELECT 1 WHERE EXISTS (SELECT DISTINCT sequence(id, 'bad') FROM range(0) a(id));
+----
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT sequence(id, 'bad') FROM (SELECT 1 AS id) a
+);
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT sequence(id, 'bad')
+    FROM (SELECT NULLIF(id, id) AS id FROM range(1) a(id)) t
+);
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT sequence(id, 2, 'bad') AS x FROM range(1) t(id)
+);
+----
+1
+
+query I
+SELECT 1
+WHERE NOT EXISTS (
+    SELECT DISTINCT sequence(id, 2, 'bad') AS x FROM range(1) t(id)
+);
+----
+
+query I
+SELECT 1 FROM range(1)
+WHERE FALSE AND EXISTS (
+    SELECT DISTINCT sequence(id, 2, 'bad') AS x FROM range(1) t(id)
+);
+----
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT x
+    FROM (
+        SELECT DISTINCT sequence(id, 2, 'bad') AS x
+        FROM range(1) t(id)
+    ) b
+);
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT DISTINCT sequence(id, 2, 'bad') AS x FROM range(1) t(id)
+) OR TRUE;
+----
+1
+
+# The output stays unused when EXISTS occurs inside a larger predicate.
+query I
+SELECT 1 FROM range(1) a(id)
+WHERE EXISTS (
+    SELECT sequence(id, 'bad') FROM range(1) t(id)
+) OR FALSE;
+----
+1
+
+query I
+SELECT 1 FROM range(1) a(id)
+WHERE EXISTS (
+    SELECT sequence(id, 'bad') FROM range(1) t(id)
+) OR TRUE;
+----
+1
+
+query I
+SELECT 1 FROM range(1) a(id)
+WHERE EXISTS (
+    SELECT sequence(id, 'bad') FROM range(1) t(id)
+) OR a.id = 20;
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT sequence(id, 2, 'bad') AS x FROM range(1) t(id)
+) OR TRUE;
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT sequence(id, 2, 'bad') AS x FROM range(0) t(id)
+) OR TRUE;
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT sequence(id, 2, 'bad') AS x FROM range(1) t(id) WHERE FALSE
+) OR TRUE;
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT sequence(id, 2, 'bad') AS x FROM range(0) t(id) LIMIT 0
+) OR TRUE;
+----
+1
+
+query I
+SELECT 1
+WHERE EXISTS (
+    SELECT sequence(id, 2, 'bad') AS x FROM range(1) t(id) ORDER BY id
+) OR TRUE;
+----
+1
+
+# Spark removes a redundant LIMIT 0 when it already knows that the input
+# has no rows. Required casts can then fail before execution.
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT DISTINCT sequence(id, 'bad') FROM range(0) a(id) LIMIT 0;
+
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT 1 FROM range(0) a(id) ORDER BY sequence(id, 'bad') LIMIT 0;
+
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad') FROM range(0) a(id) ORDER BY id LIMIT 0;
+
+statement ok
+SET datafusion.execution.time_zone = 'UTC';
+
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad')
+FROM (
+    SELECT id FROM range(0) t(id)
+    UNION ALL
+    SELECT id FROM range(0) t(id)
+) src LIMIT 0;
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad')
+FROM (
+    SELECT id FROM range(0) t(id)
+    UNION ALL
+    SELECT id FROM range(1) t(id) WHERE FALSE
+) src LIMIT 0;
+
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad')
+FROM (
+    SELECT id FROM range(0) t(id)
+    UNION ALL
+    SELECT id FROM range(0) t(id) ORDER BY id
+) src LIMIT 0;
+
+# An explicit inner LIMIT changes which row bound the outer limit sees.
+# xfail spark>=4.0: test: The runner's outer limit triggers the cast. Direct Spark 4.2 returns no rows.
+query ?
+SELECT sequence(id, 'bad')
+FROM (SELECT id FROM range(0) t(id) OFFSET 0) src LIMIT 0;
+----
+
+# xfail spark<4.0: intended: Spark 3.5 eliminates LIMIT 0 before folding the invalid cast.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad')
+FROM (SELECT id FROM range(0) t(id) LIMIT 0 OFFSET 0) src LIMIT 0;
+
+# DISTINCT, grouping and window projections preserve an empty input.
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad')
+FROM (SELECT DISTINCT id FROM range(0) t(id)) src LIMIT 0;
+
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad')
+FROM (SELECT id FROM range(0) t(id) GROUP BY id) src LIMIT 0;
+
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad')
+FROM (SELECT id, row_number() OVER (ORDER BY id) AS r FROM range(0) t(id)) src LIMIT 0;
+
+# Empty joins and unions can also have a known upper bound of zero.
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad')
+FROM (SELECT t.id FROM range(0) t(id) JOIN range(0) u(k) ON t.id = u.k) src LIMIT 0;
+
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad')
+FROM (SELECT t.id FROM range(0) t(id) CROSS JOIN range(1) u(k)) src LIMIT 0;
+
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad')
+FROM (SELECT t.id FROM range(0) t(id) LEFT JOIN range(1) u(k) ON t.id = u.k) src LIMIT 0;
+
+# xfail spark<4.0: test: The runner's outer limit drops this cast on Spark 3.5.
+query error CAST_INVALID_INPUT
+SELECT sequence(id, 'bad')
+FROM (
+    SELECT id FROM (SELECT DISTINCT id FROM range(0) t(id)) d
+    UNION ALL
+    SELECT id FROM range(0) t(id)
+) src LIMIT 0;
+
+# A scalar SELECT without FROM can fold into a skipped branch. An
+# explicit LIMIT keeps the subquery separate, so its cast can fail.
+query ?
+SELECT CASE WHEN FALSE THEN (SELECT sequence(1, 'bad'))
+            ELSE ARRAY(1) END;
+----
+[1]
+
+query error CAST_INVALID_INPUT
+SELECT CASE WHEN FALSE THEN (SELECT sequence(1, 'bad') LIMIT 1)
+            ELSE ARRAY(1) END;
+
+# Unlike ON FALSE, this predicate becomes false only after constant folding.
+query error CAST_INVALID_INPUT
+SELECT b.x FROM range(1) a(id)
+LEFT JOIN (SELECT sequence(1, 'bad') AS x) b ON 1 = 2;
+
+# LIMIT 1 can discard the DISTINCT key. Even OFFSET 0 prevents this rewrite.
+query I
+SELECT 1 WHERE EXISTS (
+    SELECT DISTINCT sequence(i, 'bad') FROM range(2) t(i) LIMIT 1
+);
+----
+1
+
+query error CAST_INVALID_INPUT
+SELECT 1 WHERE EXISTS (
+    SELECT DISTINCT sequence(i, 'bad') FROM range(2) t(i) LIMIT 1 OFFSET 0
+);
+
+# Only the second EXISTS has rows. Pruning the unused values must
+# preserve the two independent inputs of the OR.
+query I
+SELECT 1
+WHERE EXISTS (SELECT DISTINCT sequence(id, 'bad') FROM range(0) t(id))
+   OR EXISTS (SELECT sequence(id, 'bad') FROM range(1) t(id));
+----
+1
+
+# ROLLUP can produce a grand total on empty input. LIMIT 0 must
+# discard that row even if the failing expression is never selected.
+query I
+SELECT 1 FROM (
+    SELECT sequence(1, 'bad') AS x
+    FROM range(0) t(id) GROUP BY ROLLUP(id) LIMIT 0
+) u;
+----
+
+# Even with identical SELECT lists the ranges are independent.
+query I
+SELECT 1
+WHERE EXISTS (SELECT sequence(id, 'bad') FROM range(0) t(id))
+   OR EXISTS (SELECT sequence(id, 'bad') FROM range(1) t(id));
+----
+1
+
+# Pruning the third EXISTS must not change the first two.
+query I
+SELECT 1
+WHERE (EXISTS (SELECT 1 FROM range(0) t(id))
+    OR EXISTS (SELECT DISTINCT 2 FROM range(0) t(id)))
+  AND EXISTS (SELECT sequence(id, 'bad') FROM range(1) t(id));
+----
+
+statement ok
+RESET datafusion.execution.time_zone;
+
+statement ok
+SET datafusion.execution.enable_ansi_mode = false;
