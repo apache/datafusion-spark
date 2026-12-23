@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::function::nullability::{SparkNullability, spark_nullability};
-use arrow::array::{ArrayRef, BooleanArray, Scalar, new_null_array};
+use arrow::array::{ArrayRef, AsArray, BooleanArray, Scalar, new_null_array};
 use arrow::compute::kernels::cast::{CastOptions, cast, cast_with_options};
 use arrow::compute::kernels::numeric::add_wrapping;
 use arrow::compute::kernels::{
@@ -14,7 +14,9 @@ use arrow::compute::kernels::{
     numeric::{neg, rem},
     zip::zip,
 };
-use arrow::datatypes::{DECIMAL128_MAX_PRECISION, DataType};
+use arrow::datatypes::{
+    DECIMAL128_MAX_PRECISION, DECIMAL256_MAX_PRECISION, DataType, Decimal256Type, i256,
+};
 use arrow::error::ArrowError;
 use datafusion_common::{Result, ScalarValue, assert_eq_or_internal_err, exec_err};
 use datafusion_expr::{
@@ -104,6 +106,7 @@ pub fn spark_mod(
     }
 
     let (left, right) = common_operands("mod", &args)?;
+    check_quotient_digits(&left, &right)?;
     let result = try_rem(&left, &right, enable_ansi_mode)?;
     // A remainder is no larger than either operand, so it always fits the
     // `min(p1 - s1, p2 - s2)` integer digits of the result type.
@@ -165,15 +168,34 @@ fn remainder_return_type(name: &str, arg_types: &[DataType]) -> Result<DataType>
     }
 }
 
-/// Casts two decimals with different precision or scale to their common
-/// decimal. The signature passes decimal pairs through as declared, and the
+/// The decimal both operands of a remainder are cast to. It needs
+/// `max(p1 - s1, p2 - s2) + max(s1, s2)` digits, so a pair that needs more than
+/// the 38 of a `Decimal128` is cast to a `Decimal256`, since Spark takes the
+/// remainder of the exact values. The result type is always a `Decimal128`.
+fn computation_type(left: &DataType, right: &DataType) -> Option<DataType> {
+    let (DataType::Decimal128(p1, s1), DataType::Decimal128(p2, s2)) = (left, right)
+    else {
+        return decimal_coercion(left, right);
+    };
+    let scale = *s1.max(s2);
+    let digits = (i16::from(*p1) - i16::from(*s1)).max(i16::from(*p2) - i16::from(*s2))
+        + i16::from(scale);
+    if digits <= i16::from(DECIMAL128_MAX_PRECISION) {
+        return decimal_coercion(left, right);
+    }
+    let precision = digits.min(i16::from(DECIMAL256_MAX_PRECISION)) as u8;
+    Some(DataType::Decimal256(precision, scale))
+}
+
+/// Casts two decimals with different precision or scale to a decimal that
+/// holds both. The signature passes decimal pairs through as declared, and the
 /// remainder kernels need a single type.
 fn common_operands(name: &str, args: &[ArrayRef]) -> Result<(ArrayRef, ArrayRef)> {
     if args[0].data_type() == args[1].data_type() {
         return Ok((Arc::clone(&args[0]), Arc::clone(&args[1])));
     }
     let Some(computation_type) =
-        decimal_coercion(args[0].data_type(), args[1].data_type())
+        computation_type(args[0].data_type(), args[1].data_type())
     else {
         return exec_err!(
             "{name} does not support ({}, {})",
@@ -191,7 +213,52 @@ fn common_operands(name: &str, args: &[ArrayRef]) -> Result<(ArrayRef, ArrayRef)
     ))
 }
 
-/// Casts a remainder computed in the common decimal of the operands to the
+/// `10^39`. Spark takes a decimal remainder with `BigDecimal.remainder` and a
+/// 39-digit `MathContext`, which raises "Division impossible" when the integer
+/// quotient has more than 39 significant digits.
+const QUOTIENT_LIMIT: i256 = match i256::from_i128(10).checked_pow(39) {
+    Some(limit) => limit,
+    None => panic!("10^39 fits in an i256"),
+};
+
+/// Raises Spark's "Division impossible" for a row whose integer quotient,
+/// without its trailing zeros, has more than 39 digits. Only a `Decimal256`
+/// computation can have such a quotient. The operands share a scale, so
+/// dividing their unscaled values gives the integer quotient. Rows with a NULL
+/// or a zero divisor are skipped, as Spark checks those first.
+fn check_quotient_digits(left: &ArrayRef, right: &ArrayRef) -> Result<()> {
+    let (Some(left), Some(right)) = (
+        left.as_primitive_opt::<Decimal256Type>(),
+        right.as_primitive_opt::<Decimal256Type>(),
+    ) else {
+        return Ok(());
+    };
+    let ten = i256::from_i128(10);
+    for (dividend, divisor) in left.iter().zip(right.iter()) {
+        let (Some(dividend), Some(divisor)) = (dividend, divisor) else {
+            continue;
+        };
+        let Some(mut quotient) = dividend.checked_div(divisor) else {
+            continue;
+        };
+        if quotient.wrapping_abs() < QUOTIENT_LIMIT {
+            continue;
+        }
+        loop {
+            let (stripped, digit) = quotient.wrapping_div_rem(ten);
+            if digit != i256::ZERO {
+                break;
+            }
+            quotient = stripped;
+        }
+        if quotient.wrapping_abs() >= QUOTIENT_LIMIT {
+            return exec_err!("Division impossible");
+        }
+    }
+    Ok(())
+}
+
+/// Casts a remainder computed in the decimal from `computation_type` to the
 /// result type. Spark wraps decimal arithmetic in
 /// `CheckOverflow(nullOnOverflow = !ansiEnabled)`, so a value that does not fit
 /// is NULL in legacy mode and an error under ANSI.
@@ -229,6 +296,9 @@ pub fn spark_pmod(
     }
 
     let (left, right) = common_operands("pmod", &args)?;
+    // The quotient of the second remainder below is at most one, so only the
+    // first can be too long.
+    check_quotient_digits(&left, &right)?;
 
     let left = &left;
     let right = &right;
