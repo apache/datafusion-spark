@@ -10,7 +10,8 @@ use arrow::array::{
 };
 use arrow::buffer::{BooleanBuffer, NullBuffer};
 use arrow::datatypes::{DataType, Field, FieldRef};
-use datafusion_common::{Result, exec_err};
+use datafusion_common::utils::take_function_args;
+use datafusion_common::{Result, ScalarValue, exec_err};
 use datafusion_expr::ReturnFieldArgs;
 use datafusion_expr::{
     ColumnarValue, ScalarFunctionArgs, ScalarUDFImpl, Signature, Volatility,
@@ -80,16 +81,35 @@ impl ScalarUDFImpl for SparkArrayContains {
     spark_nullability!(NULLABILITY);
 
     fn invoke_with_args(&self, mut args: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let [haystack, needle] = take_function_args(self.name(), &args.args)?;
+        if is_null_scalar(haystack) || is_null_scalar(needle) {
+            return Ok(ColumnarValue::Scalar(ScalarValue::Boolean(None)));
+        }
+
         for arg in &mut args.args {
             *arg = normalize_floats(arg)?;
         }
         let haystack = args.args[0].clone();
-        let array_has_result = array_has_udf().invoke_with_args(args)?;
-
-        let result_array = array_has_result.to_array(1)?;
-        let patched = apply_spark_null_semantics(result_array.as_boolean(), &haystack)?;
-        Ok(ColumnarValue::Array(Arc::new(patched)))
+        match array_has_udf().invoke_with_args(args)? {
+            ColumnarValue::Scalar(ScalarValue::Boolean(Some(false))) => {
+                let has_nulls =
+                    compute_row_has_nulls(&haystack.to_array_of_size(1)?)?.value(0);
+                Ok(ColumnarValue::Scalar(ScalarValue::Boolean(
+                    (!has_nulls).then_some(false),
+                )))
+            }
+            scalar @ ColumnarValue::Scalar(_) => Ok(scalar),
+            ColumnarValue::Array(result_array) => {
+                let patched =
+                    apply_spark_null_semantics(result_array.as_boolean(), &haystack)?;
+                Ok(ColumnarValue::Array(Arc::new(patched)))
+            }
+        }
     }
+}
+
+fn is_null_scalar(arg: &ColumnarValue) -> bool {
+    matches!(arg, ColumnarValue::Scalar(scalar) if scalar.is_null())
 }
 
 /// For each row where `array_has` returned `false`, set the output to null
@@ -98,17 +118,23 @@ fn apply_spark_null_semantics(
     result: &BooleanArray,
     haystack_arg: &ColumnarValue,
 ) -> Result<BooleanArray> {
-    // happy path
-    if haystack_arg.data_type() == DataType::Null || !result.has_false() {
+    if !result.has_false() {
         return Ok(result.clone());
     }
 
-    let haystack = haystack_arg.to_array_of_size(result.len())?;
-
-    let row_has_nulls = compute_row_has_nulls(&haystack)?;
-
-    // A row keeps its validity when result is true OR the row has no nulls.
-    let keep_mask = result.values() | &!&row_has_nulls;
+    let keep_mask = match haystack_arg {
+        ColumnarValue::Scalar(scalar) => {
+            if !compute_row_has_nulls(&scalar.to_array()?)?.value(0) {
+                return Ok(result.clone());
+            }
+            result.values().clone()
+        }
+        ColumnarValue::Array(haystack) => {
+            let row_has_nulls = compute_row_has_nulls(haystack.as_ref())?;
+            // A row keeps its validity when result is true OR the row has no nulls.
+            result.values() | &!&row_has_nulls
+        }
+    };
     let new_validity = match result.nulls() {
         Some(n) => n.inner() & &keep_mask,
         None => keep_mask,
@@ -180,8 +206,36 @@ fn mask_with_list_nulls(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrow::array::{FixedSizeListArray, Float64Array};
-    use datafusion_common::ScalarValue;
+    use arrow::array::{
+        ArrayRef, FixedSizeListArray, Float64Array, Int32Array, ListArray, NullArray,
+    };
+    use arrow::datatypes::Int32Type;
+
+    fn invoke(
+        array: ColumnarValue,
+        element: ColumnarValue,
+        number_rows: usize,
+    ) -> ColumnarValue {
+        SparkArrayContains::new()
+            .invoke_with_args(ScalarFunctionArgs {
+                args: vec![array, element],
+                arg_fields: vec![],
+                number_rows,
+                return_field: Arc::new(Field::new("result", DataType::Boolean, true)),
+                config_options: Default::default(),
+            })
+            .unwrap()
+    }
+
+    fn int_list_array(rows: Vec<Option<Vec<Option<i32>>>>) -> ArrayRef {
+        Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>(rows))
+    }
+
+    fn int_list_scalar(row: Option<Vec<Option<i32>>>) -> ScalarValue {
+        ScalarValue::List(Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>(
+            vec![row],
+        )))
+    }
 
     fn return_field_nullable(array_nullable: bool, element_nullable: bool) -> bool {
         let element = Arc::new(Field::new("item", DataType::Int64, element_nullable));
@@ -206,6 +260,109 @@ mod tests {
     }
 
     #[test]
+    fn null_arguments_return_null_scalar() {
+        let lists = int_list_array(vec![
+            Some(vec![Some(1), Some(2)]),
+            Some(vec![Some(3), None]),
+            None,
+        ]);
+        let needles: ArrayRef = Arc::new(Int32Array::from(vec![Some(1), Some(2), None]));
+
+        let cases = vec![
+            (
+                ColumnarValue::Array(lists),
+                ColumnarValue::Scalar(ScalarValue::Int32(None)),
+                3,
+            ),
+            (
+                ColumnarValue::Array(int_list_array(vec![])),
+                ColumnarValue::Scalar(ScalarValue::Int32(None)),
+                0,
+            ),
+            (
+                ColumnarValue::Scalar(int_list_scalar(None)),
+                ColumnarValue::Array(Arc::clone(&needles)),
+                3,
+            ),
+            (
+                ColumnarValue::Array(Arc::new(NullArray::new(3))),
+                ColumnarValue::Array(needles),
+                3,
+            ),
+            (
+                ColumnarValue::Scalar(int_list_scalar(Some(vec![Some(1), Some(2)]))),
+                ColumnarValue::Scalar(ScalarValue::Int32(None)),
+                3,
+            ),
+        ];
+
+        for (array, element, rows) in cases {
+            let result = invoke(array, element, rows);
+            assert!(
+                matches!(result, ColumnarValue::Scalar(ScalarValue::Boolean(None))),
+                "expected NULL Boolean scalar, got {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scalar_arguments_return_scalar() {
+        let cases = vec![
+            (
+                int_list_scalar(Some(vec![Some(1), Some(2)])),
+                ScalarValue::Int32(Some(2)),
+                Some(true),
+            ),
+            (
+                int_list_scalar(Some(vec![Some(1), Some(2)])),
+                ScalarValue::Int32(Some(4)),
+                Some(false),
+            ),
+            (
+                int_list_scalar(Some(vec![Some(1), None])),
+                ScalarValue::Int32(Some(2)),
+                None,
+            ),
+        ];
+
+        for (array, element, expected) in cases {
+            let result = invoke(
+                ColumnarValue::Scalar(array),
+                ColumnarValue::Scalar(element),
+                3,
+            );
+            assert!(
+                matches!(result, ColumnarValue::Scalar(ScalarValue::Boolean(v)) if v == expected),
+                "expected scalar {expected:?}, got {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_batch_returns_empty_array() {
+        let cases = vec![
+            (
+                ColumnarValue::Array(int_list_array(vec![])),
+                ColumnarValue::Scalar(ScalarValue::Int32(Some(1))),
+            ),
+            (
+                ColumnarValue::Scalar(int_list_scalar(Some(vec![Some(1), None]))),
+                ColumnarValue::Array(Arc::new(Int32Array::from(
+                    Vec::<Option<i32>>::new(),
+                ))),
+            ),
+        ];
+
+        for (array, element) in cases {
+            let result = invoke(array, element, 0);
+            let ColumnarValue::Array(array) = result else {
+                panic!("expected Array result, got {result:?}");
+            };
+            assert_eq!(array.len(), 0);
+        }
+    }
+
+    #[test]
     fn zero_width_fixed_size_list_keeps_its_row() {
         // One valid row of a zero-width list, without a null buffer to infer the length from.
         let field = Arc::new(Field::new("item", DataType::Float64, true));
@@ -219,20 +376,13 @@ mod tests {
         .unwrap();
         assert_eq!(haystack.len(), 1);
 
-        let result = SparkArrayContains::new()
-            .invoke_with_args(ScalarFunctionArgs {
-                args: vec![
-                    ColumnarValue::Array(Arc::new(haystack)),
-                    ColumnarValue::Scalar(ScalarValue::Float64(Some(1.0))),
-                ],
-                arg_fields: vec![],
-                number_rows: 1,
-                return_field: Arc::new(Field::new("result", DataType::Boolean, true)),
-                config_options: Default::default(),
-            })
-            .unwrap()
-            .to_array(1)
-            .unwrap();
+        let result = invoke(
+            ColumnarValue::Array(Arc::new(haystack)),
+            ColumnarValue::Scalar(ScalarValue::Float64(Some(1.0))),
+            1,
+        )
+        .to_array(1)
+        .unwrap();
         assert_eq!(result.as_boolean(), &BooleanArray::from(vec![Some(false)]));
     }
 }

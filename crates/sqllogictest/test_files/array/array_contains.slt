@@ -83,6 +83,14 @@ SELECT array_contains(array('a', NULL, 'c'), 'd');
 ----
 NULL
 
+# Typed NULL array or element -> null
+query BBB
+SELECT array_contains(CAST(NULL AS ARRAY<INT>), 1),
+       array_contains(array(1, 2, 3), CAST(NULL AS INT)),
+       array_contains(CAST(NULL AS ARRAY<INT>), CAST(NULL AS INT));
+----
+NULL NULL NULL
+
 ###
 ### Columnar tests with a table
 ###
@@ -111,6 +119,58 @@ ORDER BY column1;
 
 statement ok
 DROP TABLE test_arrays;
+
+# Scalar and columnar argument combinations over a multi-row table
+statement ok
+CREATE TABLE test_scalar_args AS VALUES
+  (1, array(1, 2, 3),           1),
+  (2, array(4, NULL, 6),        2),
+  (3, array(7, 8, 9),           10),
+  (4, CAST(NULL AS ARRAY<INT>), CAST(NULL AS INT));
+
+# NULL scalar element (literal and scalar subquery) against a column array
+query IBB
+SELECT column1,
+       array_contains(column2, CAST(NULL AS INT)),
+       array_contains(column2, CAST((SELECT max(column3) FROM test_scalar_args WHERE false) AS INT))
+FROM test_scalar_args
+ORDER BY column1;
+----
+1 NULL NULL
+2 NULL NULL
+3 NULL NULL
+4 NULL NULL
+
+# Scalar array (NULL, with NULL element, without NULL element) against a column needle
+query IBBB
+SELECT column1,
+       array_contains(CAST(NULL AS ARRAY<INT>), column3),
+       array_contains(array(1, NULL, 3), column3),
+       array_contains(array(1, 2, 3), column3)
+FROM test_scalar_args
+ORDER BY column1;
+----
+1 NULL true true
+2 NULL NULL true
+3 NULL NULL false
+4 NULL NULL NULL
+
+# Two scalar arguments over a multi-row table
+query IBBB
+SELECT column1,
+       array_contains(array(1, 2, 3), 2),
+       array_contains(array(1, NULL, 3), 2),
+       array_contains(array(1, 2, 3), 4)
+FROM test_scalar_args
+ORDER BY column1;
+----
+1 true NULL false
+2 true NULL false
+3 true NULL false
+4 true NULL false
+
+statement ok
+DROP TABLE test_scalar_args;
 
 ###
 ### Nested array tests
