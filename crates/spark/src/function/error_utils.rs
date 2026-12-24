@@ -10,6 +10,9 @@ use datafusion_common::{DataFusionError, exec_datafusion_err, internal_datafusio
 /// Spark's `ARITHMETIC_OVERFLOW` error message
 pub const ARITHMETIC_OVERFLOW_ERROR: &str = r#"[ARITHMETIC_OVERFLOW] overflow. If necessary set "spark.sql.ansi.enabled" to "false" to bypass this error. SQLSTATE: 22003"#;
 
+/// Spark's `INVALID_INDEX_OF_ZERO` error message
+pub(crate) const INVALID_INDEX_OF_ZERO_ERROR: &str = "[INVALID_INDEX_OF_ZERO] The index 0 is invalid. An index shall be either < 0 or > 0 (the first element has index 1). SQLSTATE: 22003";
+
 pub fn invalid_arg_count_exec_err(
     function_name: &str,
     required_range: (i32, i32),
