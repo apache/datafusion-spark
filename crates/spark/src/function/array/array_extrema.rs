@@ -189,7 +189,7 @@ fn element_type(name: &str, arg_types: &[DataType]) -> Result<DataType> {
 /// Accepts the argument types that Spark's `ArrayMax` and `ArrayMin` accept: an array of an
 /// orderable type, or NULL. Fixed-size lists are cast to lists, and dictionary-encoded
 /// elements to their value type.
-fn coerce_array(name: &str, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+pub(super) fn coerce_array(name: &str, arg_types: &[DataType]) -> Result<Vec<DataType>> {
     let [array] = take_function_args(name, arg_types)?;
     let coerced = match array {
         DataType::Null => DataType::Null,
@@ -373,7 +373,7 @@ fn generic_extrema<O: OffsetSizeTrait>(
 
 /// Spark's float ordering: NaN is equal to NaN and greater than every other value, and
 /// -0.0 is equal to 0.0 (as under `partial_cmp`).
-fn spark_float_cmp<F: PartialOrd>(a: F, b: F) -> Ordering {
+pub(super) fn spark_float_cmp<F: PartialOrd>(a: F, b: F) -> Ordering {
     // `partial_cmp` fails only when a NaN is involved; `x != x` holds only for NaN.
     #[expect(clippy::eq_op)]
     a.partial_cmp(&b).unwrap_or_else(|| (a != a).cmp(&(b != b)))

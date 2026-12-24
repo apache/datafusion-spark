@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
-//! Spark array functions, such as `array`, `array_contains`, `array_max`, `array_remove`, `array_repeat`, `shuffle` and `slice`.
+//! Spark array functions, such as `array`, `array_contains`, `array_max`, `array_remove`, `array_repeat`, `shuffle`, `slice` and `sort_array`.
 
 pub mod array_contains;
 pub mod array_extrema;
@@ -12,6 +12,7 @@ pub mod array_remove;
 pub mod repeat;
 pub mod shuffle;
 pub mod slice;
+pub mod sort_array;
 pub mod spark_array;
 
 use datafusion_expr::ScalarUDF;
@@ -28,6 +29,7 @@ make_udf_function!(spark_array::SparkArray, array);
 make_udf_function!(shuffle::SparkShuffle, shuffle);
 make_udf_function!(repeat::SparkArrayRepeat, array_repeat);
 make_udf_function!(slice::SparkSlice, slice);
+make_udf_function!(sort_array::SparkSortArray, sort_array);
 
 pub mod expr_fn {
     use datafusion_functions::export_functions;
@@ -78,6 +80,11 @@ pub mod expr_fn {
         "Returns a slice of the array from the start index with the given length.",
         array start length
     ));
+    export_functions!((
+        sort_array,
+        "Sorts the array in ascending order, or in descending order if the second argument is false (Spark semantics).",
+        args,
+    ));
 }
 
 pub fn functions() -> Vec<Arc<ScalarUDF>> {
@@ -92,5 +99,6 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
         shuffle(),
         array_repeat(),
         slice(),
+        sort_array(),
     ]
 }

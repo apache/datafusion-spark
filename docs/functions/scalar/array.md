@@ -24,6 +24,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [shuffle](#shuffle)
 - [size](#size)
 - [slice](#slice)
+- [sort_array](#sort_array)
 
 ## `array`
 
@@ -249,4 +250,26 @@ slice(x, start, length)
 [3, 4]
 > SELECT slice(array(1, 2, 3, 4), 100, 2);
 []
+```
+
+## `sort_array`
+
+Sorts the array in Spark's ordering of its elements. NULL elements come first in ascending order and last in descending order. The sort is stable, so equal elements keep their order. For floating point values, also inside nested arrays and structs, NaN is greater than every other value, including infinity, and -0.0 is equal to 0.0. Strings and binary values compare bytewise. Arrays compare element by element and then by length, and structs compare field by field; NULLs nested inside them sort before other values. Map elements, and elements of the INTERVAL type that has months, days and microseconds, are an error at any depth, as in Spark. DataFusion's built-in `array_sort` differs: it takes the order as strings, puts NULL elements first in descending order too, and orders -0.0 before 0.0. Known difference from Spark: Spark's generated code puts -0.0 before 0.0 when it sorts an array of FLOAT or DOUBLE whose type has no NULL elements in ascending order, and here they keep their order, as in Spark's interpreted evaluation.
+
+```sql
+sort_array(array[, ascendingOrder])
+```
+
+### Arguments
+
+- **array**: Array expression. NULL returns NULL.
+- **ascendingOrder**: Constant BOOLEAN expression: whether to sort in ascending order. The default is true. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT sort_array(array('b', 'd', NULL, 'c', 'a'));
+[NULL, a, b, c, d]
+> SELECT sort_array(array('b', 'd', NULL, 'c', 'a'), false);
+[d, c, b, a, NULL]
 ```
