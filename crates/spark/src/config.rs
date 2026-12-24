@@ -57,6 +57,9 @@ extensions_options! {
         /// How to handle duplicate map keys: EXCEPTION raises an error (default),
         /// while LAST_WIN keeps the last value for each key.
         pub map_key_dedup_policy: MapKeyDedupPolicy, default = MapKeyDedupPolicy::Exception
+        /// Return -1 for size(NULL) when ANSI mode is off, matching
+        /// Spark's spark.sql.legacy.sizeOfNull setting.
+        pub legacy_size_of_null: bool, default = true
     }
 }
 
@@ -126,6 +129,7 @@ mod tests {
         let mut config = ConfigOptions::default();
         config.extensions.insert(SparkOptions {
             map_key_dedup_policy: MapKeyDedupPolicy::LastWin,
+            ..Default::default()
         });
 
         assert!(map_last_value_wins(&config));
