@@ -53,11 +53,14 @@ datafusion-functions-nested = { workspace = true }
 datafusion-macros = { workspace = true }
 datafusion-physical-expr-common = { workspace = true }
 datafusion-session = { workspace = true }
+# runs the regular expressions of `java_regex`
+fancy-regex = "0.22"
 libm = "0.2.16"
 log = { workspace = true }
 num-traits = { workspace = true }
 percent-encoding = "2.3.2"
 rand = { workspace = true }
+regex-syntax = "0.8"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha1 = "0.11"
@@ -135,3 +138,7 @@ name = "at_least_n_non_nulls"
 [[bench]]
 harness = false
 name = "cast_numeric"
+
+[[bench]]
+harness = false
+name = "java_regex"
