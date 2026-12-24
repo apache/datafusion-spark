@@ -8,12 +8,122 @@
 # For more information, please see:
 #   https://github.com/apache/datafusion/issues/15914
 
+# The time-zone example from apache/datafusion-spark#237 (the same two
+# instants are 36.0 months apart in America/Los_Angeles but 35.90322581 in
+# UTC) is covered by Rust unit tests in months_between.rs instead: the
+# session time zone is set through ConfigOptions there.
+
 ## Original Query: SELECT months_between('1997-02-28 10:30:00', '1996-10-30');
 ## PySpark 3.5.5 Result: {'months_between(1997-02-28 10:30:00, 1996-10-30, true)': 3.94959677, 'typeof(months_between(1997-02-28 10:30:00, 1996-10-30, true))': 'double', 'typeof(1997-02-28 10:30:00)': 'string', 'typeof(1996-10-30)': 'string'}
-#query
-#SELECT months_between('1997-02-28 10:30:00'::string, '1996-10-30'::string);
+query R
+SELECT months_between('1997-02-28 10:30:00', '1996-10-30');
+----
+3.94959677
 
 ## Original Query: SELECT months_between('1997-02-28 10:30:00', '1996-10-30', false);
 ## PySpark 3.5.5 Result: {'months_between(1997-02-28 10:30:00, 1996-10-30, false)': 3.9495967741935485, 'typeof(months_between(1997-02-28 10:30:00, 1996-10-30, false))': 'double', 'typeof(1997-02-28 10:30:00)': 'string', 'typeof(1996-10-30)': 'string', 'typeof(false)': 'boolean'}
-#query
-#SELECT months_between('1997-02-28 10:30:00'::string, '1996-10-30'::string, false::boolean);
+query R
+SELECT months_between('1997-02-28 10:30:00', '1996-10-30', false);
+----
+3.9495967741935485
+
+# Negative of the same pair
+query R
+SELECT months_between('1996-10-30', '1997-02-28 10:30:00');
+----
+-3.94959677
+
+# Same day of month: the time of day is ignored, whole months
+query R
+SELECT months_between(CAST('2015-09-16 12:00:00' AS timestamp), CAST('2015-02-16' AS date));
+----
+7
+
+query R
+SELECT months_between(CAST('2015-01-30 11:52:00' AS timestamp), CAST('2015-01-30 11:50:00' AS timestamp));
+----
+0
+
+# Both last day of month: the time of day is ignored, whole months
+query R
+SELECT months_between(CAST('2014-09-30 23:30:00' AS timestamp), CAST('2015-07-31' AS timestamp));
+----
+-10
+
+query R
+SELECT months_between(CAST('2015-01-31' AS timestamp), CAST('2015-03-31 22:00:00' AS timestamp));
+----
+-2
+
+query R
+SELECT months_between(CAST('2015-03-31 22:00:00' AS timestamp), CAST('2015-02-28' AS timestamp));
+----
+1
+
+# Fractional part: 15.5 days / 31 days
+query R
+SELECT months_between(CAST('2014-09-30 23:30:00' AS timestamp), CAST('2014-09-15 11:30:00' AS timestamp));
+----
+0.5
+
+# Feb 28 1997 and Feb 29 2000 are both last days of month
+query R
+SELECT months_between(CAST('1997-02-28 10:30:00' AS timestamp), CAST('2000-02-29' AS timestamp));
+----
+-36
+
+# The same instants as the Los Angeles example, written in UTC: Feb 29 vs Mar 1
+query R
+SELECT months_between(CAST('2000-02-29 00:00:00' AS timestamp), CAST('1997-03-01 00:00:00' AS timestamp));
+----
+35.90322581
+
+# Feb 28 in a leap year is not the last day, so the fractional path applies
+query R
+SELECT months_between(CAST('2016-02-28' AS timestamp), CAST('2016-03-31' AS timestamp));
+----
+-1.09677419
+
+# Sub-second parts are dropped: 1 microsecond past midnight is 0 whole seconds
+query R
+SELECT months_between(CAST('2015-01-16 00:00:00.000001' AS timestamp), CAST('2015-01-15' AS timestamp));
+----
+0.03225806
+
+# One whole second more
+query R
+SELECT months_between(CAST('2015-01-16 00:00:01' AS timestamp), CAST('2015-01-15' AS timestamp));
+----
+0.03225844
+
+# NULL handling
+query R
+SELECT months_between(CAST(NULL AS timestamp), CAST('2015-01-15' AS timestamp));
+----
+NULL
+
+query R
+SELECT months_between(CAST('2015-01-15' AS timestamp), CAST(NULL AS timestamp));
+----
+NULL
+
+query R
+SELECT months_between(CAST('2015-01-15' AS timestamp), CAST('2015-01-16' AS timestamp), CAST(NULL AS boolean));
+----
+NULL
+
+# roundOff as a column, DATE input, and NULL rows
+query R
+SELECT months_between(column1, column2, column3)
+FROM VALUES
+(CAST('1997-02-28 10:30:00' AS timestamp), CAST('1996-10-30 00:00:00' AS timestamp), true),
+(CAST('1997-02-28 10:30:00' AS timestamp), CAST('1996-10-30 00:00:00' AS timestamp), false),
+(CAST('2015-09-16 12:00:00' AS timestamp), CAST('2015-02-16 00:00:00' AS timestamp), true),
+(CAST('2015-01-31 00:00:00' AS timestamp), CAST('2015-03-31 22:00:00' AS timestamp), true),
+(CAST(NULL AS timestamp), CAST('1996-10-30 00:00:00' AS timestamp), true);
+----
+3.94959677
+3.9495967741935485
+7
+-2
+NULL
