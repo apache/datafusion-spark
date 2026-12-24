@@ -280,8 +280,7 @@ SELECT array_remove(array(DATE '2020-01-01', DATE '2020-01-02'), TIMESTAMP '2020
 query error \[DATATYPE_MISMATCH\.ARRAY_FUNCTION_DIFF_TYPES\]
 SELECT array_remove(array(named_struct('a', 1)), named_struct('b', 1));
 
-# Struct field types are not widened, as in Spark with ANSI mode off. With ANSI mode on, Spark
-# widens them and returns [] here.
+# Struct field types are not widened, as in Spark with ANSI mode off
 query error \[DATATYPE_MISMATCH\.ARRAY_FUNCTION_DIFF_TYPES\]
 SELECT array_remove(array(named_struct('a', CAST(1 AS INT))), named_struct('a', 1L));
 
@@ -460,3 +459,21 @@ query ?
 SELECT array_remove(arrow_cast(array(CAST('-0.0' AS DOUBLE), CAST('NaN' AS DOUBLE), CAST(1.0 AS DOUBLE)), 'LargeList(Float64)'), CAST('NaN' AS DOUBLE));
 ----
 [-0.0, 1.0]
+
+###
+### Struct field types widen with ANSI mode on
+###
+
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query ?
+SELECT array_remove(array(named_struct('a', CAST(1 AS INT)), named_struct('a', CAST(2 AS INT))), named_struct('a', CAST(1 AS BIGINT)));
+----
+[{a: 2}]
+
+query error \[DATATYPE_MISMATCH\.ARRAY_FUNCTION_DIFF_TYPES\]
+SELECT array_remove(array(named_struct('a', CAST(1 AS INT))), named_struct('a', '1'));
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;

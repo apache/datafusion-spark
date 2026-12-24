@@ -65,7 +65,8 @@ pub trait SessionStateBuilderSpark {
     /// Adds all expr_planners, scalar, aggregate, window and table functions
     /// compatible with Apache Spark.
     ///
-    /// Note: This overwrites any previously registered items with the same name.
+    /// Note: This overwrites any previously registered items with the same name. It also
+    /// removes DataFusion's `map_extract`, which conflicts with Spark's `element_at`.
     fn with_spark_features(self) -> Self;
 }
 
@@ -93,9 +94,13 @@ impl SessionStateBuilderSpark for SessionStateBuilder {
             // to take precedence over others
             .insert(0, Arc::new(SparkFunctionPlanner));
 
-        self.scalar_functions()
-            .get_or_insert_with(Vec::new)
-            .extend(all_default_scalar_functions());
+        let scalar_functions = self.scalar_functions().get_or_insert_with(Vec::new);
+        // DataFusion's `map_extract` has the alias `element_at`. Rebuilding a session, as
+        // `SessionContext::enable_url_table` does, registers its functions again in a random
+        // order, so `map_extract` could replace Spark's `element_at`. Spark has no
+        // `map_extract`, so it is removed.
+        scalar_functions.retain(|f| f.name() != "map_extract");
+        scalar_functions.extend(all_default_scalar_functions());
 
         self.aggregate_functions()
             .get_or_insert_with(Vec::new)
@@ -171,6 +176,22 @@ mod tests {
                 .map_key_dedup_policy,
             crate::MapKeyDedupPolicy::LastWin
         );
+    }
+
+    /// Rebuilding a session registers the functions again in a random order. DataFusion's
+    /// `map_extract` has the alias `element_at`, and must not replace Spark's function.
+    #[test]
+    fn test_element_at_survives_rebuilding_the_session() {
+        let mut state = SessionStateBuilder::new()
+            .with_scalar_functions(vec![
+                datafusion_functions_nested::map_extract::map_extract_udf(),
+            ])
+            .with_spark_features()
+            .build();
+        for _ in 0..20 {
+            state = SessionStateBuilder::new_from_existing(state).build();
+            assert_eq!(state.scalar_functions()["element_at"].name(), "element_at");
+        }
     }
 
     #[tokio::test]

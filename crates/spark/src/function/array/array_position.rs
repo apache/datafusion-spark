@@ -5,7 +5,7 @@
 use crate::function::float_normalize::normalize_array;
 use crate::function::nullability::{SparkNullability, spark_nullability};
 use crate::function::type_coercion::{
-    is_orderable, spark_sql_type, struct_field_types_match, tightest_common_type,
+    is_orderable, spark_sql_type, tightest_common_arg_type,
 };
 use arrow::array::{
     Array, ArrayRef, AsArray, Int64Array, OffsetSizeTrait, make_comparator,
@@ -13,11 +13,12 @@ use arrow::array::{
 use arrow::buffer::{NullBuffer, ScalarBuffer};
 use arrow::compute::SortOptions;
 use arrow::datatypes::{DataType, Field};
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::utils::take_function_args;
 use datafusion_common::{Result, ScalarValue, exec_err, plan_err};
 use datafusion_expr::{
-    ColumnarValue, Documentation, ScalarFunctionArgs, ScalarUDFImpl, Signature,
-    Volatility,
+    ColumnarValue, Documentation, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl,
+    Signature, Volatility,
 };
 use datafusion_macros::user_doc;
 use std::sync::Arc;
@@ -41,9 +42,9 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
         the array element and the element are cast to their tightest common type: numbers \
         widen, an integer widens to a decimal only if the decimal can hold all its values, and \
         a date widens to a timestamp. Other combinations are an error, for example a string \
-        and a number, two different decimals, or structs whose field names or field types \
-        differ, as in Spark with ANSI mode off (with ANSI mode on, Spark widens struct field \
-        types). A NULL-typed array, and map or INTERVAL elements at any depth, are also an error.",
+        and a number, two different decimals, or structs whose field names \
+        differ. Structs whose field types differ are an error with ANSI mode off, and widen \
+        with ANSI mode on. A NULL-typed array, and map or INTERVAL elements at any depth, are also an error.",
     syntax_example = "array_position(array, element)",
     sql_example = r#"```sql
 > SELECT array_position(array(3, 2, 1), 1);
@@ -60,6 +61,7 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkArrayPosition {
     signature: Signature,
+    ansi_mode: bool,
 }
 
 impl Default for SparkArrayPosition {
@@ -72,6 +74,7 @@ impl SparkArrayPosition {
     pub fn new() -> Self {
         Self {
             signature: Signature::user_defined(Volatility::Immutable),
+            ansi_mode: false,
         }
     }
 }
@@ -91,9 +94,19 @@ impl ScalarUDFImpl for SparkArrayPosition {
 
     spark_nullability!(NULLABILITY, return_type);
 
+    fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
+        let ansi_mode = config.execution.enable_ansi_mode;
+        (ansi_mode != self.ansi_mode).then(|| {
+            ScalarUDF::from(Self {
+                ansi_mode,
+                ..Self::new()
+            })
+        })
+    }
+
     fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
         let [array, element] = take_function_args(self.name(), arg_types)?;
-        coerce_array_and_element(self.name(), array, element)
+        coerce_array_and_element(self.name(), array, element, self.ansi_mode)
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
@@ -163,6 +176,7 @@ fn coerce_array_and_element(
     name: &str,
     array: &DataType,
     element: &DataType,
+    ansi_mode: bool,
 ) -> Result<Vec<DataType>> {
     if array.is_null() {
         return null_type_err(name);
@@ -179,8 +193,7 @@ fn coerce_array_and_element(
         }
     };
     // Spark's `ArrayPosition` calls the non-ANSI `TypeCoercion.findTightestCommonType`.
-    let common = tightest_common_type(item.data_type(), element, false)
-        .filter(|_| struct_field_types_match(item.data_type(), element));
+    let common = tightest_common_arg_type(item.data_type(), element, ansi_mode);
     let Some(common) = common else {
         return plan_err!(
             "[DATATYPE_MISMATCH.ARRAY_FUNCTION_DIFF_TYPES] Input to `{name}` should have \

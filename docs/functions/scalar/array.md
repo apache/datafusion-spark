@@ -21,9 +21,11 @@ Part of the [datafusion-spark function reference](../README.md).
 - [array_position](#array_position)
 - [array_remove](#array_remove)
 - [array_repeat](#array_repeat)
+- [element_at](#element_at)
 - [shuffle](#shuffle)
 - [size](#size)
 - [slice](#slice)
+- [try_element_at](#try_element_at)
 
 ## `array`
 
@@ -117,7 +119,7 @@ array_min(array)
 
 ## `array_position`
 
-Returns the 1-based position of the first occurrence of the element in the array, as a `BIGINT`. The DataFusion built-in returns a `UInt64`, and returns NULL when the element is not found, where this returns 0. The result is NULL only when the array or the element is NULL: a NULL element returns NULL even if the array contains NULL, while in the DataFusion built-in a NULL element matches the first NULL in the array. Top-level NULL elements in the array never match, while corresponding NULLs nested inside compared arrays or structs are equal. For floating point values, also inside nested arrays and structs, NaN is equal to NaN and -0.0 is equal to 0.0. As in Spark, the array element and the element are cast to their tightest common type: numbers widen, an integer widens to a decimal only if the decimal can hold all its values, and a date widens to a timestamp. Other combinations are an error, for example a string and a number, two different decimals, or structs whose field names or field types differ, as in Spark with ANSI mode off (with ANSI mode on, Spark widens struct field types). A NULL-typed array, and map or INTERVAL elements at any depth, are also an error.
+Returns the 1-based position of the first occurrence of the element in the array, as a `BIGINT`. The DataFusion built-in returns a `UInt64`, and returns NULL when the element is not found, where this returns 0. The result is NULL only when the array or the element is NULL: a NULL element returns NULL even if the array contains NULL, while in the DataFusion built-in a NULL element matches the first NULL in the array. Top-level NULL elements in the array never match, while corresponding NULLs nested inside compared arrays or structs are equal. For floating point values, also inside nested arrays and structs, NaN is equal to NaN and -0.0 is equal to 0.0. As in Spark, the array element and the element are cast to their tightest common type: numbers widen, an integer widens to a decimal only if the decimal can hold all its values, and a date widens to a timestamp. Other combinations are an error, for example a string and a number, two different decimals, or structs whose field names differ. Structs whose field types differ are an error with ANSI mode off, and widen with ANSI mode on. A NULL-typed array, and map or INTERVAL elements at any depth, are also an error.
 
 ```sql
 array_position(array, element)
@@ -139,7 +141,7 @@ array_position(array, element)
 
 ## `array_remove`
 
-Removes all elements that are equal to the element from the array, while the DataFusion built-in removes only the first one. The result is NULL when the array or the element is NULL. NULL elements in the array are always kept. Corresponding NULLs nested inside compared arrays or structs are equal. For floating point values, also inside nested arrays and structs, NaN is equal to NaN and -0.0 is equal to 0.0; the elements that are kept keep their original values. As in Spark, the array element and the element are cast to their tightest common type, and the result is an array of that type: numbers widen, an integer widens to a decimal only if the decimal can hold all its values, and a date widens to a timestamp. Other combinations are an error, for example a string and a number, two different decimals, or structs whose field names or field types differ, as in Spark with ANSI mode off (with ANSI mode on, Spark widens struct field types). Map and INTERVAL elements, at any depth, are also an error.
+Removes all elements that are equal to the element from the array, while the DataFusion built-in removes only the first one. The result is NULL when the array or the element is NULL. NULL elements in the array are always kept. Corresponding NULLs nested inside compared arrays or structs are equal. For floating point values, also inside nested arrays and structs, NaN is equal to NaN and -0.0 is equal to 0.0; the elements that are kept keep their original values. As in Spark, the array element and the element are cast to their tightest common type, and the result is an array of that type: numbers widen, an integer widens to a decimal only if the decimal can hold all its values, and a date widens to a timestamp. Other combinations are an error, for example a string and a number, two different decimals, or structs whose field names differ. Structs whose field types differ are an error with ANSI mode off, and widen with ANSI mode on. Map and INTERVAL elements, at any depth, are also an error.
 
 ```sql
 array_remove(array, element)
@@ -179,6 +181,31 @@ array_repeat(element, count)
 [NULL, NULL]
 > SELECT array_repeat('123', NULL);
 NULL
+```
+
+## `element_at`
+
+Returns the element of an array at a 1-based index, or the value of a map for a key. The DataFusion built-in `element_at` only accepts a map, and returns a list of the matching value. A negative index counts from the end of the array, and an index of 0 is an error. An index past either end of the array is an error if `datafusion.execution.enable_ansi_mode` is on, and returns NULL if it is off. A key that is not in the map returns NULL in both modes. For floating point keys, also inside arrays and structs, NaN is equal to NaN and -0.0 is equal to 0.0. The map key and the key are cast to their tightest common type: numbers widen, and a date widens to a timestamp. Other combinations are an error, for example a string and a number, or two different decimals. Struct keys whose field types differ are an error with ANSI mode off, and widen with ANSI mode on.
+
+```sql
+element_at(array, index)
+element_at(map, key)
+```
+
+### Arguments
+
+- **array**: Array or map expression. NULL returns NULL.
+- **index**: For an array, an index of any integer type (cast to INT). For a map, the key to look up. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT element_at(array(1, 2, 3), 2);
+2
+> SELECT element_at(array(1, 2, 3), -1);
+3
+> SELECT element_at(map_from_arrays(array(1, 2), array('a', 'b')), 2);
+b
 ```
 
 ## `shuffle`
@@ -249,4 +276,27 @@ slice(x, start, length)
 [3, 4]
 > SELECT slice(array(1, 2, 3, 4), 100, 2);
 []
+```
+
+## `try_element_at`
+
+Returns the element of an array at a 1-based index, or the value of a map for a key, like `element_at`, but an index past either end of the array returns NULL whatever the ANSI mode setting. An index of 0 is still an error. DataFusion has no built-in `try_element_at`.
+
+```sql
+try_element_at(array, index)
+try_element_at(map, key)
+```
+
+### Arguments
+
+- **array**: Array or map expression. NULL returns NULL.
+- **index**: For an array, an index of any integer type (cast to INT). For a map, the key to look up. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT try_element_at(array(1, 2, 3), 2);
+2
+> SELECT try_element_at(array(1, 2, 3), 4);
+NULL
 ```

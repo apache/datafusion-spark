@@ -414,11 +414,25 @@ pub(crate) fn is_orderable(data_type: &DataType) -> bool {
     }
 }
 
+/// The type that a function casts two arguments to when Spark's expression finds it with the
+/// non-ANSI `TypeCoercion.findTightestCommonType` in both modes, as `ArrayPosition`,
+/// `ArrayRemove`, `ArrayInsert` and `ElementAt` do.
+///
+/// `ansi_mode` only affects the implicit cast to that type: see [`struct_field_types_match`].
+pub(crate) fn tightest_common_arg_type(
+    left: &DataType,
+    right: &DataType,
+    ansi_mode: bool,
+) -> Option<DataType> {
+    tightest_common_type(left, right, false)
+        .filter(|_| ansi_mode || struct_field_types_match(left, right))
+}
+
 /// Whether the structs in two types, at any depth, have the same field types. With ANSI mode
 /// off, Spark's implicit cast cannot change the field types of a struct, so a function that
 /// casts its arguments to their tightest common type rejects such structs, as
 /// `array_position` does. With ANSI mode on, Spark widens the field types.
-pub(crate) fn struct_field_types_match(left: &DataType, right: &DataType) -> bool {
+fn struct_field_types_match(left: &DataType, right: &DataType) -> bool {
     use DataType::*;
     match (left, right) {
         (Dictionary(_, l), r) | (r, Dictionary(_, l)) => struct_field_types_match(l, r),
