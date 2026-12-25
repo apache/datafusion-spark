@@ -235,7 +235,8 @@ fn round_float<T: num_traits::Float>(value: T, scale: i32) -> T {
 ///   - `scale >= 0`:  returns `value` as-is
 ///   - `scale == -1`: rounds to the nearest 10
 ///   - `scale == -2`: rounds to the nearest 100
-///   - If `10^|scale|` overflows `i64`, returns `0`
+///   - `scale == -19`: rounds to 0 or ±10^19, which overflows `i64`
+///   - `scale < -19`: returns `0`
 /// * `enable_ansi_mode` – when true, overflow returns an error
 ///
 /// # Examples
@@ -253,7 +254,15 @@ fn round_integer(value: i64, scale: i32, enable_ansi_mode: bool) -> Result<i64> 
     }
     let abs_scale = (-scale) as u32;
     let Some(factor) = 10_i64.checked_pow(abs_scale) else {
-        return Ok(0);
+        // 10^19 doesn't fit in `i64`, but half of it does, so a value can still round up to it
+        const FACTOR: u64 = 10_u64.pow(19);
+        if abs_scale != 19 || value.unsigned_abs() < FACTOR / 2 {
+            return Ok(0);
+        }
+        if enable_ansi_mode {
+            return exec_err!("Int64 overflow on round({value}, {scale})");
+        }
+        return Ok(value.signum() * (FACTOR as i64));
     };
     let remainder = value % factor;
     let threshold = factor / 2;
