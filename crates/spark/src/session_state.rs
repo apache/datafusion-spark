@@ -113,7 +113,11 @@ impl SessionStateBuilderSpark for SessionStateBuilder {
                     .map(|f| (f.name().to_string(), f)),
             );
 
-        self
+        // Run after rules that need the original arguments. This rule may
+        // prune projections and inline columns containing special strings.
+        self.with_analyzer_rule(Arc::new(
+            crate::function::datetime::timestamp_input::TimestampLiterals,
+        ))
     }
 }
 

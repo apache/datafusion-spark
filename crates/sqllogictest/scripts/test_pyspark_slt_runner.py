@@ -140,6 +140,12 @@ class ParseTest(unittest.TestCase):
 
 
 class TranslateTest(unittest.TestCase):
+    def test_timestamp_unit_keywords(self):
+        sql = "SELECT timestampdiff( 'day', ts, TIMESTAMPADD('HOUR', 1, 'today'))"
+        self.assertEqual(r.translate(sql), "SELECT timestampdiff( day, ts, TIMESTAMPADD(HOUR, 1, 'today'))")
+        sql = "SELECT timestampadd('DECADE', 1, ts), date_trunc('DAY', ts)"
+        self.assertEqual(r.translate(sql), sql)
+
     def test_type_aliases(self):
         self.assertEqual(
             r.translate("SELECT CAST(1 AS FLOAT8), CAST(x AS text), TRY_CAST(y AS Bytea)"),
