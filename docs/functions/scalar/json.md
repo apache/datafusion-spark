@@ -15,6 +15,7 @@ Instead, edit the #[user_doc] attributes on the functions and run the script.
 Part of the [datafusion-spark function reference](../README.md).
 
 - [json_array_length](#json_array_length)
+- [json_object_keys](#json_object_keys)
 - [json_tuple](#json_tuple)
 - [to_json](#to_json)
 
@@ -40,6 +41,29 @@ json_array_length(json_array)
 > SELECT json_array_length('{"key":"not a json array"}');
 NULL
 > SELECT json_array_length('[1,2');
+NULL
+```
+
+## `json_object_keys`
+
+Returns the outermost object's keys in document order, including duplicates. An empty object gives an empty array. NULL, non-object and malformed inputs give NULL. Like Spark, accepts single quotes and unescaped control characters inside strings, and stops reading at the closing brace of the outermost object.
+
+```sql
+json_object_keys(json_object)
+```
+
+### Arguments
+
+- **json_object**: String expression containing a JSON object.
+
+### Example
+
+```sql
+> SELECT json_object_keys('{"z":0,"a":{"b":1},"z":2}');
+[z, a, z]
+> SELECT json_object_keys('{}');
+[]
+> SELECT json_object_keys('[1,2]');
 NULL
 ```
 
