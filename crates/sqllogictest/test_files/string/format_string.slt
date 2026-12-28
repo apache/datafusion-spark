@@ -2404,6 +2404,103 @@ SELECT format_string('%g', CAST(1e10 AS DOUBLE));
 ----
 1.00000e+10
 
+## %b, %h, %c and %s allow only the '-' flag: java.util.Formatter throws
+## FormatFlagsConversionMismatchException for the others while it parses the
+## format string (https://github.com/apache/datafusion-spark/issues/NNN)
+## The message ends at the closing quote, so `Flags = #"` does not match `Flags = #+"`
+
+## One bad flag
+statement error Conversion = s, Flags = #"
+SELECT format_string('%#s', 'abc');
+
+statement error Conversion = c, Flags = \+"
+SELECT format_string('%+c', 65);
+
+statement error Conversion = b, Flags = [ ]"
+SELECT format_string('% b', true);
+
+statement error Conversion = s, Flags = 0"
+SELECT format_string('%05s', 'abc');
+
+statement error Conversion = c, Flags = ,"
+SELECT format_string('%,c', 65);
+
+statement error Conversion = b, Flags = \("
+SELECT format_string('%(b', true);
+
+statement error Conversion = h, Flags = #"
+SELECT format_string('%#h', 'abc');
+
+## Upper case conversions, Java reports the conversion in lower case
+statement error Conversion = s, Flags = \+"
+SELECT format_string('%+S', 'abc');
+
+statement error Conversion = c, Flags = #"
+SELECT format_string('%#C', 65);
+
+statement error Conversion = b, Flags = 0"
+SELECT format_string('%05B', true);
+
+statement error Conversion = h, Flags = \("
+SELECT format_string('%(H', 'abc');
+
+## All bad flags are listed, in Java's order whatever order they are typed in
+statement error Conversion = c, Flags = #\+"
+SELECT format_string('%+#c', 65);
+
+statement error Conversion = c, Flags = \+0"
+SELECT format_string('%0+5c', 65);
+
+statement error Conversion = s, Flags = ,\("
+SELECT format_string('%(,s', 'abc');
+
+statement error Conversion = c, Flags = #,\("
+SELECT format_string('%#,(5C', 65);
+
+## A NULL argument, the flags are rejected before the argument is read
+statement error Conversion = s, Flags = #"
+SELECT format_string('%#s', CAST(NULL AS STRING));
+
+statement error Conversion = c, Flags = 0,"
+SELECT format_string('%0,5c', CAST(NULL AS INT));
+
+statement error Conversion = b, Flags = #"
+SELECT format_string('%#b', CAST(NULL AS BOOLEAN));
+
+## A non-literal argument and a non-literal format string
+statement error Conversion = c, Flags = \+"
+SELECT format_string('%+c', c) FROM (VALUES (65), (NULL)) AS t(c);
+
+statement error Conversion = s, Flags = #"
+SELECT format_string(f, 'abc') FROM (VALUES ('%#s')) AS t(f);
+
+## The bad flag is in a later specifier
+statement error Conversion = s, Flags = \+"
+SELECT format_string('%d %+s', 1, 'b');
+
+## An explicit argument index, and %< for the previous argument
+statement error Conversion = s, Flags = #"
+SELECT format_string('%2$#s', 'a', 'b');
+
+statement error Conversion = s, Flags = #$
+SELECT format_string('%s %<#S', 'abc');
+
+## Without a bad flag, %b, %c and %s still format
+query T
+SELECT format_string('[%-5s] [%-5S] [%.2s] [%-6.2s]', 'abc', 'abc', 'abc', 'abc');
+----
+[abc  ] [ABC  ] [ab] [ab    ]
+
+query T
+SELECT format_string('[%-5c] [%-5C] [%3c]', 65, 97, 66);
+----
+[A    ] [A    ] [  B]
+
+query T
+SELECT format_string('[%-6b] [%-6B] [%.2b]', true, false, true);
+----
+[true  ] [FALSE ] [tr]
+
 ## Combine multiple flags with hex
 query T
 SELECT format_string('Hex: %#08x', 255);

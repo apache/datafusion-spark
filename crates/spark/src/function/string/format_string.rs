@@ -824,7 +824,8 @@ fn take_conversion_specifier<'a>(
     let mut chars = s.chars();
     let mut offset = 1;
     // parse conversion type
-    spec.conversion_type = match chars.next() {
+    let conversion = chars.next();
+    spec.conversion_type = match conversion {
         Some('b') => ConversionType::BooleanLower,
         Some('B') => ConversionType::BooleanUpper,
         Some('h') => ConversionType::HexHashLower,
@@ -863,7 +864,9 @@ fn take_conversion_specifier<'a>(
         }
     };
 
-    spec.validate_flags()?;
+    spec.validate_flags(
+        conversion.expect("the match above rejects a missing conversion"),
+    )?;
     spec.conversion_type.validate(arg_type)?;
     Ok((spec, &s[offset..]))
 }
@@ -1025,15 +1028,54 @@ impl ConversionSpecifier {
     /// Rejects flags that `java.util.Formatter` does not allow with the
     /// conversion. Called while parsing, like Java, so the error does not
     /// depend on the argument's value (it is raised for NULL too).
-    fn validate_flags(&self) -> Result<()> {
-        if self.alt_form
-            && matches!(
-                self.conversion_type,
-                ConversionType::CompactFloatLower | ConversionType::CompactFloatUpper
-            )
-        {
+    fn validate_flags(&self, conversion: char) -> Result<()> {
+        use ConversionType::*;
+        let general = matches!(
+            self.conversion_type,
+            BooleanLower
+                | BooleanUpper
+                | HexHashLower
+                | HexHashUpper
+                | CharLower
+                | CharUpper
+                | StringLower
+                | StringUpper
+        );
+        let compact =
+            matches!(self.conversion_type, CompactFloatLower | CompactFloatUpper);
+        if !general && !compact {
+            // The flags of the other conversions are not checked yet
+            return Ok(());
+        }
+
+        // Collect the bad flags in the order Java lists them
+        let mut bad_flags = String::new();
+        if self.alt_form {
+            bad_flags.push('#');
+        }
+        if general {
+            if self.force_sign {
+                bad_flags.push('+');
+            }
+            if self.space_sign {
+                bad_flags.push(' ');
+            }
+            if self.zero_pad {
+                bad_flags.push('0');
+            }
+            if self.grouping_separator {
+                bad_flags.push(',');
+            }
+            if self.negative_in_parentheses {
+                bad_flags.push('(');
+            }
+        }
+        if !bad_flags.is_empty() {
             // Java reports the conversion in lower case, even for %G
-            return exec_err!("Conversion = g, Flags = #");
+            return exec_err!(
+                "Conversion = {}, Flags = {bad_flags}",
+                conversion.to_ascii_lowercase()
+            );
         }
         Ok(())
     }
