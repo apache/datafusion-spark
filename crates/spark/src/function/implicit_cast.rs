@@ -135,10 +135,6 @@ impl SparkInputTypes {
     /// whose forms skip a count or change a position's type, such as
     /// `make_timestamp_ntz` (2 or 6 arguments) or `try_make_timestamp` (1, 2, 3, 6 or 7),
     /// needs its own `coerce_types`.
-    #[allow(
-        dead_code,
-        reason = "for functions with optional arguments, such as round, as they move onto these rules (#353)"
-    )]
     pub(crate) fn optional(
         required: Vec<SparkInputType>,
         optional: Vec<SparkInputType>,
