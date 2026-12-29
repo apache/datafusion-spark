@@ -257,7 +257,10 @@ fn string_promotion(left: &DataType, right: &DataType) -> Option<DataType> {
 /// Spark's `AnsiStringPromotionTypeCoercion.findWiderTypeForString`: a string promotes to
 /// BIGINT with an integer, to DOUBLE with a floating-point number or a decimal, and to the
 /// type of any other atomic type, except an interval, which has none.
-fn ansi_string_promotion(left: &DataType, right: &DataType) -> Option<DataType> {
+pub(crate) fn ansi_string_promotion(
+    left: &DataType,
+    right: &DataType,
+) -> Option<DataType> {
     use DataType::*;
     let (left, right) = (value_type(left), value_type(right));
     let other = match (left.is_string(), right.is_string()) {

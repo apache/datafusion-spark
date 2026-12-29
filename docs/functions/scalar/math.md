@@ -24,6 +24,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [ceil](#ceil)
 - [ceiling](#ceiling)
 - [csc](#csc)
+- [div](#div)
 - [expm1](#expm1)
 - [factorial](#factorial)
 - [floor](#floor)
@@ -274,6 +275,26 @@ csc(expr)
 1.188395105778121
 > SELECT csc(0);
 Infinity
+```
+
+## `div`
+
+Divides `expr1` by `expr2`, truncating toward zero, and returns a BIGINT. Integral operands are cast to BIGINT. With ANSI mode on, a string next to an integral operand is cast to BIGINT. Both operands can also be year-month or day-time intervals of the same kind. A zero divisor returns NULL, or a DIVIDE_BY_ZERO error when ANSI mode is enabled. With ANSI mode on, `Long.MinValue div -1` raises ARITHMETIC_OVERFLOW instead of wrapping. DECIMAL operands are not supported yet. Returns NULL if either operand is NULL.
+
+```sql
+div(expr1, expr2)
+```
+
+### Arguments
+
+- **expr1**: Dividend: an integral or interval expression.
+- **expr2**: Divisor: an integral expression, or an interval of the same kind as `expr1`.
+
+### Example
+
+```sql
+> SELECT div(7, 2), div(-7, 2);
+3 -3
 ```
 
 ## `expm1`
