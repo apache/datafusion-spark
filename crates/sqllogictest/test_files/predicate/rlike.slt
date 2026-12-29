@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# rlike, regexp and regexp_like: whether a Java regular expression matches anywhere in the
+# string. The PySpark runner skips string literals with a backslash, so patterns with an
+# escape build it with chr(92), and control characters come from chr too.
+
+# Spark's examples
+query B
+SELECT regexp_like('1a 2b 14m', concat(chr(92), 'd+b'));
+----
+true
+
+query B
+SELECT regexp('1a 2b 14m', '[a-z]+b');
+----
+false
+
+query B
+SELECT rlike('1a 2b 14m', concat(chr(92), 'd+b'));
+----
+true
+
+# NULL in either argument returns NULL
+query BBB
+SELECT rlike(NULL, 'a'), rlike('a', NULL), rlike(NULL, NULL);
+----
+NULL NULL NULL
+
+statement ok
+CREATE TABLE rlike_patterns AS VALUES
+  ('afofo', '^fo'),
+  ('afofo', 'fo'),
+  ('1a 2b 14m', '[a-z]+b'),
+  ('abc', NULL),
+  (NULL, 'a'),
+  ('aa', '(a)'),
+  ('aa', '(a)');
+
+# A pattern per row, including repeated and NULL patterns
+query B
+SELECT rlike(column1, column2) FROM rlike_patterns;
+----
+false
+true
+false
+NULL
+NULL
+true
+true
+
+# A literal pattern on a column
+query B
+SELECT regexp_like(column1, 'fo') FROM rlike_patterns;
+----
+true
+true
+false
+false
+NULL
+false
+false
+
+# The empty pattern matches any string
+query BB
+SELECT rlike('', ''), rlike('abc', '');
+----
+true true
+
+# The match is not anchored
+query BBB
+SELECT rlike('afofo', '^fo'), rlike('afofo', 'fo'), rlike(concat('fo', chr(10), 'o'), concat('^fo', chr(10), 'o$'));
+----
+false true true
+
+# Lookaround, backreferences, atomic groups and possessive quantifiers
+query BBBB
+SELECT
+  rlike('abc1 x', '(?=[^ ]*[a-z])(?=[^ ]*[0-9])[^ ]+'),
+  rlike('xaa', concat('(a)', chr(92), '1')),
+  rlike('ab', '(?>a)b'),
+  rlike('aaa', 'a*+a');
+----
+true true true false
+
+# \d, \w and \s are ASCII-only unless the U flag is set
+query BBBB
+SELECT
+  rlike('٣', concat(chr(92), 'd')),
+  rlike('٣', concat('(?U)', chr(92), 'd')),
+  rlike('é', concat('^', chr(92), 'w$')),
+  rlike('é', concat('(?U)^', chr(92), 'w$'));
+----
+false true false true
+
+# . does not match \r, and $ also matches before a final line terminator
+query BBBB
+SELECT
+  rlike(chr(13), '^.$'),
+  rlike(chr(8232), '^.$'),
+  rlike(concat('abc', chr(10)), 'abc$'),
+  rlike(concat('abc', chr(13), chr(10)), 'abc$');
+----
+false false true true
+
+# (?i) only folds ASCII unless the u flag is set: KELVIN SIGN is not k
+query BBB
+SELECT rlike(chr(8490), '(?i)k'), rlike(chr(8490), '(?iu)k'), rlike('K', '(?i)k');
+----
+false true true
+
+# POSIX classes are ASCII-only, and [[:alpha:]] is a nested class of ":alph"
+query BBB
+SELECT
+  rlike('é', concat(chr(92), 'p{Alpha}')),
+  rlike('é', concat('(?U)', chr(92), 'p{Alpha}')),
+  rlike(':', '[[:alpha:]]');
+----
+false true true
+
+# Syntax that only Java has, \Q...\E and \h
+query BBB
+SELECT
+  rlike('a.b', concat(chr(92), 'Qa.b', chr(92), 'E')),
+  rlike('axb', concat(chr(92), 'Qa.b', chr(92), 'E')),
+  rlike(concat('a', chr(9), 'b'), concat('a', chr(92), 'hb'));
+----
+true false true
+
+# A supplementary character is one character
+query B
+SELECT rlike('😀', '^.$');
+----
+true
+
+# The arguments are cast to strings
+query BB
+SELECT rlike(123, '2'), rlike(CAST(1.5 AS double), concat('^1', chr(92), '.5$'));
+----
+true true
+
+# Other string types
+query BBB
+SELECT
+  rlike(arrow_cast('Spark', 'LargeUtf8'), 'par'),
+  rlike(arrow_cast('Spark', 'Utf8View'), arrow_cast('^S', 'Utf8View')),
+  rlike('Spark', arrow_cast('k$', 'LargeUtf8'));
+----
+true true true
+
+# An invalid pattern names the function that was called
+query error
+SELECT rlike('abbbbc', '**');
+----
+DataFusion error: Execution error: [INVALID_PARAMETER_VALUE.PATTERN] The value of parameter(s) `regexp` in `rlike` is invalid: '**'. SQLSTATE: 22023
+
+
+query error
+SELECT regexp_like('abc', concat('a(', chr(39)));
+----
+DataFusion error: Execution error: [INVALID_PARAMETER_VALUE.PATTERN] The value of parameter(s) `regexp` in `regexp_like` is invalid: 'a(\''. SQLSTATE: 22023
+
+
+statement ok
+CREATE TABLE rlike_invalid AS VALUES ('a', 'a'), ('b', 'b('), ('c', 'c');
+
+# An invalid pattern in a later row
+query error
+SELECT regexp(column1, column2) FROM rlike_invalid;
+----
+DataFusion error: Execution error: [INVALID_PARAMETER_VALUE.PATTERN] The value of parameter(s) `regexp` in `regexp` is invalid: 'b('. SQLSTATE: 22023
+
+
+# xfail spark: \X (grapheme clusters) is not supported yet, and Spark matches it
+query error
+SELECT rlike('a', concat(chr(92), 'X'));
+----
+DataFusion error: This feature is not implemented: rlike: grapheme clusters \X is not supported in a regular expression
+
+
+statement ok
+DROP TABLE rlike_patterns;
+
+statement ok
+DROP TABLE rlike_invalid;

@@ -33,6 +33,9 @@ Part of the [datafusion-spark function reference](../README.md).
 - [make_valid_utf8](#make_valid_utf8)
 - [printf](#printf)
 - [quote](#quote)
+- [regexp](#regexp)
+- [regexp_like](#regexp_like)
+- [rlike](#rlike)
 - [soundex](#soundex)
 - [space](#space)
 - [substr](#substr)
@@ -435,6 +438,78 @@ quote(str)
 '2024-01-15 12:30:45.12'
 > SELECT quote(NULL);
 NULL
+```
+
+## `regexp`
+
+Returns true if the Java regular expression `regexp` matches anywhere in `str`. The pattern uses Java's syntax and behavior, as Spark does, unlike DataFusion's `regexp_like`, which uses the Rust `regex` crate and takes a flags argument. For example, `\d` and `(?i)` are ASCII-only unless the `U` or `u` flag is set, `.` and `$` treat `\r` and U+0085, U+2028 and U+2029 as line terminators, and lookaround and backreferences are supported. `rlike`, `regexp` and `regexp_like` are the same function. Returns NULL if either argument is NULL. An invalid pattern raises `[INVALID_PARAMETER_VALUE.PATTERN]`. `\X`, `\b{g}`, `\N{...}` and the `(?c)` flag are not supported yet.
+
+```sql
+regexp(str, regexp)
+```
+
+### Arguments
+
+- **str**: String expression to match. NULL returns NULL.
+- **regexp**: Java regular expression, which may differ per row. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT regexp('1a 2b 14m', '\d+b');
+true
+> SELECT regexp('1a 2b 14m', '[a-z]+b');
+false
+> SELECT regexp('abc' || chr(10), 'abc$');
+true
+```
+
+## `regexp_like`
+
+Returns true if the Java regular expression `regexp` matches anywhere in `str`. The pattern uses Java's syntax and behavior, as Spark does, unlike DataFusion's `regexp_like`, which uses the Rust `regex` crate and takes a flags argument. For example, `\d` and `(?i)` are ASCII-only unless the `U` or `u` flag is set, `.` and `$` treat `\r` and U+0085, U+2028 and U+2029 as line terminators, and lookaround and backreferences are supported. `rlike`, `regexp` and `regexp_like` are the same function. Returns NULL if either argument is NULL. An invalid pattern raises `[INVALID_PARAMETER_VALUE.PATTERN]`. `\X`, `\b{g}`, `\N{...}` and the `(?c)` flag are not supported yet.
+
+```sql
+regexp_like(str, regexp)
+```
+
+### Arguments
+
+- **str**: String expression to match. NULL returns NULL.
+- **regexp**: Java regular expression, which may differ per row. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT regexp_like('1a 2b 14m', '\d+b');
+true
+> SELECT regexp_like('1a 2b 14m', '[a-z]+b');
+false
+> SELECT regexp_like('abc' || chr(10), 'abc$');
+true
+```
+
+## `rlike`
+
+Returns true if the Java regular expression `regexp` matches anywhere in `str`. The pattern uses Java's syntax and behavior, as Spark does, unlike DataFusion's `regexp_like`, which uses the Rust `regex` crate and takes a flags argument. For example, `\d` and `(?i)` are ASCII-only unless the `U` or `u` flag is set, `.` and `$` treat `\r` and U+0085, U+2028 and U+2029 as line terminators, and lookaround and backreferences are supported. `rlike`, `regexp` and `regexp_like` are the same function. Returns NULL if either argument is NULL. An invalid pattern raises `[INVALID_PARAMETER_VALUE.PATTERN]`. `\X`, `\b{g}`, `\N{...}` and the `(?c)` flag are not supported yet.
+
+```sql
+rlike(str, regexp)
+```
+
+### Arguments
+
+- **str**: String expression to match. NULL returns NULL.
+- **regexp**: Java regular expression, which may differ per row. NULL returns NULL.
+
+### Example
+
+```sql
+> SELECT rlike('1a 2b 14m', '\d+b');
+true
+> SELECT rlike('1a 2b 14m', '[a-z]+b');
+false
+> SELECT rlike('abc' || chr(10), 'abc$');
+true
 ```
 
 ## `soundex`
