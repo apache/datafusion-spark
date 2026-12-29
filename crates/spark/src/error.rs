@@ -70,6 +70,15 @@ pub enum SparkError {
     /// to a decimal.
     #[non_exhaustive]
     NumericOutOfSupportedRange { value: String },
+    /// `ARITHMETIC_OVERFLOW`: an arithmetic operation that overflowed, in ANSI
+    /// mode. `message` is the operation, such as `Overflow in sum of decimals`,
+    /// and `suggested_func` is the `try_*` function that returns NULL instead,
+    /// or empty if there is none.
+    #[non_exhaustive]
+    ArithmeticOverflow {
+        message: String,
+        suggested_func: String,
+    },
 }
 
 impl SparkError {
@@ -84,6 +93,7 @@ impl SparkError {
                 "NUMERIC_VALUE_OUT_OF_RANGE.WITH_SUGGESTION"
             }
             Self::NumericOutOfSupportedRange { .. } => "NUMERIC_OUT_OF_SUPPORTED_RANGE",
+            Self::ArithmeticOverflow { .. } => "ARITHMETIC_OVERFLOW",
         }
     }
 
@@ -95,7 +105,8 @@ impl SparkError {
             }
             Self::CastOverflow { .. }
             | Self::NumericValueOutOfRange { .. }
-            | Self::NumericOutOfSupportedRange { .. } => "22003",
+            | Self::NumericOutOfSupportedRange { .. }
+            | Self::ArithmeticOverflow { .. } => "22003",
         }
     }
 
@@ -165,6 +176,23 @@ impl Display for SparkError {
                 "[{class}] The value {value} cannot be interpreted as a numeric since it has \
                  more than 38 digits. SQLSTATE: {sql_state}"
             ),
+            Self::ArithmeticOverflow {
+                message,
+                suggested_func,
+            } => {
+                write!(f, "[{class}] {message}.")?;
+                if !suggested_func.is_empty() {
+                    write!(
+                        f,
+                        " Use '{suggested_func}' to tolerate overflow and return NULL instead."
+                    )?;
+                }
+                write!(
+                    f,
+                    " If necessary set \"spark.sql.ansi.enabled\" to \"false\" to bypass this \
+                     error. SQLSTATE: {sql_state}"
+                )
+            }
         }
     }
 }
@@ -220,6 +248,25 @@ mod tests {
         assert!(datetime.to_string().starts_with(
             "[CAST_INVALID_INPUT] The value 'abc' of the type \"STRING\" cannot be cast to \"DATE\""
         ));
+        let sum_overflow = SparkError::ArithmeticOverflow {
+            message: "Overflow in sum of decimals".to_string(),
+            suggested_func: "try_avg".to_string(),
+        };
+        assert_eq!(
+            sum_overflow.to_string(),
+            "[ARITHMETIC_OVERFLOW] Overflow in sum of decimals. Use 'try_avg' to tolerate \
+             overflow and return NULL instead. If necessary set \"spark.sql.ansi.enabled\" to \
+             \"false\" to bypass this error. SQLSTATE: 22003"
+        );
+        let no_suggestion = SparkError::ArithmeticOverflow {
+            message: "Overflow in function conv()".to_string(),
+            suggested_func: String::new(),
+        };
+        assert_eq!(
+            no_suggestion.to_string(),
+            "[ARITHMETIC_OVERFLOW] Overflow in function conv(). If necessary set \
+             \"spark.sql.ansi.enabled\" to \"false\" to bypass this error. SQLSTATE: 22003"
+        );
         let out_of_range = SparkError::NumericValueOutOfRange {
             value: "123.45".to_string(),
             precision: 4,

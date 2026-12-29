@@ -22,7 +22,7 @@ Part of the [datafusion-spark function reference](../README.md).
 
 ## `avg`
 
-Returns the average of the non-NULL values as a DOUBLE, or NULL if there are none. All numeric input is cast to DOUBLE first. So unlike DataFusion's `avg` and Spark's, DECIMAL input returns a DOUBLE rather than a DECIMAL ([#111](https://github.com/apache/datafusion-spark/issues/111)).
+Returns the average of the non-NULL values, or NULL if there are none. DECIMAL(p, s) input returns DECIMAL(min(p + 4, 38), min(s + 4, 38)), rounded half up, and the sum is held in DECIMAL(min(p + 10, 38), s). A sum or average that does not fit returns NULL, or raises an error when the function is built with `EvalMode::Ansi`, because an aggregate cannot read `datafusion.execution.enable_ansi_mode`. Any other numeric input is cast to DOUBLE first and returns a DOUBLE.
 
 ```sql
 avg(expr)

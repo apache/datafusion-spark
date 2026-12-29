@@ -8,6 +8,7 @@ use datafusion_expr::AggregateUDF;
 use std::sync::Arc;
 
 pub mod avg;
+mod avg_decimal;
 pub mod collect;
 pub mod product;
 pub mod try_sum;
