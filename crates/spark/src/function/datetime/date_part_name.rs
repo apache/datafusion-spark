@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use arrow::array::{AsArray, StringArray};
+use arrow::array::{ArrayRef, AsArray, StringArray};
 use arrow::compute::{DatePart, date_part};
 use arrow::datatypes::Int32Type;
 use datafusion_common::types::{NativeType, logical_date, logical_int32, logical_string};
@@ -15,6 +15,8 @@ use datafusion_common::{Result, ScalarValue};
 use datafusion_expr::{
     Coercion, ColumnarValue, Signature, TypeSignatureClass, Volatility,
 };
+
+use super::dayofweek::{epoch_day_array, week_day};
 
 /// One date argument. Strings and timestamps are implicitly cast to dates, as
 /// Spark does. The string cast uses DataFusion's cast, which errors on a
@@ -60,19 +62,32 @@ pub(super) fn date_part_name(
     part: DatePart,
     name: fn(i32) -> Option<&'static str>,
 ) -> Result<ColumnarValue> {
+    let extract = |dates: &ArrayRef| -> Result<ArrayRef> {
+        // Arrow's date_part returns NULL outside chrono's range. Spark can
+        // compute the weekday directly from any epoch day.
+        match part {
+            DatePart::DayOfWeekMonday0 => epoch_day_array("dayname", dates, week_day),
+            _ => Ok(date_part(dates, part)?),
+        }
+    };
     match arg {
         ColumnarValue::Scalar(scalar) => {
             if scalar.is_null() {
                 return Ok(ColumnarValue::Scalar(ScalarValue::Utf8(None)));
             }
-            let parts = date_part(&scalar.to_array_of_size(1)?, part)?;
-            let value = name(parts.as_primitive::<Int32Type>().value(0));
+            let parts = extract(&scalar.to_array_of_size(1)?)?;
+            let value = parts
+                .as_primitive::<Int32Type>()
+                .iter()
+                .next()
+                .flatten()
+                .and_then(name);
             Ok(ColumnarValue::Scalar(ScalarValue::Utf8(
                 value.map(str::to_string),
             )))
         }
         ColumnarValue::Array(arr) => {
-            let parts = date_part(&arr, part)?;
+            let parts = extract(&arr)?;
             let result: StringArray = parts
                 .as_primitive::<Int32Type>()
                 .iter()

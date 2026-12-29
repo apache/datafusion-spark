@@ -100,3 +100,27 @@ impl ScalarUDFImpl for SparkDayName {
         date_part_name(arg, DatePart::DayOfWeekMonday0, day_number_to_name)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use datafusion_common::ScalarValue;
+
+    #[test]
+    fn dayname_covers_the_full_date32_range() -> Result<()> {
+        // Spark uses LocalDate.ofEpochDay, even outside chrono's date range.
+        for (days, expected) in [(i32::MIN, "Tue"), (i32::MAX, "Fri")] {
+            let date = ScalarValue::Date32(Some(days));
+            let day_name =
+                |arg| date_part_name(arg, DatePart::DayOfWeekMonday0, day_number_to_name);
+            let array = day_name(ColumnarValue::Array(date.to_array_of_size(1)?))?
+                .into_array(1)?;
+            let scalar = day_name(ColumnarValue::Scalar(date))?.into_array(1)?;
+            let expected =
+                ScalarValue::Utf8(Some(expected.to_owned())).to_array_of_size(1)?;
+            assert_eq!(scalar.as_ref(), expected.as_ref());
+            assert_eq!(array.as_ref(), expected.as_ref());
+        }
+        Ok(())
+    }
+}

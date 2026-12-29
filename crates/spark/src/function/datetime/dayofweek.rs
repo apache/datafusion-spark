@@ -100,7 +100,7 @@ pub(super) fn epoch_day_field<F: Fn(i64) -> i32 + Copy>(
     }
 }
 
-fn epoch_day_array<F: Fn(i64) -> i32 + Copy>(
+pub(super) fn epoch_day_array<F: Fn(i64) -> i32 + Copy>(
     name: &str,
     array: &ArrayRef,
     kernel: F,
