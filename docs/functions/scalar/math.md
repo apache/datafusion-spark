@@ -322,15 +322,16 @@ NULL
 
 ## `floor`
 
-Returns the largest whole number not greater than `expr`. Unlike DataFusion's `floor`, which keeps the input type, integer and floating-point inputs return BIGINT, and `DECIMAL(p, s)` with `s > 0` returns `DECIMAL(p - s + 1, 0)`. Decimals with a scale of 0 are returned unchanged. Floating-point values outside the BIGINT range saturate to its minimum or maximum (so Infinity returns 9223372036854775807), and NaN returns 0. Returns NULL if the input is NULL. Decimal32, Decimal64 and Decimal256 inputs are not supported.
+Returns the largest whole number not greater than `expr`, or `expr` rounded down to `scale` decimal places when `scale` is given. Unlike DataFusion's `floor`, which keeps the input type, the one-argument form returns BIGINT for integer and floating-point inputs, and `DECIMAL(p - s + 1, 0)` for `DECIMAL(p, s)` with `s > 0`. Decimals with a scale of 0 are returned unchanged. Floating-point values outside the BIGINT range saturate to its minimum or maximum (so Infinity returns 9223372036854775807), and NaN returns 0. The two-argument form first casts `expr` to DECIMAL (integers to `DECIMAL(3, 0)`, `DECIMAL(5, 0)`, `DECIMAL(10, 0)` or `DECIMAL(20, 0)`, FLOAT to `DECIMAL(14, 7)`, DOUBLE to `DECIMAL(30, 15)`) and returns `DECIMAL(min(p - s + 1 + min(s, scale), 38), min(s, scale))` for `scale >= 0` and `DECIMAL(min(max(p - s + 1, 1 - scale), 38), 0)` for `scale < 0`; a negative `scale` rounds to the left of the decimal point. `scale` must be a foldable INT literal: a NULL, non-literal or non-INT scale fails with `NON_FOLDABLE_ARGUMENT`. FLOAT and DOUBLE values that do not fit the cast decimal are NULL with ANSI mode off and an error with it on, and NaN and Infinity become NULL. A result that does not fit its DECIMAL precision fails with `NUMERIC_VALUE_OUT_OF_RANGE`. Returns NULL if `expr` is NULL. Decimal32, Decimal64 and Decimal256 inputs are not supported by the one-argument form; the two-argument form accepts Decimal32 and Decimal64 (widened to Decimal128) but not Decimal256.
 
 ```sql
-floor(expr)
+floor(expr[, scale])
 ```
 
 ### Arguments
 
 - **expr**: Numeric expression: integer, floating-point or decimal. NULL returns NULL.
+- **scale**: Optional foldable INT literal with the number of decimal places. Defaults to 0. A negative value rounds to the left of the decimal point. A NULL, non-literal or non-INT scale fails with `NON_FOLDABLE_ARGUMENT`.
 
 ### Example
 
@@ -341,6 +342,12 @@ floor(expr)
 -124
 > SELECT floor('Infinity'::DOUBLE);
 9223372036854775807
+> SELECT floor(3.1411, 3);
+3.141
+> SELECT floor(3.1411, -3);
+0
+> SELECT floor(-0.35, 1);
+-0.4
 ```
 
 ## `getbit`
