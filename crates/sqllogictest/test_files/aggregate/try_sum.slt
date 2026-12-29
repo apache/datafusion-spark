@@ -128,3 +128,76 @@ query RR
 SELECT 0.0 AS double_zero, CAST(0.0 AS DECIMAL(10,2)) AS decimal_zero;
 ----
 0 0.00
+
+# Empty window frames: Spark 4.2.0 Sum.scala (EvalMode.TRY) evaluates an empty
+# frame to typed NULL, matching postgreSQL/window_part1.sql.out.
+
+query II
+SELECT i, try_sum(v) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS s
+FROM VALUES (CAST(1 AS INT), CAST(10 AS INT)), (CAST(2 AS INT), CAST(20 AS INT)), (CAST(3 AS INT), CAST(30 AS INT)) AS t(i, v)
+ORDER BY i;
+----
+1 NULL
+2 10
+3 30
+
+# BIGINT empty leading frame followed by values and overflow
+query II
+SELECT i, try_sum(v) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS s
+FROM VALUES (CAST(1 AS INT), CAST(9223372036854775807 AS BIGINT)), (CAST(2 AS INT), CAST(1 AS BIGINT)), (CAST(3 AS INT), CAST(1 AS BIGINT)) AS t(i, v)
+ORDER BY i;
+----
+1 NULL
+2 9223372036854775807
+3 NULL
+
+# DOUBLE empty leading frame
+query IR
+SELECT i, try_sum(v) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS s
+FROM VALUES (CAST(1 AS INT), CAST(1.5 AS DOUBLE)), (CAST(2 AS INT), CAST(2.5 AS DOUBLE)), (CAST(3 AS INT), CAST(3.0 AS DOUBLE)) AS t(i, v)
+ORDER BY i;
+----
+1 NULL
+2 1.5
+3 4
+
+# DECIMAL empty leading frame (widened from DECIMAL(10, 2) to DECIMAL(20, 2))
+query IR
+SELECT i, try_sum(v) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS s
+FROM VALUES (CAST(1 AS INT), CAST('10.00' AS DECIMAL(10, 2))), (CAST(2 AS INT), CAST('20.25' AS DECIMAL(10, 2))), (CAST(3 AS INT), CAST('30.50' AS DECIMAL(10, 2))) AS t(i, v)
+ORDER BY i;
+----
+1 NULL
+2 10.00
+3 30.25
+
+# Partitioned window with a single-row partition (all frames empty) and NULL input
+query TII
+SELECT g, i, try_sum(v) OVER (PARTITION BY g ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS s
+FROM VALUES
+  ('a', CAST(1 AS INT), CAST(10 AS INT)),
+  ('b', CAST(1 AS INT), CAST(5 AS INT)),
+  ('b', CAST(2 AS INT), CAST(NULL AS INT)),
+  ('b', CAST(3 AS INT), CAST(7 AS INT)) AS t(g, i, v)
+ORDER BY g, i;
+----
+a 1 NULL
+b 1 NULL
+b 2 5
+b 3 5
+
+# All rows have empty frames
+query II
+SELECT i, try_sum(v) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS s
+FROM VALUES (CAST(1 AS INT), CAST(10 AS INT)) AS t(i, v);
+----
+1 NULL
+
+# All-NULL (untyped) input with empty leading frame
+query IR
+SELECT i, try_sum(v) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS s
+FROM VALUES (CAST(1 AS INT), NULL), (CAST(2 AS INT), NULL) AS t(i, v)
+ORDER BY i;
+----
+1 NULL
+2 NULL

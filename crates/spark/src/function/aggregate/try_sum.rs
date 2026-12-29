@@ -341,10 +341,6 @@ impl AggregateUDFImpl for SparkTrySum {
         };
         Ok(vec![coerced])
     }
-
-    fn default_value(&self, _data_type: &DataType) -> Result<ScalarValue> {
-        Ok(ScalarValue::Null)
-    }
 }
 
 #[cfg(test)]
@@ -593,6 +589,22 @@ mod tests {
         let f = SparkTrySum::new();
         assert_eq!(f.return_type(&[DataType::Int64])?, DataType::Int64);
         assert_eq!(f.return_type(&[DataType::Float64])?, DataType::Float64);
+        Ok(())
+    }
+
+    #[test]
+    fn try_sum_default_value_returns_typed_null() -> Result<()> {
+        // Spark 4.2.0 Sum.scala (EvalMode.TRY) evaluates empty frames to typed NULL.
+        let f = SparkTrySum::new();
+        assert_eq!(f.default_value(&DataType::Int64)?, ScalarValue::Int64(None));
+        assert_eq!(
+            f.default_value(&DataType::Float64)?,
+            ScalarValue::Float64(None)
+        );
+        assert_eq!(
+            f.default_value(&DataType::Decimal128(20, 2))?,
+            ScalarValue::Decimal128(None, 20, 2)
+        );
         Ok(())
     }
 
