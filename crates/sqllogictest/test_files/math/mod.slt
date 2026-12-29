@@ -271,6 +271,66 @@ SELECT MOD(CAST(-7 AS decimal(3,0)), b) FROM (VALUES (CAST(2.5 AS decimal(10,2))
 -3.00
 NULL
 
+# decimal(38,0) and decimal(38,18) need 56 digits in common, more than a
+# Decimal128 holds. Spark takes the remainder of the exact values.
+query T
+SELECT arrow_typeof(MOD(CAST('100000000000000000000000' AS decimal(38,0)), CAST(1.5 AS decimal(38,18))));
+----
+Decimal128(38, 18)
+
+query R
+SELECT MOD(CAST('100000000000000000000000' AS decimal(38,0)), CAST(1.5 AS decimal(38,18)));
+----
+1.000000000000000000
+
+query R
+SELECT MOD(CAST(5.5 AS decimal(38,10)), CAST('100000000000000000000000000000.00' AS decimal(38,2)));
+----
+5.5000000000
+
+# A NULL or a zero divisor gives NULL before the quotient is checked
+query R
+SELECT MOD(a, b) FROM (VALUES (CAST('100000000000000000000000' AS decimal(38,0)), CAST(1.5 AS decimal(38,18))), (CAST('-100000000000000000000000' AS decimal(38,0)), CAST(1.5 AS decimal(38,18))), (CAST(NULL AS decimal(38,0)), CAST(0.07 AS decimal(38,18))), (CAST('98765432109876543210987654321098765432' AS decimal(38,0)), CAST(NULL AS decimal(38,18))), (CAST('98765432109876543210987654321098765432' AS decimal(38,0)), CAST(0 AS decimal(38,18)))) AS t(a, b);
+----
+1.000000000000000000
+-1.000000000000000000
+NULL
+NULL
+NULL
+
+query R
+SELECT MOD(a, CAST(1.5 AS decimal(38,18))) FROM (VALUES (CAST('-100000000000000000000000' AS decimal(38,0))), (CAST(NULL AS decimal(38,0)))) AS t(a);
+----
+-1.000000000000000000
+NULL
+
+query R
+SELECT MOD(CAST('100000000000000000000000' AS decimal(38,0)), b) FROM (VALUES (CAST(0.7 AS decimal(38,18))), (CAST(0 AS decimal(38,18)))) AS t(b);
+----
+0.100000000000000000
+NULL
+
+# Spark raises "Division impossible", in both ANSI modes, when the integer
+# quotient has more than 39 significant digits. This quotient has 39.
+query R
+SELECT MOD(CAST('98765432109876543210987654321098765432' AS decimal(38,0)), CAST(0.7 AS decimal(38,18)));
+----
+0.200000000000000000
+
+# 40 significant digits
+statement error DataFusion error: Execution error: Division impossible
+SELECT MOD(CAST('98765432109876543210987654321098765432' AS decimal(38,0)), CAST(0.07 AS decimal(38,18)));
+
+# Trailing zeros do not count: this quotient has 40 digits, 38 of them significant
+query R
+SELECT MOD(CAST('98765432109876543210987654321098765432' AS decimal(38,0)), CAST(0.01 AS decimal(38,18)));
+----
+0.000000000000000000
+
+# One row with 40 significant digits fails the query
+statement error DataFusion error: Execution error: Division impossible
+SELECT MOD(a, b) FROM (VALUES (CAST('98765432109876543210987654321098765432' AS decimal(38,0)), CAST(0.7 AS decimal(38,18))), (CAST('98765432109876543210987654321098765432' AS decimal(38,0)), CAST(0.07 AS decimal(38,18)))) AS t(a, b);
+
 # Division by zero returns NULL in legacy mode (ANSI off)
 query I
 SELECT MOD(CAST(10 AS int), CAST(0 AS int)) as mod_div_zero_1;
@@ -330,6 +390,17 @@ query R
 SELECT MOD(-CAST(7 AS decimal(3,0)), CAST(2.5 AS decimal(10,2)));
 ----
 -2.00
+
+query R
+SELECT MOD(CAST('-100000000000000000000000' AS decimal(38,0)), CAST(1.5 AS decimal(38,18)));
+----
+-1.000000000000000000
+
+statement error DataFusion error: Arrow error: Divide by zero error
+SELECT MOD(CAST('100000000000000000000000' AS decimal(38,0)), CAST(0 AS decimal(38,18)));
+
+statement error DataFusion error: Execution error: Division impossible
+SELECT MOD(CAST('98765432109876543210987654321098765432' AS decimal(38,0)), CAST(0.07 AS decimal(38,18)));
 
 # A NULL dividend short-circuits to NULL before the divisor is validated
 query I
