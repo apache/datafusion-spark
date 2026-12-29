@@ -241,13 +241,8 @@ fn str_to_map_impl<'a, V: StringArrayType<'a> + Copy>(
         if last_value_wins {
             pairs.clear();
             key_positions.clear();
-            for pair in text.split(pair_delim) {
-                if pair.is_empty() {
-                    continue;
-                }
-                let mut kv_iter = pair.splitn(2, kv_delim);
-                let key = kv_iter.next().unwrap_or("");
-                let value = kv_iter.next();
+            for pair in split_pairs(text, pair_delim) {
+                let (key, value) = split_key_value(pair, kv_delim);
                 match key_positions.get(key) {
                     Some(&idx) => pairs[idx].1 = value,
                     None => {
@@ -265,14 +260,8 @@ fn str_to_map_impl<'a, V: StringArrayType<'a> + Copy>(
             }
         } else {
             seen_keys.clear();
-            for pair in text.split(pair_delim) {
-                if pair.is_empty() {
-                    continue;
-                }
-
-                let mut kv_iter = pair.splitn(2, kv_delim);
-                let key = kv_iter.next().unwrap_or("");
-                let value = kv_iter.next();
+            for pair in split_pairs(text, pair_delim) {
+                let (key, value) = split_key_value(pair, kv_delim);
 
                 if !seen_keys.insert(key) {
                     return exec_err!(
@@ -294,4 +283,30 @@ fn str_to_map_impl<'a, V: StringArrayType<'a> + Copy>(
     }
 
     Ok(Arc::new(map_builder.finish()))
+}
+
+/// Splits `text` into pairs. Like Spark, an empty pair (between two delimiters or
+/// at either end) is kept. With an empty pair delimiter, `str::split` adds empty
+/// pieces at both ends that Spark does not produce, so those are skipped.
+fn split_pairs<'a>(text: &'a str, pair_delim: &'a str) -> impl Iterator<Item = &'a str> {
+    text.split(pair_delim)
+        .filter(move |pair| !(pair.is_empty() && pair_delim.is_empty()))
+}
+
+/// Splits a pair into its key and value. An empty pair is an empty key with a NULL
+/// value. With an empty key-value delimiter the key is the first character and the
+/// value is the rest of the pair, or NULL when nothing is left, as in Spark.
+fn split_key_value<'a>(pair: &'a str, kv_delim: &str) -> (&'a str, Option<&'a str>) {
+    if pair.is_empty() {
+        return ("", None);
+    }
+    if kv_delim.is_empty() {
+        // `splitn(2, "")` would yield an empty key and the whole pair as the value.
+        let end = pair.chars().next().map_or(0, char::len_utf8);
+        let (key, value) = pair.split_at(end);
+        return (key, (!value.is_empty()).then_some(value));
+    }
+    let mut kv_iter = pair.splitn(2, kv_delim);
+    let key = kv_iter.next().unwrap_or("");
+    (key, kv_iter.next())
 }
