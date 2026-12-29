@@ -23,6 +23,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [bround](#bround)
 - [ceil](#ceil)
 - [ceiling](#ceiling)
+- [conv](#conv)
 - [csc](#csc)
 - [expm1](#expm1)
 - [factorial](#factorial)
@@ -254,6 +255,35 @@ ceiling(expr)
 ## `ceiling`
 
 _Alias of [ceil](#ceil)._
+
+## `conv`
+
+Converts the number written in `num` from base `from_base` to base `to_base` and returns it as a string, porting Spark's `NumberConverter` (Hive's `UDFConv`). DataFusion has no built-in `conv`. The input is parsed into an unsigned 64-bit value, stopping at the first character that is not a digit in `from_base`; a positive `to_base` prints that value unsigned, a negative `to_base` prints it signed. Digits above 9 are printed in upper case. Overflow while parsing saturates to `-1` (all bits set) with ANSI off and raises an `ARITHMETIC_OVERFLOW` error with ANSI on. Returns NULL if any argument is NULL, if a base is out of range, or if `num` is empty after trimming.
+
+```sql
+conv(num, from_base, to_base)
+```
+
+### Arguments
+
+- **num**: Number to convert, cast to STRING. Only ASCII spaces are trimmed. NULL returns NULL.
+- **from_base**: Base of `num`, cast to INT. Must be in 2..36, otherwise NULL.
+- **to_base**: Base to convert to, cast to INT. Its absolute value must be in 2..36, otherwise NULL. A positive value prints the result unsigned, a negative value signed.
+
+### Example
+
+```sql
+> SELECT conv('100', 2, 10);
+4
+> SELECT conv(-10, 16, -10);
+-16
+> SELECT conv('-15', 10, 16);
+FFFFFFFFFFFFFFF1
+> SELECT conv('11abc', 10, 16);
+B
+> SELECT conv('92233720368547758070', 10, 16);
+FFFFFFFFFFFFFFFF
+```
 
 ## `csc`
 
