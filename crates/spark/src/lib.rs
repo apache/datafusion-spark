@@ -175,6 +175,9 @@ pub mod config;
 mod error;
 mod eval_mode;
 pub mod function;
+// Public only for the tests and benchmarks in this repository, see its docs.
+#[doc(hidden)]
+pub mod java_regex;
 pub mod planner;
 
 pub use config::{MapKeyDedupPolicy, SparkOptions};
