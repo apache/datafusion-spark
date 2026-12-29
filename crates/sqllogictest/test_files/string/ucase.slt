@@ -10,5 +10,26 @@
 
 ## Original Query: SELECT ucase('SparkSql');
 ## PySpark 3.5.5 Result: {'ucase(SparkSql)': 'SPARKSQL', 'typeof(ucase(SparkSql))': 'string', 'typeof(SparkSql)': 'string'}
-#query
-#SELECT ucase('SparkSql'::string);
+
+# `ucase` is an alias of `upper` (see upper.slt for the full coverage).
+# These queries only prove the alias resolves to the same function.
+
+query T
+SELECT ucase(CAST('SparkSql' AS string));
+----
+SPARKSQL
+
+query T
+SELECT ucase(CAST('ß' AS string));
+----
+SS
+
+query T
+SELECT ucase(CAST(NULL AS string));
+----
+NULL
+
+query T
+SELECT ucase(CAST('' AS string));
+----
+(empty)
