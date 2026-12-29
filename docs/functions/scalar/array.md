@@ -21,6 +21,7 @@ Part of the [datafusion-spark function reference](../README.md).
 - [array_position](#array_position)
 - [array_remove](#array_remove)
 - [array_repeat](#array_repeat)
+- [sequence](#sequence)
 - [shuffle](#shuffle)
 - [size](#size)
 - [slice](#slice)
@@ -179,6 +180,29 @@ array_repeat(element, count)
 [NULL, NULL]
 > SELECT array_repeat('123', NULL);
 NULL
+```
+
+## `sequence`
+
+Builds an array from start toward stop, including stop if the step lands on it. The default step is one in the direction of stop, or one day for dates. Unlike DataFusion's `generate_series`, descending bounds work without an explicit step, an explicit step in the wrong direction is an error, and integers retain their common type. With `datafusion.execution.enable_ansi_mode` on, a string mixed with an integer widens to BIGINT and a string mixed with a DATE widens to DATE. With it off, both combinations are errors. A NULL argument returns NULL. Only integer and DATE bounds with whole-day intervals are supported.
+
+```sql
+sequence(start, stop[, step])
+```
+
+### Arguments
+
+- **start**: First integer or date.
+- **stop**: Inclusive upper or lower bound.
+- **step**: Optional integer or whole-day interval. An integer step can be zero only when the bounds are equal.
+
+### Example
+
+```sql
+> SELECT sequence(3, 1);
+[3, 2, 1]
+> SELECT sequence(1, 6, 2);
+[1, 3, 5]
 ```
 
 ## `shuffle`

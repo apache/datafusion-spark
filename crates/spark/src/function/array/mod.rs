@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
-//! Spark array functions, such as `array`, `array_contains`, `array_max`, `array_remove`, `array_repeat`, `shuffle` and `slice`.
+//! Spark array functions, such as `array`, `array_contains`, `array_max`, `array_remove`, `array_repeat`, `sequence`, `shuffle` and `slice`.
 
 pub mod array_contains;
 pub mod array_extrema;
@@ -10,6 +10,7 @@ pub mod array_insert;
 pub mod array_position;
 pub mod array_remove;
 pub mod repeat;
+pub mod sequence;
 pub mod shuffle;
 pub mod slice;
 pub mod spark_array;
@@ -25,6 +26,7 @@ make_udf_function!(array_extrema::SparkArrayMax, array_max);
 make_udf_function!(array_extrema::SparkArrayMin, array_min);
 make_udf_function!(array_remove::SparkArrayRemove, array_remove);
 make_udf_function!(spark_array::SparkArray, array);
+make_udf_function!(sequence::SparkSequence, sequence);
 make_udf_function!(shuffle::SparkShuffle, shuffle);
 make_udf_function!(repeat::SparkArrayRepeat, array_repeat);
 make_udf_function!(slice::SparkSlice, slice);
@@ -64,6 +66,11 @@ pub mod expr_fn {
     ));
     export_functions!((array, "Returns an array with the given elements.", args));
     export_functions!((
+        sequence,
+        "Returns an inclusive sequence of integers or dates.",
+        args
+    ));
+    export_functions!((
         shuffle,
         "Returns a random permutation of the given array.",
         args
@@ -89,6 +96,7 @@ pub fn functions() -> Vec<Arc<ScalarUDF>> {
         array_min(),
         array_remove(),
         array(),
+        sequence(),
         shuffle(),
         array_repeat(),
         slice(),

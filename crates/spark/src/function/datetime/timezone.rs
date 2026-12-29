@@ -6,8 +6,8 @@ use std::fmt::{Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use arrow::array::timezone::Tz;
-use arrow::datatypes::{ArrowTimestampType, TimeUnit};
+use arrow::array::timezone::{GapInfo, Tz};
+use arrow::datatypes::{ArrowTimestampType, TimeUnit, TimestampMicrosecondType};
 use chrono::{
     DateTime, Datelike, FixedOffset, LocalResult, NaiveDate, NaiveDateTime, Offset,
     TimeZone, Utc,
@@ -173,6 +173,27 @@ impl TimeZoneRules {
                 adjust_by_offset::<T>(ts, system_v_offset::<T>(ts, standard_offset)?)
             }
         }
+    }
+
+    /// Resolves local midnight in microseconds as Java's `LocalDate.atStartOfDay`.
+    /// If a gap begins before midnight, the date starts at the end of the gap
+    /// rather than a full gap duration after midnight.
+    pub(crate) fn start_of_day(self, midnight: i64) -> Result<i64> {
+        let Self::Region(tz) = self else {
+            return self.local_to_utc::<TimestampMicrosecondType>(midnight);
+        };
+        let local = DateTime::from_timestamp_micros(midnight)
+            .ok_or_else(|| {
+                exec_datafusion_err!("Timestamp is outside Chrono's calendar range")
+            })?
+            .naive_utc();
+        tz.from_local_datetime(&local)
+            .earliest()
+            .or_else(|| GapInfo::new(&local, &tz)?.end)
+            .map(|dt| dt.timestamp_micros())
+            .ok_or_else(|| {
+                exec_datafusion_err!("Cannot resolve midnight {local} in {tz}")
+            })
     }
 
     /// Converts `local`, a local date-time in this time zone encoded as if it
@@ -366,7 +387,6 @@ fn last_sunday(year: i32, month: u32, last_day: u32) -> Option<NaiveDate> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use arrow::datatypes::TimestampMicrosecondType;
 
     fn shift(timezone: &str, timestamp: i64) -> i64 {
         TimeZoneRules::parse(timezone)

@@ -186,12 +186,16 @@ impl ScalarUDFImpl for SparkDatePart {
         let [part_expr, date_expr] = take_function_args(self.name(), args)?;
 
         let part = match check_field(part_expr.as_literal()) {
-            Ok(ExtractField::Part(part)) => part,
-            // A NULL field returns NULL, like Spark
-            Ok(ExtractField::Null) => {
-                return Ok(ExprSimplifyResult::Simplified(Expr::Literal(
+            // Validate the field before propagating a NULL source. Callers
+            // can then discard a surrounding expression before folding casts.
+            Ok(ExtractField::Part(part))
+                if !date_expr.as_literal().is_some_and(ScalarValue::is_null) =>
+            {
+                part
+            }
+            Ok(_) => {
+                return Ok(ExprSimplifyResult::Simplified(datafusion_expr::lit(
                     ScalarValue::Int32(None),
-                    None,
                 )));
             }
             Err(FieldError::Invalid(name)) => {
@@ -507,6 +511,28 @@ mod tests {
             error.to_string(),
             "Execution error: [INVALID_EXTRACT_FIELD] Cannot extract `QUARTERS` from \"source\". SQLSTATE: 42601"
         );
+    }
+
+    #[test]
+    fn simplify_validates_field_before_propagating_null() -> Result<()> {
+        let simplify = |field| {
+            SparkDatePart::new().simplify(
+                vec![field, lit(ScalarValue::Date32(None))],
+                &SimplifyContext::default(),
+            )
+        };
+        assert!(matches!(
+            simplify(lit("day"))?,
+            ExprSimplifyResult::Simplified(Expr::Literal(ScalarValue::Int32(None), _))
+        ));
+        for (field, expected) in [
+            (lit("invalid"), "INVALID_EXTRACT_FIELD"),
+            (col("part"), NOT_CONSTANT),
+        ] {
+            let error = simplify(field).unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
+        Ok(())
     }
 
     #[test]
