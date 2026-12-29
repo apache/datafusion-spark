@@ -19,7 +19,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 
 - [Math Functions](scalar/math.md) (28)
 - [Conditional Functions](scalar/conditional.md) (2)
-- [String Functions](scalar/string.md) (19)
+- [String Functions](scalar/string.md) (20)
 - [Binary String Functions](scalar/binary_string.md) (5)
 - [Time and Date Functions](scalar/time_and_date.md) (29)
 - [Array Functions](scalar/array.md) (10)
@@ -96,6 +96,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [hypot](scalar/math.md#hypot)
 - [if](scalar/conditional.md#if)
 - [ilike](scalar/string.md#ilike)
+- [initcap](scalar/string.md#initcap)
 - [is_valid_utf8](scalar/string.md#is_valid_utf8)
 - [is_variant_null](scalar/variant.md#is_variant_null)
 - [json_array_length](scalar/json.md#json_array_length)
