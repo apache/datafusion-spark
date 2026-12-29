@@ -146,8 +146,7 @@ SELECT array_insert(make_array(1, 2), 0, 5);
 statement error \[DATATYPE_MISMATCH\.ARRAY_FUNCTION_DIFF_TYPES\]
 SELECT array_insert(make_array(named_struct('a', CAST(1 AS INT), 'b', CAST(2 AS INT))), 1, named_struct('b', CAST(3 AS INT), 'a', CAST(4 AS INT)));
 
-# Struct field types are not widened, as in Spark with ANSI mode off. With ANSI
-# mode on, Spark widens them.
+# Struct field types are not widened, as in Spark with ANSI mode off
 statement error \[DATATYPE_MISMATCH\.ARRAY_FUNCTION_DIFF_TYPES\]
 SELECT array_insert(make_array(named_struct('a', CAST(1 AS INT))), 1, named_struct('a', CAST(2 AS BIGINT)));
 
@@ -331,3 +330,21 @@ query T
 SELECT arrow_typeof(array_insert(arrow_cast(make_array(1, 2), 'LargeList(Int64)'), 1, 0));
 ----
 LargeList(Int64)
+
+###
+### Struct field types widen with ANSI mode on
+###
+
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query ?
+SELECT array_insert(array(named_struct('a', CAST(1 AS INT))), 1, named_struct('a', CAST(3000000000 AS BIGINT)));
+----
+[{a: 3000000000}, {a: 1}]
+
+query error \[DATATYPE_MISMATCH\.ARRAY_FUNCTION_DIFF_TYPES\]
+SELECT array_insert(array(named_struct('a', CAST(1 AS INT))), 1, named_struct('a', '1'));
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;

@@ -1,0 +1,295 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+# Tests for Spark-compatible element_at and try_element_at.
+# Expected values verified with pyspark==4.2.0.
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+
+###
+### Arrays
+###
+
+query IIII
+SELECT element_at(array(1, 2, 3), 1), element_at(array(1, 2, 3), 3), element_at(array(1, 2, 3), -1), element_at(array(1, 2, 3), -3);
+----
+1 3 3 1
+
+query T
+SELECT element_at(array('a', NULL, 'c'), 2);
+----
+NULL
+
+# Out of bounds is NULL with ANSI mode off
+query IIII
+SELECT element_at(array(1, 2, 3), 4), element_at(array(1, 2, 3), -4), try_element_at(array(1, 2, 3), 4), try_element_at(array(1, 2, 3), -4);
+----
+NULL NULL NULL NULL
+
+query error \[INVALID_INDEX_OF_ZERO\] The index 0 is invalid
+SELECT element_at(array(1, 2, 3), 0);
+
+query error \[INVALID_INDEX_OF_ZERO\]
+SELECT try_element_at(array(1, 2, 3), 0);
+
+# The index is checked even if the array is empty
+query error \[INVALID_INDEX_OF_ZERO\]
+SELECT element_at(CAST(array() AS ARRAY<INT>), 0);
+
+query I
+SELECT element_at(CAST(array() AS ARRAY<INT>), 1);
+----
+NULL
+
+# A NULL array or index is NULL before the index is checked
+query III
+SELECT element_at(CAST(NULL AS ARRAY<INT>), 0), element_at(array(1, 2, 3), CAST(NULL AS INT)), element_at(CAST(NULL AS ARRAY<INT>), CAST(NULL AS INT));
+----
+NULL NULL NULL
+
+query II
+SELECT element_at(array(1, 2, 3), CAST(2 AS TINYINT)), element_at(array(1, 2, 3), CAST(-2 AS SMALLINT));
+----
+2 2
+
+# Nested elements
+query ?
+SELECT element_at(array(array(1, 2), array(3)), 1);
+----
+[1, 2]
+
+query I
+SELECT element_at(element_at(array(array(1, 2), array(3)), 1), -1);
+----
+2
+
+# Array column and literal index
+query I
+SELECT element_at(a, 2) FROM (VALUES (1, array(1, 2, 3)), (2, array(4)), (3, CAST(NULL AS ARRAY<INT>)), (4, array(5, NULL)), (5, array(6, 7))) AS t(id, a) ORDER BY id;
+----
+2
+NULL
+NULL
+NULL
+7
+
+# Literal array and index column
+query I
+SELECT element_at(array(10, 20, 30), i) FROM (VALUES (1, CAST(1 AS INT)), (2, CAST(-1 AS INT)), (3, CAST(NULL AS INT)), (4, CAST(4 AS INT))) AS t(id, i) ORDER BY id;
+----
+10
+30
+NULL
+NULL
+
+# Array column and index column. A NULL array with index 0 is not an error.
+query T
+SELECT element_at(a, i) FROM (VALUES (1, array('a', 'b'), CAST(2 AS INT)), (2, array('c', 'd'), CAST(-2 AS INT)), (3, CAST(NULL AS ARRAY<STRING>), CAST(0 AS INT))) AS t(id, a, i) ORDER BY id;
+----
+b
+c
+NULL
+
+query error \[INVALID_INDEX_OF_ZERO\]
+SELECT element_at(a, i) FROM (VALUES (array(1), CAST(1 AS INT)), (array(2), CAST(0 AS INT))) AS t(a, i);
+
+###
+### Maps
+###
+
+query TT
+SELECT element_at(map_from_arrays(array(1, 2), array('a', 'b')), 2), try_element_at(map_from_arrays(array(1, 2), array('a', 'b')), 2);
+----
+b b
+
+# A missing key and a NULL key are NULL
+query TTT
+SELECT element_at(map_from_arrays(array(1, 2), array('a', 'b')), 3), element_at(map_from_arrays(array(1, 2), array('a', 'b')), NULL), element_at(map_from_arrays(array(1, 2), array('a', 'b')), CAST(NULL AS INT)) AS typed_null;
+----
+NULL NULL NULL
+
+# A map of untyped NULL keys and values is always empty
+query ??
+SELECT element_at(map_from_arrays(array(), array()), 1), element_at(map_from_arrays(array(), array()), NULL);
+----
+NULL NULL
+
+# 0 is an ordinary map key
+query T
+SELECT element_at(map_from_arrays(array(0, 1), array('a', 'b')), 0);
+----
+a
+
+query II
+SELECT element_at(map_from_arrays(array('a', 'b'), array(1, CAST(NULL AS INT))), 'b'), element_at(CAST(NULL AS MAP<STRING, INT>), 'a');
+----
+NULL NULL
+
+# Map column with a literal key and with a key column
+query II
+SELECT element_at(m, 'a'), element_at(m, k) FROM (VALUES
+  (1, map_from_arrays(array('a', 'b'), array(1, 2)), 'b'),
+  (2, map_from_arrays(array('c'), array(3)), 'c'),
+  (3, CAST(NULL AS MAP<STRING, INT>), 'a'),
+  (4, map_from_arrays(array('b', 'a'), array(4, 5)), CAST(NULL AS STRING)),
+  (5, map_from_arrays(array('a'), array(6)), 'z')) AS t(id, m, k) ORDER BY id;
+----
+1 2
+NULL 3
+NULL NULL
+5 NULL
+6 NULL
+
+# Literal map and key column
+query T
+SELECT element_at(map_from_arrays(array('x', 'y'), array('ex', 'why')), k) FROM (VALUES (1, 'y'), (2, 'z'), (3, CAST(NULL AS STRING)), (4, 'x')) AS t(id, k) ORDER BY id;
+----
+why
+NULL
+NULL
+ex
+
+# NaN is equal to NaN, and -0.0 to 0.0, also in nested keys
+query TT
+SELECT element_at(map_from_arrays(array(CAST('NaN' AS DOUBLE), CAST(0.0 AS DOUBLE)), array('nan', 'zero')), CAST('NaN' AS DOUBLE)), element_at(map_from_arrays(array(CAST('NaN' AS DOUBLE), CAST(0.0 AS DOUBLE)), array('nan', 'zero')), CAST('-0.0' AS DOUBLE));
+----
+nan zero
+
+query TT
+SELECT element_at(map_from_arrays(array(array(CAST('NaN' AS DOUBLE))), array('nan')), array(CAST('NaN' AS DOUBLE))), element_at(map_from_arrays(array(array(CAST(0.0 AS DOUBLE))), array('zero')), array(CAST('-0.0' AS DOUBLE)));
+----
+nan zero
+
+# NULLs inside a nested key are equal
+query TT
+SELECT element_at(map_from_arrays(array(array(1, NULL)), array('x')), array(1, NULL)), element_at(map_from_arrays(array(named_struct('a', 1, 'b', 'q')), array('x')), named_struct('a', 1, 'b', 'q'));
+----
+x x
+
+query TT
+SELECT element_at(map_from_arrays(array(DATE '2020-01-01'), array('x')), DATE '2020-01-01'), element_at(map_from_arrays(array(X'01', X'02'), array('x', 'y')), X'02');
+----
+x y
+
+# The map key and the key widen to their tightest common type
+query TTT
+SELECT element_at(map_from_arrays(array(CAST(1 AS INT)), array('a')), CAST(1 AS BIGINT)) AS a, element_at(map_from_arrays(array(CAST(1 AS BIGINT)), array('a')), CAST(1 AS TINYINT)) AS b, element_at(map_from_arrays(array(CAST(1 AS INT)), array('a')), CAST(1.0 AS DOUBLE)) AS c;
+----
+a a a
+
+query T
+SELECT element_at(map_from_arrays(array(DATE '2020-01-01'), array('x')), TIMESTAMP '2020-01-01 00:00:00');
+----
+x
+
+# With ANSI mode off, Spark rejects struct keys whose field types differ
+query error \[DATATYPE_MISMATCH\.MAP_FUNCTION_DIFF_TYPES\]
+SELECT element_at(map_from_arrays(array(named_struct('a', CAST(1 AS INT))), array('x')), named_struct('a', CAST(1 AS BIGINT)));
+
+# An INT widens to FLOAT, which cannot hold 16777217
+query T
+SELECT element_at(map_from_arrays(array(CAST(16777217 AS INT)), array('x')), CAST(16777216 AS FLOAT));
+----
+x
+
+###
+### Arrow encodings
+###
+
+query II
+SELECT element_at(arrow_cast(array(1, 2, 3), 'LargeList(Int64)'), -1), element_at(arrow_cast(array(1, 2, 3), 'FixedSizeList(3, Int64)'), 2);
+----
+3 2
+
+query TTT
+SELECT element_at(map_from_arrays(array('a', 'b'), array('x', 'y')), arrow_cast('b', 'Utf8View')), element_at(map_from_arrays(array(arrow_cast('a', 'Utf8View')), array('x')), 'a'), element_at(map_from_arrays(array('a', 'b'), array('x', 'y')), arrow_cast('b', 'Dictionary(Int32, Utf8)'));
+----
+y x y
+
+###
+### Argument types
+###
+
+# A BIGINT index is accepted, but one that does not fit an INT is an error. Spark rejects
+# every BIGINT index.
+query error
+SELECT element_at(array(1, 2, 3), 3000000000);
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `element_at` requires the \("ARRAY" or "MAP"\) type, however it has the type "STRING"
+SELECT element_at('abc', 1);
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\]
+SELECT element_at(NULL, 1);
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The second parameter of `element_at` requires the "INT" type, however it has the type "STRING"
+SELECT element_at(array(1, 2, 3), '2');
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\]
+SELECT element_at(array(1, 2, 3), CAST(2 AS DOUBLE));
+
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\]
+SELECT element_at(array(1, 2, 3), NULL);
+
+# Spark names element_at in the errors of try_element_at too
+query error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The second parameter of `element_at`
+SELECT try_element_at(array(1, 2, 3), '2');
+
+query error \[DATATYPE_MISMATCH\.MAP_FUNCTION_DIFF_TYPES\] Input to `element_at` should have been "MAP" followed by a value with same key type
+SELECT element_at(map_from_arrays(array(1), array('a')), '1');
+
+query error \[DATATYPE_MISMATCH\.MAP_FUNCTION_DIFF_TYPES\]
+SELECT element_at(map_from_arrays(array('1'), array('a')), 1);
+
+query error \[DATATYPE_MISMATCH\.MAP_FUNCTION_DIFF_TYPES\]
+SELECT element_at(map_from_arrays(array(CAST(1.10 AS DECIMAL(3, 2))), array('a')), CAST(1.1 AS DECIMAL(2, 1)));
+
+###
+### ANSI mode
+###
+
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query II
+SELECT element_at(array(1, 2, 3), 2), element_at(array(1, 2, 3), -3);
+----
+2 1
+
+query error \[INVALID_ARRAY_INDEX_IN_ELEMENT_AT\] The index 4 is out of bounds\. The array has 3 elements\.
+SELECT element_at(array(1, 2, 3), 4);
+
+query error \[INVALID_ARRAY_INDEX_IN_ELEMENT_AT\] The index -4 is out of bounds\. The array has 3 elements\.
+SELECT element_at(array(1, 2, 3), -4);
+
+query error \[INVALID_ARRAY_INDEX_IN_ELEMENT_AT\]
+SELECT element_at(a, 2) FROM (VALUES (array(1, 2)), (array(3))) AS t(a);
+
+query II
+SELECT try_element_at(array(1, 2, 3), 4), try_element_at(array(1, 2, 3), -4);
+----
+NULL NULL
+
+query error \[INVALID_INDEX_OF_ZERO\]
+SELECT try_element_at(array(1, 2, 3), 0);
+
+query II
+SELECT element_at(CAST(NULL AS ARRAY<INT>), 4), element_at(array(1, 2, 3), CAST(NULL AS INT));
+----
+NULL NULL
+
+# A missing map key is NULL in ANSI mode too
+query TT
+SELECT element_at(map_from_arrays(array(1, 2), array('a', 'b')), 3), try_element_at(map_from_arrays(array(1, 2), array('a', 'b')), 3);
+----
+NULL NULL
+
+# Struct keys whose field types differ widen with ANSI mode on
+query TT
+SELECT element_at(map_from_arrays(array(named_struct('a', CAST(1 AS INT))), array('x')), named_struct('a', CAST(1 AS BIGINT))), try_element_at(map_from_arrays(array(named_struct('a', CAST(1 AS INT))), array('x')), named_struct('a', CAST(1 AS BIGINT)));
+----
+x x
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;

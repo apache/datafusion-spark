@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use crate::function::error_utils::INVALID_INDEX_OF_ZERO_ERROR;
 use crate::function::functions_nested_utils::list_element_field;
 use std::sync::Arc;
 
@@ -11,20 +12,19 @@ use arrow::array::{
 };
 use arrow::buffer::{NullBuffer, OffsetBuffer};
 use arrow::datatypes::{DataType, Field, FieldRef, Int32Type};
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::utils::take_function_args;
 use datafusion_common::{
     DataFusionError, Result, ScalarValue, exec_err, internal_err, plan_datafusion_err,
     plan_err,
 };
 use datafusion_expr::{
-    ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDFImpl,
-    Signature, Volatility,
+    ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
+    ScalarUDFImpl, Signature, Volatility,
 };
 use datafusion_macros::user_doc;
 
-use crate::function::type_coercion::{
-    spark_sql_type, struct_field_types_match, tightest_common_type,
-};
+use crate::function::type_coercion::{spark_sql_type, tightest_common_arg_type};
 
 /// `ByteArrayUtils.MAX_ROUNDED_ARRAY_LENGTH` (`Integer.MAX_VALUE - 15`) in Spark.
 const MAX_ROUNDED_ARRAY_LENGTH: i64 = 2_147_483_632;
@@ -74,6 +74,7 @@ NULL
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkArrayInsert {
     signature: Signature,
+    ansi_mode: bool,
     legacy_negative_index: bool,
 }
 
@@ -87,6 +88,7 @@ impl SparkArrayInsert {
     pub fn new() -> Self {
         Self {
             signature: Signature::user_defined(Volatility::Immutable),
+            ansi_mode: false,
             legacy_negative_index: false,
         }
     }
@@ -153,6 +155,17 @@ impl ScalarUDFImpl for SparkArrayInsert {
         )))
     }
 
+    fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
+        let ansi_mode = config.execution.enable_ansi_mode;
+        (ansi_mode != self.ansi_mode).then(|| {
+            ScalarUDF::from(Self {
+                ansi_mode,
+                legacy_negative_index: self.legacy_negative_index,
+                ..Self::new()
+            })
+        })
+    }
+
     fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
         let [array, pos, item] = take_function_args(self.name(), arg_types)?;
 
@@ -178,8 +191,7 @@ impl ScalarUDFImpl for SparkArrayInsert {
         // of different units, and nested types that differ only in nullability,
         // and pairs struct fields by position.
         let elem_type = elem.data_type();
-        let common = tightest_common_type(elem_type, item, false)
-            .filter(|_| struct_field_types_match(elem_type, item));
+        let common = tightest_common_arg_type(elem_type, item, self.ansi_mode);
         let Some(common) = common else {
             return Err(diff_types_err(array, item));
         };
@@ -253,9 +265,7 @@ struct Placement {
 
 fn place(pos: i32, len: usize, legacy: bool) -> Result<Placement> {
     if pos == 0 {
-        return exec_err!(
-            "[INVALID_INDEX_OF_ZERO] The index 0 is invalid. An index shall be either < 0 or > 0 (the first element has index 1). SQLSTATE: 22003"
-        );
+        return exec_err!("{INVALID_INDEX_OF_ZERO_ERROR}");
     }
     let n = len as i64;
     let pos = i64::from(pos);
