@@ -205,7 +205,7 @@ NULL
 
 ## `size`
 
-Returns the number of elements in an array, or the number of entries in a map, as an INT. NULL elements are counted. DataFusion has no built-in `size`. A NULL input returns -1 whatever the ANSI mode setting, so the result is never NULL. This is Spark's legacy behavior (`spark.sql.legacy.sizeOfNull` true and ANSI mode off). Spark with ANSI mode on, the default since Spark 4.0, returns NULL instead.
+Returns the number of elements in an array, or the number of entries in a map, as an INT. NULL elements are counted. DataFusion has no built-in `size`. A NULL input returns -1 only when `spark.legacy_size_of_null` is true (the default) and `datafusion.execution.enable_ansi_mode` is false. Otherwise it returns NULL.
 
 ```sql
 size(expr)
@@ -213,7 +213,7 @@ size(expr)
 
 ### Arguments
 
-- **expr**: Array or map expression. NULL returns -1.
+- **expr**: Array or map expression.
 
 ### Example
 

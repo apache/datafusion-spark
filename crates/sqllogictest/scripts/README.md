@@ -138,6 +138,7 @@ are DataFusion's defaults. These settings in the files are passed on to Spark:
 - `datafusion.execution.enable_ansi_mode` sets `spark.sql.ansi.enabled`
 - `datafusion.execution.time_zone` sets `spark.sql.session.timeZone`
 - `datafusion.spark.map_key_dedup_policy` sets `spark.sql.mapKeyDedupPolicy`
+- `spark.legacy_size_of_null` sets `spark.sql.legacy.sizeOfNull` (default `true`)
 
 The runner stops with an error if a record uses a `::` cast. Write
 `CAST(x AS type)` instead.

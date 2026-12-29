@@ -8,6 +8,9 @@
 # For more information, please see:
 #   https://github.com/apache/datafusion/issues/15914
 
+# NULL handling audited against Spark 4.2.0 on 2026-12-24.
+# Expected NULL results verified with PySpark 3.5.9 and 4.2.0.
+
 ## Original Query: SELECT size(array(1, 2, 3));
 ## PySpark 3.5.5 Result: {'size(array(1, 2, 3))': 3}
 
@@ -69,7 +72,7 @@ SELECT size(make_array(1, NULL, 3));
 ----
 3
 
-# NULL array returns -1 (Spark behavior)
+# NULL array returns -1 in legacy mode with ANSI off
 query I
 SELECT size(CAST(NULL AS ARRAY<INT>));
 ----
@@ -116,3 +119,44 @@ SELECT size(column1) FROM VALUES (map(['a'], [1])), (map(['a','b'], [1,2])), (NU
 1
 2
 -1
+
+# ANSI overrides the legacy setting.
+statement ok
+set datafusion.execution.enable_ansi_mode = true;
+
+query III
+SELECT size(CAST(NULL AS ARRAY<INT>)) AS array_size,
+       size(CAST(NULL AS MAP<STRING, INT>)) AS map_size,
+       size(NULL) AS null_size;
+----
+NULL NULL NULL
+
+query II
+SELECT size(a), size(m)
+FROM VALUES (array(1, NULL), map_from_arrays(array('a'), array(1))), (NULL, NULL) AS t(a, m);
+----
+2 1
+NULL NULL
+
+statement ok
+set datafusion.execution.enable_ansi_mode = false;
+
+statement ok
+set spark.legacy_size_of_null = false;
+
+query III
+SELECT size(CAST(NULL AS ARRAY<INT>)) AS array_size,
+       size(CAST(NULL AS MAP<STRING, INT>)) AS map_size,
+       size(NULL) AS null_size;
+----
+NULL NULL NULL
+
+statement ok
+set spark.legacy_size_of_null = true;
+
+query III
+SELECT size(CAST(NULL AS ARRAY<INT>)) AS array_size,
+       size(CAST(NULL AS MAP<STRING, INT>)) AS map_size,
+       size(NULL) AS null_size;
+----
+-1 -1 -1

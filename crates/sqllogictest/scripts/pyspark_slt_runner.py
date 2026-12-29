@@ -68,6 +68,7 @@ _COMPARISONS = {
 # every file starts from the same Spark settings.
 SPARK_DEFAULTS = {
     "spark.sql.ansi.enabled": "false",
+    "spark.sql.legacy.sizeOfNull": "true",
     "spark.sql.session.timeZone": "UTC",
     "spark.sql.mapKeyDedupPolicy": "EXCEPTION",
     # Spark 4.2 rejects the TIME type unless this internal setting is on.
@@ -85,6 +86,7 @@ INTERNAL_FUNCTIONS = {
 # DataFusion settings that have a Spark equivalent.
 SETTINGS = {
     "datafusion.execution.enable_ansi_mode": "spark.sql.ansi.enabled",
+    "spark.legacy_size_of_null": "spark.sql.legacy.sizeOfNull",
     "datafusion.execution.time_zone": "spark.sql.session.timeZone",
     "datafusion.spark.map_key_dedup_policy": "spark.sql.mapKeyDedupPolicy",
 }
