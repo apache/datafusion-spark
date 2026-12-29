@@ -234,6 +234,39 @@ skipif evaluate
 statement error Cannot cast string 'a' to value of Int64 type
 SELECT if(false, CAST(1 AS INT), 'a');
 
+# A string literal that cannot be cast is an error only for a row that takes its branch, so it
+# does not fail planning. https://github.com/apache/datafusion-spark/issues/455
+skipif evaluate
+query I
+SELECT if(c, CAST(1 AS INT), 'N/A') FROM (VALUES (true), (true)) AS t(c);
+----
+1
+1
+
+skipif evaluate
+query I
+SELECT if(true, CAST(1 AS INT), 'a');
+----
+1
+
+skipif evaluate
+query I
+SELECT if(c, 'N/A', CAST(1 AS INT)) FROM (VALUES (false), (false)) AS t(c);
+----
+1
+1
+
+skipif evaluate
+query B
+SELECT if(c, true, 'N/A') FROM (VALUES (true), (true)) AS t(c);
+----
+true
+true
+
+skipif evaluate
+statement error Cannot cast string 'N/A' to value of Int64 type
+SELECT if(c, CAST(1 AS INT), 'N/A') FROM (VALUES (true), (false)) AS t(c);
+
 skipif evaluate
 query error \[DATATYPE_MISMATCH\.DATA_DIFF_TYPES\] Input to `if` should all be the same type, but it's \["INT", "DATE"\]\. SQLSTATE: 42K09
 SELECT if(true, CAST(1 AS INT), DATE '2020-01-01');
