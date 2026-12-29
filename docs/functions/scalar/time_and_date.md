@@ -49,7 +49,7 @@ Part of the [datafusion-spark function reference](../README.md).
 
 ## `add_months`
 
-Returns the date that is `num_months` months after `start_date`. A negative `num_months` moves the date backwards. DataFusion has no built-in `add_months`. If the day of the month does not exist in the result month, the last day of that month is returned (so subtracting 5 months from 2016-07-30 gives 2016-02-29). Returns NULL if either input is NULL. A result outside the supported date range returns an error. `num_months` must be an INT. Integer literals are BIGINT in DataFusion, so cast them (for example `1::INT`; see [#97](https://github.com/apache/datafusion-spark/issues/97)). `start_date` must be a DATE; strings are not implicitly cast as they are in Spark ([#41](https://github.com/apache/datafusion-spark/issues/41)).
+Returns the date that is `num_months` months after `start_date`. A negative `num_months` moves the date backwards. DataFusion has no built-in `add_months`. If the day of the month does not exist in the result month, the last day of that month is returned (so subtracting 5 months from 2016-07-30 gives 2016-02-29). Returns NULL if either input is NULL. A result outside the supported date range returns an error. `num_months` is cast to INT, as in Spark, so an integer literal, which is BIGINT in DataFusion, is accepted. A TIMESTAMP `start_date` is cast to DATE in the session time zone (`datafusion.execution.time_zone`, UTC when unset), and a STRING is cast to DATE.
 
 ```sql
 add_months(start_date, num_months)
@@ -57,15 +57,15 @@ add_months(start_date, num_months)
 
 ### Arguments
 
-- **start_date**: DATE expression. NULL returns NULL.
+- **start_date**: DATE expression, or a TIMESTAMP or STRING that is cast to DATE. NULL returns NULL.
 - **num_months**: INT number of months to add. Negative values subtract months. NULL returns NULL.
 
 ### Example
 
 ```sql
-> SELECT add_months(DATE '2016-07-30', 1::INT);
+> SELECT add_months(DATE '2016-07-30', 1);
 2016-08-30
-> SELECT add_months(DATE '2016-07-30', -5::INT);
+> SELECT add_months(DATE '2016-07-30', -5);
 2016-02-29
 > SELECT add_months(DATE '2016-07-30', NULL::INT);
 NULL
@@ -73,7 +73,7 @@ NULL
 
 ## `date_add`
 
-Returns the date that is `num_days` days after `start_date`. A negative `num_days` moves the date backwards. DataFusion has no built-in `date_add`. Returns NULL if either input is NULL. The arithmetic wraps around on overflow instead of returning an error. `num_days` must be INT, SMALLINT or TINYINT. Integer literals are BIGINT in DataFusion, so cast them (for example `1::INT`; see [#97](https://github.com/apache/datafusion-spark/issues/97)). `start_date` must be a DATE; strings are not implicitly cast as they are in Spark ([#41](https://github.com/apache/datafusion-spark/issues/41)).
+Returns the date that is `num_days` days after `start_date`. A negative `num_days` moves the date backwards. DataFusion has no built-in `date_add`. Returns NULL if either input is NULL. The arithmetic wraps around on overflow instead of returning an error. `num_days` is an INT, SMALLINT or TINYINT, or a STRING that is cast to INT. A BIGINT is cast to INT too, because integer literals are BIGINT in DataFusion, where Spark rejects it. Other types are an error, as in Spark. A TIMESTAMP `start_date` is cast to DATE in the session time zone (`datafusion.execution.time_zone`, UTC when unset), and a STRING is cast to DATE.
 
 ```sql
 date_add(start_date, num_days)
@@ -81,15 +81,15 @@ date_add(start_date, num_days)
 
 ### Arguments
 
-- **start_date**: DATE expression. NULL returns NULL.
+- **start_date**: DATE expression, or a TIMESTAMP or STRING that is cast to DATE. NULL returns NULL.
 - **num_days**: INT, SMALLINT or TINYINT number of days to add. Negative values subtract days. NULL returns NULL.
 
 ### Example
 
 ```sql
-> SELECT date_add(DATE '2016-07-30', 1::INT);
+> SELECT date_add(DATE '2016-07-30', 1);
 2016-07-31
-> SELECT date_add(DATE '2016-07-30', -5::INT);
+> SELECT date_add(DATE '2016-07-30', -5);
 2016-07-25
 > SELECT date_add(DATE '2016-07-30', NULL::INT);
 NULL
@@ -107,7 +107,7 @@ dateadd(start_date, num_days)
 
 ## `date_diff`
 
-Returns the number of days from `start_date` to `end_date`, as an INT. The result is negative when `end_date` is before `start_date`. DataFusion has no built-in `date_diff`. Strings and timestamps are cast to DATE first, so the time of day is ignored. Returns NULL if either input is NULL.
+Returns the number of days from `start_date` to `end_date`, as an INT. The result is negative when `end_date` is before `start_date`. DataFusion has no built-in `date_diff`. A TIMESTAMP is cast to DATE in the session time zone (`datafusion.execution.time_zone`, UTC when unset), and a STRING is cast to DATE. The time of day is ignored. Returns NULL if either input is NULL.
 
 ```sql
 date_diff(end_date, start_date)
@@ -200,7 +200,7 @@ datepart(field, source)
 
 ## `date_sub`
 
-Returns the date that is `num_days` days before `start_date`. A negative `num_days` moves the date forwards. DataFusion has no built-in `date_sub`. Returns NULL if either input is NULL. The arithmetic wraps around on overflow instead of returning an error. `num_days` must be INT, SMALLINT or TINYINT. Integer literals are BIGINT in DataFusion, so cast them (for example `1::INT`; see [#97](https://github.com/apache/datafusion-spark/issues/97)). `start_date` must be a DATE; strings are not implicitly cast as they are in Spark ([#41](https://github.com/apache/datafusion-spark/issues/41)).
+Returns the date that is `num_days` days before `start_date`. A negative `num_days` moves the date forwards. DataFusion has no built-in `date_sub`. Returns NULL if either input is NULL. The arithmetic wraps around on overflow instead of returning an error. `num_days` is an INT, SMALLINT or TINYINT, or a STRING that is cast to INT. A BIGINT is cast to INT too, because integer literals are BIGINT in DataFusion, where Spark rejects it. Other types are an error, as in Spark. A TIMESTAMP `start_date` is cast to DATE in the session time zone (`datafusion.execution.time_zone`, UTC when unset), and a STRING is cast to DATE.
 
 ```sql
 date_sub(start_date, num_days)
@@ -208,17 +208,17 @@ date_sub(start_date, num_days)
 
 ### Arguments
 
-- **start_date**: DATE expression. NULL returns NULL.
+- **start_date**: DATE expression, or a TIMESTAMP or STRING that is cast to DATE. NULL returns NULL.
 - **num_days**: INT, SMALLINT or TINYINT number of days to subtract. Negative values add days. NULL returns NULL.
 
 ### Example
 
 ```sql
-> SELECT date_sub(DATE '2016-07-30', 1::INT);
+> SELECT date_sub(DATE '2016-07-30', 1);
 2016-07-29
-> SELECT date_sub(DATE '2016-07-30', -5::INT);
+> SELECT date_sub(DATE '2016-07-30', -5);
 2016-08-04
-> SELECT date_sub(NULL::DATE, 1::INT);
+> SELECT date_sub(NULL::DATE, 1);
 NULL
 ```
 
@@ -262,7 +262,7 @@ _Alias of [date_part](#date_part)._
 
 ## `dayname`
 
-Returns the three-letter abbreviated English day name (`Mon` to `Sun`) of a date. DataFusion has no built-in `dayname`. Strings are implicitly cast to DATE. A malformed string is an error, even with ANSI mode off where Spark returns NULL. Timestamps are cast to DATE first, so the time of day is ignored. A timestamp with a time zone is converted in its own time zone, not the session time zone that Spark uses. Returns NULL if the input is NULL.
+Returns the three-letter abbreviated English day name (`Mon` to `Sun`) of a date. DataFusion has no built-in `dayname`. Strings are implicitly cast to DATE. A malformed string is an error, even with ANSI mode off where Spark returns NULL. Timestamps are cast to DATE first, so the time of day is ignored. A timestamp with a time zone is converted in the session time zone (`datafusion.execution.time_zone`, UTC when unset), as Spark does. Returns NULL if the input is NULL.
 
 ```sql
 dayname(date)
@@ -287,7 +287,7 @@ NULL
 
 ## `dayofweek`
 
-Returns the day of the week as an INT from 1 (Sunday) to 7 (Saturday). This differs from `weekday`, which counts from 0 (Monday) to 6 (Sunday), and from DataFusion's `date_part('dow', ...)`, which counts from 0 (Sunday) to 6 (Saturday). DataFusion has no built-in `dayofweek`. Strings are implicitly cast to DATE. A malformed string is an error, even with ANSI mode off where Spark returns NULL. A string that Spark reads as a partial date, such as '2009' or '2009-07', is also an error, where Spark uses the first day of that year or month. Timestamps are cast to DATE first, so the time of day is ignored. A timestamp with a time zone is converted in its own time zone, not the session time zone that Spark uses. Returns NULL if the input is NULL.
+Returns the day of the week as an INT from 1 (Sunday) to 7 (Saturday). This differs from `weekday`, which counts from 0 (Monday) to 6 (Sunday), and from DataFusion's `date_part('dow', ...)`, which counts from 0 (Sunday) to 6 (Saturday). DataFusion has no built-in `dayofweek`. Strings are implicitly cast to DATE. A malformed string is an error, even with ANSI mode off where Spark returns NULL. A string that Spark reads as a partial date, such as '2009' or '2009-07', is also an error, where Spark uses the first day of that year or month. Timestamps are cast to DATE first, so the time of day is ignored. A timestamp with a time zone is converted in the session time zone (`datafusion.execution.time_zone`, UTC when unset), as Spark does. Returns NULL if the input is NULL.
 
 ```sql
 dayofweek(date)
@@ -359,7 +359,7 @@ NULL
 
 ## `last_day`
 
-Returns the last day of the month that `date` falls in, taking leap years into account. DataFusion has no built-in `last_day`. Returns NULL if `date` is NULL. The input must be a DATE; strings and timestamps are not implicitly cast as they are in Spark ([#41](https://github.com/apache/datafusion-spark/issues/41)).
+Returns the last day of the month that `date` falls in, taking leap years into account. DataFusion has no built-in `last_day`. Returns NULL if `date` is NULL. A TIMESTAMP `date` is cast to DATE in the session time zone (`datafusion.execution.time_zone`, UTC when unset), and a STRING is cast to DATE.
 
 ```sql
 last_day(date)
@@ -367,7 +367,7 @@ last_day(date)
 
 ### Arguments
 
-- **date**: DATE expression. NULL returns NULL.
+- **date**: DATE expression, or a TIMESTAMP or STRING that is cast to DATE. NULL returns NULL.
 
 ### Example
 
@@ -508,7 +508,7 @@ NULL
 
 ## `monthname`
 
-Returns the three-letter abbreviated English month name (`Jan` to `Dec`) of a date. DataFusion has no built-in `monthname`. Strings are implicitly cast to DATE. A malformed string is an error, even with ANSI mode off where Spark returns NULL. Timestamps are cast to DATE first, so the time of day is ignored. A timestamp with a time zone is converted in its own time zone, not the session time zone that Spark uses. Returns NULL if the input is NULL.
+Returns the three-letter abbreviated English month name (`Jan` to `Dec`) of a date. DataFusion has no built-in `monthname`. Strings are implicitly cast to DATE. A malformed string is an error, even with ANSI mode off where Spark returns NULL. Timestamps are cast to DATE first, so the time of day is ignored. A timestamp with a time zone is converted in the session time zone (`datafusion.execution.time_zone`, UTC when unset), as Spark does. Returns NULL if the input is NULL.
 
 ```sql
 monthname(date)
@@ -533,7 +533,7 @@ NULL
 
 ## `next_day`
 
-Returns the first date after `start_date` that falls on `day_of_week`. The result is always later than `start_date`: if `start_date` is already that day, the date one week later is returned. DataFusion has no built-in `next_day`. Strings and timestamps are cast to DATE first. Returns NULL if either input is NULL, or if `day_of_week` is not a recognized day name (including names padded with whitespace) when ANSI mode is disabled. Spark raises an `[ILLEGAL_DAY_OF_WEEK]` error for an unrecognized day name when ANSI mode is enabled.
+Returns the first date after `start_date` that falls on `day_of_week`. The result is always later than `start_date`: if `start_date` is already that day, the date one week later is returned. DataFusion has no built-in `next_day`. A TIMESTAMP `start_date` is cast to DATE in the session time zone (`datafusion.execution.time_zone`, UTC when unset), and a STRING is cast to DATE. Returns NULL if either input is NULL, or if `day_of_week` is not a recognized day name (including names padded with whitespace) when ANSI mode is disabled. Spark raises an `[ILLEGAL_DAY_OF_WEEK]` error for an unrecognized day name when ANSI mode is enabled.
 
 ```sql
 next_day(start_date, day_of_week)
@@ -769,7 +769,7 @@ NULL
 
 ## `weekday`
 
-Returns the day of the week as an INT from 0 (Monday) to 6 (Sunday). This differs from `dayofweek`, which counts from 1 (Sunday) to 7 (Saturday). DataFusion has no built-in `weekday`. Timestamps are cast to DATE first. Strings are not implicitly cast as they are in Spark ([#41](https://github.com/apache/datafusion-spark/issues/41)). Returns NULL if the input is NULL.
+Returns the day of the week as an INT from 0 (Monday) to 6 (Sunday). This differs from `dayofweek`, which counts from 1 (Sunday) to 7 (Saturday). DataFusion has no built-in `weekday`. A TIMESTAMP is cast to DATE in the session time zone (`datafusion.execution.time_zone`, UTC when unset), and a STRING is cast to DATE. Returns NULL if the input is NULL.
 
 ```sql
 weekday(date)
@@ -777,7 +777,7 @@ weekday(date)
 
 ### Arguments
 
-- **date**: DATE or TIMESTAMP expression. NULL returns NULL.
+- **date**: DATE expression, or a TIMESTAMP or STRING that is cast to DATE. NULL returns NULL.
 
 ### Example
 

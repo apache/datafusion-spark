@@ -87,26 +87,29 @@ SELECT last_day(CAST(null AS DATE));
 NULL
 
 
-# xfail spark: Spark implicitly casts a string argument to DATE/TIMESTAMP, invalid strings give NULL (https://github.com/apache/datafusion-spark/issues/41)
-statement error Failed to coerce arguments to satisfy a call to 'last_day' function
+# Spark returns NULL for a malformed string with ANSI mode off. The cast to DATE
+# here is DataFusion's, which fails, until Spark's string to DATE cast is ported.
+# xfail spark: a malformed string is NULL in Spark with ANSI mode off (https://github.com/apache/datafusion-spark/issues/88)
+statement error Cannot cast string 'foo' to value of Date32 type
 select last_day('foo');
 
 
-statement error Failed to coerce arguments to satisfy a call to 'last_day' function
+statement error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `last_day` requires the "DATE" type, however it has the type "BIGINT"
 select last_day(123);
 
 
-statement error 'last_day' does not support zero arguments
+statement error \[WRONG_NUM_ARGS\.WITHOUT_SUGGESTION\] The `last_day` requires 1 parameters but the actual number is 0
 select last_day();
 
-statement error Failed to coerce arguments to satisfy a call to 'last_day' function
+statement error \[WRONG_NUM_ARGS\.WITHOUT_SUGGESTION\] The `last_day` requires 1 parameters but the actual number is 2
 select last_day(last_day(CAST('2016-02-07' AS string), 'foo'));
 
-# xfail spark: Spark implicitly casts a string argument to DATE/TIMESTAMP, invalid strings give NULL (https://github.com/apache/datafusion-spark/issues/41)
-statement error Failed to coerce arguments to satisfy a call to 'last_day' function
+# xfail spark: a malformed string is NULL in Spark with ANSI mode off (https://github.com/apache/datafusion-spark/issues/88)
+statement error Failed to cast field 'lit' from Utf8View to Date32
 select last_day(last_day(CAST('2016-02-31' AS string)));
 
-# Spark implicitly casts a string to DATE and returns 2016-02-29 (https://github.com/apache/datafusion-spark/issues/41)
-# xfail spark: Spark implicitly casts a string argument to DATE/TIMESTAMP, invalid strings give NULL (https://github.com/apache/datafusion-spark/issues/41)
-statement error Failed to coerce arguments to satisfy a call to 'last_day' function
+# A STRING is cast to DATE
+query D
 SELECT last_day('2016-02-07');
+----
+2016-02-29

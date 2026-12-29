@@ -2,17 +2,19 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use crate::function::implicit_cast::SparkInputTypes;
 use crate::function::nullability::{SparkNullability, spark_nullability};
 use arrow::datatypes::{DataType, FieldRef};
-use datafusion_common::types::{NativeType, logical_date};
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::utils::take_function_args;
 use datafusion_common::{Result, internal_err};
 use datafusion_expr::{
-    Coercion, ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs,
-    ScalarUDFImpl, Signature, TypeSignatureClass, Volatility,
+    ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
+    ScalarUDFImpl, Signature,
 };
 use datafusion_macros::user_doc;
 
+use super::date_part_name::{coerce_date, date_input_types};
 use super::dayofweek::{epoch_day_field, week_day};
 
 /// Spark's `WeekDay` is a null-intolerant `UnaryExpression`.
@@ -25,8 +27,9 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
     doc_section(label = "Time and Date Functions"),
     description = "Returns the day of the week as an INT from 0 (Monday) to 6 (Sunday). \
         This differs from `dayofweek`, which counts from 1 (Sunday) to 7 (Saturday). \
-        DataFusion has no built-in `weekday`. Timestamps are cast to DATE first. \
-        Strings are not implicitly cast as they are in Spark ([#41](https://github.com/apache/datafusion-spark/issues/41)). Returns NULL if the input is NULL.",
+        DataFusion has no built-in `weekday`. A TIMESTAMP is cast to DATE in the session time zone \
+        (`datafusion.execution.time_zone`, UTC when unset), and a STRING is cast to DATE. \
+        Returns NULL if the input is NULL.",
     syntax_example = "weekday(date)",
     sql_example = r#"```sql
 > SELECT weekday(DATE '2009-07-30');
@@ -38,12 +41,12 @@ NULL
 ```"#,
     argument(
         name = "date",
-        description = "DATE or TIMESTAMP expression. NULL returns NULL."
+        description = "DATE expression, or a TIMESTAMP or STRING that is cast to DATE. NULL returns NULL."
     )
 )]
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkWeekDay {
-    signature: Signature,
+    input_types: SparkInputTypes,
 }
 
 impl Default for SparkWeekDay {
@@ -55,14 +58,7 @@ impl Default for SparkWeekDay {
 impl SparkWeekDay {
     pub fn new() -> Self {
         Self {
-            signature: Signature::coercible(
-                vec![Coercion::new_implicit(
-                    TypeSignatureClass::Native(logical_date()),
-                    vec![TypeSignatureClass::Timestamp],
-                    NativeType::Date,
-                )],
-                Volatility::Immutable,
-            ),
+            input_types: date_input_types(),
         }
     }
 }
@@ -73,7 +69,16 @@ impl ScalarUDFImpl for SparkWeekDay {
     }
 
     fn signature(&self) -> &Signature {
-        &self.signature
+        self.input_types.signature()
+    }
+
+    fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+        coerce_date(&self.input_types, self.name(), arg_types)
+    }
+
+    fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
+        let input_types = self.input_types.with_config(config)?;
+        Some(ScalarUDF::from(Self { input_types }))
     }
 
     fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
@@ -91,7 +96,10 @@ impl ScalarUDFImpl for SparkWeekDay {
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        let [arg] = take_function_args(self.name(), args.args)?;
+        let args = self
+            .input_types
+            .cast_args(args.args, &args.config_options)?;
+        let [arg] = take_function_args(self.name(), args)?;
         epoch_day_field(self.name(), arg, week_day)
     }
 }

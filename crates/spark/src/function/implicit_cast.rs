@@ -37,14 +37,27 @@
 //! This module only chooses the target types. The cast that runs is DataFusion's, so how a
 //! malformed string or an overflowing value is cast is part of the CAST work in #88.
 //!
+//! The exception is a cast where DataFusion's result is wrong and `spark_cast` already gives
+//! Spark's, such as a TIMESTAMP to a DATE, which Spark takes in the session time zone and
+//! DataFusion in UTC. A function that opts in with [`SparkInputTypes::with_spark_casts`] gets
+//! the argument in its own type from [`SparkInputTypes::coerce`], and casts it with
+//! `spark_cast` by calling [`SparkInputTypes::cast_args`] in `invoke_with_args`, or
+//! [`SparkInputTypes::cast_exprs`] in `simplify`.
+//!
 //! For expressions that use only `ExpectsInputTypes`, construct the declarations with
 //! [`SparkInputTypes::check_only`]. This shares the validation and error messages without
 //! accepting implicit casts. Functions may then widen validated inputs for execution.
 
-use arrow::datatypes::{DataType, IntervalUnit};
+use arrow::datatypes::{DataType, IntervalUnit, TimeUnit};
 use datafusion_common::config::ConfigOptions;
-use datafusion_common::{Result, plan_err};
-use datafusion_expr::{Signature, Volatility};
+use datafusion_common::{
+    DataFusionError, Result, internal_datafusion_err, plan_datafusion_err, plan_err,
+};
+use datafusion_expr::simplify::SimplifyContext;
+use datafusion_expr::{ColumnarValue, Expr, Signature, Volatility, lit};
+
+use crate::function::conversion::cast::{SparkCastOptions, spark_cast};
+use crate::function::conversion::spark_cast as spark_cast_udf;
 
 /// A type that a Spark function declares for one of its arguments: a concrete Spark type,
 /// or one of Spark's abstract types such as `NumericType`.
@@ -81,6 +94,8 @@ pub(crate) enum SparkInputType {
     String,
     /// `BinaryType`
     Binary,
+    /// `DateType`
+    Date,
     /// `AbstractArrayType(element)`: an array whose elements are cast to `element`.
     Array(Box<SparkInputType>),
     /// `TypeCollection(types)`: the first type that the argument is accepted as, or else the
@@ -99,6 +114,9 @@ pub(crate) struct SparkInputTypes {
     variadic: Option<Variadic>,
     ansi_mode: bool,
     implicit_casts: bool,
+    /// Whether the function casts the arguments that need Spark's CAST itself, with
+    /// [`Self::cast_args`] or [`Self::cast_exprs`].
+    spark_casts: bool,
     signature: Signature,
 }
 
@@ -120,6 +138,7 @@ impl SparkInputTypes {
             variadic: None,
             ansi_mode: false,
             implicit_casts: true,
+            spark_casts: false,
             signature: Signature::user_defined(volatility),
         }
     }
@@ -185,6 +204,20 @@ impl SparkInputTypes {
         }
     }
 
+    /// Leaves an argument whose cast DataFusion gets wrong, and `spark_cast` gets right, in
+    /// its own type in [`Self::coerce`], for the function to cast with [`Self::cast_args`] in
+    /// `invoke_with_args`, or [`Self::cast_exprs`] in `simplify`.
+    ///
+    /// A function that opts in must make one of those calls, or it receives an argument of a
+    /// type it did not declare. Such a cast depends on the session time zone, so the
+    /// function's volatility should be `Stable`.
+    pub(crate) fn with_spark_casts(self) -> Self {
+        Self {
+            spark_casts: true,
+            ..self
+        }
+    }
+
     /// The function's `Signature`, which leaves coercion to [`Self::coerce`].
     pub(crate) fn signature(&self) -> &Signature {
         &self.signature
@@ -213,14 +246,9 @@ impl SparkInputTypes {
         arg_types: &[DataType],
     ) -> Result<Vec<DataType>> {
         self.check_arg_count(name, arg_types.len())?;
-        let expected_types = self.types.iter().chain(
-            self.variadic
-                .iter()
-                .flat_map(|v| std::iter::repeat(&v.repeated)),
-        );
         arg_types
             .iter()
-            .zip(expected_types)
+            .zip(self.expected_types(arg_types.len()))
             .enumerate()
             .map(|(idx, (arg_type, expected))| {
                 let target = if self.implicit_casts {
@@ -236,16 +264,124 @@ impl SparkInputTypes {
                     }
                 };
                 match target {
-                    Some(target) => Ok(target),
-                    None => plan_err!(
-                        "[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] The {} parameter of \
-                         `{name}` requires the {} type, however it has the type \"{}\". \
-                         SQLSTATE: 42K09",
-                        ordinal_number(idx),
-                        expected.sql(),
-                        spark_sql_type(arg_type)
-                    ),
+                    Some(target) => Ok(self.planner_type(arg_type, target)),
+                    None => Err(unexpected_input_type(name, idx, expected, arg_type)),
                 }
+            })
+            .collect()
+    }
+
+    /// Spark's `DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE` error for argument `idx` of
+    /// `name`, of type `arg_type`, for a function that checks an argument beyond
+    /// [`Self::coerce`].
+    pub(crate) fn unexpected_input_type(
+        &self,
+        name: &str,
+        idx: usize,
+        arg_type: &DataType,
+    ) -> DataFusionError {
+        match self.expected_types(idx + 1).nth(idx) {
+            Some(expected) => unexpected_input_type(name, idx, expected, arg_type),
+            None => internal_datafusion_err!("`{name}` has no argument {idx}"),
+        }
+    }
+
+    /// The type the planner casts an argument of `arg_type` to, given its target type.
+    ///
+    /// With [`Self::with_spark_casts`], an argument whose cast needs Spark's CAST keeps its
+    /// own layout, with a timestamp in microseconds as `spark_cast` expects, and the function
+    /// casts it to `target` itself.
+    fn planner_type(&self, arg_type: &DataType, target: DataType) -> DataType {
+        let layout = spark_layout(arg_type);
+        if self.spark_casts && needs_spark_cast(&layout, &target) {
+            match layout {
+                DataType::Timestamp(_, tz) => {
+                    DataType::Timestamp(TimeUnit::Microsecond, tz)
+                }
+                other => other,
+            }
+        } else {
+            target
+        }
+    }
+
+    /// The declared type of each of `count` arguments.
+    fn expected_types(&self, count: usize) -> impl Iterator<Item = &SparkInputType> {
+        self.types
+            .iter()
+            .chain(
+                self.variadic
+                    .iter()
+                    .flat_map(|v| std::iter::repeat(&v.repeated)),
+            )
+            .take(count)
+    }
+
+    /// The target of an argument of `arg_type` that [`Self::coerce`] left for Spark's CAST.
+    fn spark_cast_target(
+        &self,
+        arg_type: &DataType,
+        expected: &SparkInputType,
+    ) -> Option<DataType> {
+        // Only a TIMESTAMP or TIMESTAMP_NTZ argument is left for Spark's CAST.
+        if !self.spark_casts || !matches!(arg_type, DataType::Timestamp(_, _)) {
+            return None;
+        }
+        implicit_cast(arg_type, expected, self.ansi_mode)
+            .filter(|target| needs_spark_cast(arg_type, target))
+    }
+
+    /// Casts the arguments that [`Self::coerce`] left in their own type to their declared
+    /// types with Spark's CAST, for `ScalarUDFImpl::invoke_with_args`. Other arguments are
+    /// returned as they are.
+    pub(crate) fn cast_args(
+        &self,
+        args: Vec<ColumnarValue>,
+        config: &ConfigOptions,
+    ) -> Result<Vec<ColumnarValue>> {
+        if !self.spark_casts {
+            return Ok(args);
+        }
+        let expected = self.expected_types(args.len());
+        let mut options = None;
+        args.into_iter()
+            .zip(expected)
+            .map(|(arg, expected)| {
+                match self.spark_cast_target(&arg.data_type(), expected) {
+                    Some(target) => {
+                        let options = options
+                            .get_or_insert_with(|| SparkCastOptions::from_config(config));
+                        spark_cast(arg, &target, options)
+                    }
+                    None => Ok(arg),
+                }
+            })
+            .collect()
+    }
+
+    /// Wraps the arguments that [`Self::coerce`] left in their own type in Spark's CAST
+    /// (the `spark_cast` function), for a function that rewrites itself in
+    /// `ScalarUDFImpl::simplify`. Other arguments are returned as they are.
+    pub(crate) fn cast_exprs(
+        &self,
+        args: Vec<Expr>,
+        info: &SimplifyContext,
+    ) -> Result<Vec<Expr>> {
+        if !self.spark_casts {
+            return Ok(args);
+        }
+        let expected = self.expected_types(args.len());
+        let mut cast = None;
+        args.into_iter()
+            .zip(expected)
+            .map(|(arg, expected)| {
+                let arg_type = info.get_data_type(&arg)?;
+                Ok(match self.spark_cast_target(&arg_type, expected) {
+                    Some(target) => cast
+                        .get_or_insert_with(|| spark_cast_udf(info.config_options()))
+                        .call(vec![arg, lit(spark_sql_type(&target))]),
+                    None => arg,
+                })
             })
             .collect()
     }
@@ -299,6 +435,7 @@ impl SparkInputType {
             Decimal => data_type.is_decimal(),
             String => data_type.is_string(),
             Binary => data_type.is_binary(),
+            Date => matches!(data_type, DataType::Date32),
             Array(element) => {
                 list_element(data_type).is_some_and(|item| element.accepts(item))
             }
@@ -322,6 +459,7 @@ impl SparkInputType {
             Decimal => DataType::Decimal128(38, 18),
             String => DataType::Utf8,
             Binary => DataType::Binary,
+            Date => DataType::Date32,
             Array(element) => DataType::new_list(element.default_type()?, true),
             OneOf(types) => return types.first()?.default_type(),
         })
@@ -330,7 +468,7 @@ impl SparkInputType {
     /// Whether this is a concrete Spark `AtomicType` (and not an abstract type).
     fn is_concrete_atomic(&self) -> bool {
         use SparkInputType::*;
-        self.is_concrete_numeric() || matches!(self, Boolean | String | Binary)
+        self.is_concrete_numeric() || matches!(self, Boolean | String | Binary | Date)
     }
 
     /// Whether this is a concrete Spark `NumericType` (and not `Numeric` or `Decimal`).
@@ -371,6 +509,7 @@ impl SparkInputType {
             Decimal => "DECIMAL",
             String => "STRING",
             Binary => "BINARY",
+            Date => "DATE",
             Array(element) => return format!("ARRAY<{}>", element.simple_string()),
             // `toSQLType` upper-cases the whole `simpleString` of an abstract type, so a
             // collection inside an array reads `ARRAY<(STRING OR BINARY)>`.
@@ -403,6 +542,11 @@ fn implicit_cast(
     if expected.accepts(from) {
         return Some(from.clone());
     }
+    // Both modes allow a TIME where a DATE is expected, but Spark cannot cast a TIME to a
+    // DATE, so the analysis fails.
+    if matches!(expected, SparkInputType::Date) && is_time(from) {
+        return None;
+    }
     if ansi_mode {
         ansi_implicit_cast(from, expected)
     } else {
@@ -414,7 +558,7 @@ fn implicit_cast(
 ///
 /// A dictionary has the type of its values (see #349), and a fixed-size binary becomes
 /// BINARY, so that a function only has to handle the layouts of Spark's own types.
-fn spark_layout(data_type: &DataType) -> DataType {
+pub(crate) fn spark_layout(data_type: &DataType) -> DataType {
     match data_type {
         DataType::Dictionary(_, value) => spark_layout(value),
         DataType::FixedSizeBinary(_) => DataType::Binary,
@@ -439,6 +583,8 @@ fn legacy_implicit_cast(from: &DataType, expected: &SparkInputType) -> Option<Da
         }
         (f, T::Binary) if f.is_string() => Some(binary_for_string(f)),
         (f, T::String) if is_atomic(f) => Some(DataType::Utf8),
+        // `(_: DatetimeType, d: DatetimeType)` and `(_: StringType, d: DatetimeType)`.
+        (f, T::Date) if is_datetime(f) || f.is_string() => T::Date.default_type(),
         (f, T::OneOf(types)) => types.iter().find_map(|t| implicit_cast(f, t, false)),
         (f, T::Array(element)) => {
             let item = list_element(f)?;
@@ -549,6 +695,47 @@ fn is_datetime(data_type: &DataType) -> bool {
             | DataType::Timestamp(_, _)
             | DataType::Time32(_)
             | DataType::Time64(_)
+    )
+}
+
+/// Spark's `TimeType`.
+fn is_time(data_type: &DataType) -> bool {
+    matches!(data_type, DataType::Time32(_) | DataType::Time64(_))
+}
+
+fn unexpected_input_type(
+    name: &str,
+    idx: usize,
+    expected: &SparkInputType,
+    arg_type: &DataType,
+) -> DataFusionError {
+    plan_datafusion_err!(
+        "[DATATYPE_MISMATCH.UNEXPECTED_INPUT_TYPE] The {} parameter of `{name}` requires \
+         the {} type, however it has the type \"{}\". SQLSTATE: 42K09",
+        ordinal_number(idx),
+        expected.sql(),
+        spark_sql_type(arg_type)
+    )
+}
+
+/// Whether DataFusion's cast from `from` to `to` gives a different result from Spark's CAST,
+/// and `spark_cast` gives Spark's. Both depend on the session time zone, which Arrow's casts
+/// ignore: a TIMESTAMP is shown, and its date taken, in the session time zone, and a
+/// TIMESTAMP_NTZ is read in it.
+///
+/// A DATE to a TIMESTAMP, which Spark takes at midnight in the session time zone, belongs
+/// here too, and so do the casts from a string. `spark_cast` does not implement them yet
+/// (#88), so DataFusion's cast is used for now.
+fn needs_spark_cast(from: &DataType, to: &DataType) -> bool {
+    matches!(
+        (from, to),
+        (
+            DataType::Timestamp(_, Some(_)),
+            DataType::Date32 | DataType::Utf8 | DataType::Timestamp(_, None)
+        ) | (
+            DataType::Timestamp(_, None),
+            DataType::Timestamp(_, Some(_))
+        )
     )
 }
 
@@ -1138,6 +1325,114 @@ mod tests {
             ansi.coerce("f", &[DataType::Utf8]).unwrap(),
             vec![DataType::Boolean]
         );
+    }
+
+    fn timestamp(tz: Option<&str>) -> DataType {
+        DataType::Timestamp(TimeUnit::Microsecond, tz.map(Into::into))
+    }
+
+    #[test]
+    fn datetimes_and_strings_cast_to_date() {
+        assert_eq!(cast(DataType::Date32, T::Date), both(DataType::Date32));
+        assert_eq!(cast(DataType::Date64, T::Date), both(DataType::Date32));
+        assert_eq!(
+            cast(timestamp(Some("UTC")), T::Date),
+            both(DataType::Date32)
+        );
+        assert_eq!(cast(timestamp(None), T::Date), both(DataType::Date32));
+        assert_eq!(cast(DataType::Utf8View, T::Date), both(DataType::Date32));
+        assert_eq!(cast(DataType::Null, T::Date), both(DataType::Date32));
+        assert_eq!(cast(DataType::Int32, T::Date), (None, None));
+        assert_eq!(cast(DataType::Boolean, T::Date), (None, None));
+        let time = DataType::Time64(TimeUnit::Microsecond);
+        assert_eq!(cast(time, T::Date), (None, None));
+        assert_eq!(T::Date.sql(), "\"DATE\"");
+    }
+
+    #[test]
+    fn spark_casts_keep_the_argument_for_the_function() {
+        let date = SparkInputTypes::new(vec![T::Date], Volatility::Stable);
+        let with_spark_casts = date.clone().with_spark_casts();
+        let utc_nanos = DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()));
+
+        // A TIMESTAMP keeps its type, in microseconds, for `spark_cast` to take its date in
+        // the session time zone.
+        assert_eq!(
+            with_spark_casts
+                .coerce("f", std::slice::from_ref(&utc_nanos))
+                .unwrap(),
+            vec![timestamp(Some("UTC"))]
+        );
+        let dictionary = DataType::Dictionary(
+            Box::new(DataType::Int32),
+            Box::new(timestamp(Some("UTC"))),
+        );
+        assert_eq!(
+            with_spark_casts.coerce("f", &[dictionary]).unwrap(),
+            vec![timestamp(Some("UTC"))]
+        );
+        // Without the opt-in, DataFusion casts it.
+        assert_eq!(
+            date.coerce("f", &[utc_nanos]).unwrap(),
+            vec![DataType::Date32]
+        );
+        // DataFusion's casts of a TIMESTAMP_NTZ and a STRING to DATE are used as they are.
+        for arg in [timestamp(None), DataType::Utf8, DataType::Date32] {
+            assert_eq!(
+                with_spark_casts.coerce("f", &[arg]).unwrap(),
+                vec![DataType::Date32]
+            );
+        }
+        // A TIMESTAMP given to a STRING argument is written by Spark's CAST too.
+        let string =
+            SparkInputTypes::new(vec![T::String], Volatility::Stable).with_spark_casts();
+        assert_eq!(
+            string.coerce("f", &[timestamp(Some("UTC"))]).unwrap(),
+            vec![timestamp(Some("UTC"))]
+        );
+    }
+
+    #[test]
+    fn cast_args_casts_in_the_session_time_zone() {
+        use std::sync::Arc;
+
+        use arrow::array::{AsArray, Date32Array, TimestampMicrosecondArray};
+        use arrow::datatypes::Date32Type;
+        use datafusion_common::ScalarValue;
+
+        let types = SparkInputTypes::new(vec![T::Date, T::Integer], Volatility::Stable)
+            .with_spark_casts();
+        let mut config = ConfigOptions::default();
+        config.execution.time_zone = Some("Asia/Tokyo".parse().unwrap());
+
+        // 2024-01-07 20:00 UTC is 2024-01-08 in Tokyo. Days since the epoch: 19729, 19730.
+        let instants =
+            TimestampMicrosecondArray::from(vec![Some(1_704_657_600_000_000), None])
+                .with_timezone("UTC");
+        let count = ColumnarValue::Scalar(ScalarValue::Int32(Some(1)));
+        let cast = types
+            .cast_args(
+                vec![ColumnarValue::Array(Arc::new(instants)), count.clone()],
+                &config,
+            )
+            .unwrap();
+        let ColumnarValue::Array(dates) = &cast[0] else {
+            panic!("expected an array");
+        };
+        assert_eq!(
+            dates.as_primitive::<Date32Type>(),
+            &Date32Array::from(vec![Some(19730), None])
+        );
+        assert_eq!(cast[1].data_type(), DataType::Int32);
+
+        // An argument already of its declared type is returned as it is.
+        let date = ColumnarValue::Scalar(ScalarValue::Date32(Some(19729)));
+        let cast = types.cast_args(vec![date, count], &config).unwrap();
+        assert!(matches!(
+            cast[0],
+            ColumnarValue::Scalar(ScalarValue::Date32(Some(19729)))
+        ));
+        assert_eq!(cast[0].data_type(), DataType::Date32);
     }
 
     #[test]

@@ -4,15 +4,17 @@
 
 use std::ops::Add;
 
+use crate::function::implicit_cast::{SparkInputType, SparkInputTypes};
 use crate::function::nullability::SparkNullability;
 use arrow::compute::kernels::numeric::add;
 use arrow::datatypes::{DataType, FieldRef, IntervalUnit};
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::utils::take_function_args;
 use datafusion_common::{Result, internal_err};
 use datafusion_expr::simplify::{ExprSimplifyResult, SimplifyContext};
 use datafusion_expr::{
     ColumnarValue, Documentation, Expr, ExprSchemable, ReturnFieldArgs,
-    ScalarFunctionArgs, ScalarUDFImpl, Signature, Volatility,
+    ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility,
 };
 use datafusion_macros::user_doc;
 use datafusion_physical_expr_common::datum::apply;
@@ -30,20 +32,20 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
         If the day of the month does not exist in the result month, the last day of that month is returned \
         (so subtracting 5 months from 2016-07-30 gives 2016-02-29). \
         Returns NULL if either input is NULL. A result outside the supported date range returns an error. \
-        `num_months` must be an INT. Integer literals are BIGINT in DataFusion, so cast them (for example `1::INT`; see [#97](https://github.com/apache/datafusion-spark/issues/97)). \
-        `start_date` must be a DATE; strings are not implicitly cast as they are in Spark ([#41](https://github.com/apache/datafusion-spark/issues/41)).",
+        `num_months` is cast to INT, as in Spark, so an integer literal, which is BIGINT in DataFusion, is accepted. \
+        A TIMESTAMP `start_date` is cast to DATE in the session time zone (`datafusion.execution.time_zone`, UTC when unset), and a STRING is cast to DATE.",
     syntax_example = "add_months(start_date, num_months)",
     sql_example = r#"```sql
-> SELECT add_months(DATE '2016-07-30', 1::INT);
+> SELECT add_months(DATE '2016-07-30', 1);
 2016-08-30
-> SELECT add_months(DATE '2016-07-30', -5::INT);
+> SELECT add_months(DATE '2016-07-30', -5);
 2016-02-29
 > SELECT add_months(DATE '2016-07-30', NULL::INT);
 NULL
 ```"#,
     argument(
         name = "start_date",
-        description = "DATE expression. NULL returns NULL."
+        description = "DATE expression, or a TIMESTAMP or STRING that is cast to DATE. NULL returns NULL."
     ),
     argument(
         name = "num_months",
@@ -52,7 +54,7 @@ NULL
 )]
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkAddMonths {
-    signature: Signature,
+    input_types: SparkInputTypes,
 }
 
 impl Default for SparkAddMonths {
@@ -64,10 +66,11 @@ impl Default for SparkAddMonths {
 impl SparkAddMonths {
     pub fn new() -> Self {
         Self {
-            signature: Signature::exact(
-                vec![DataType::Date32, DataType::Int32],
-                Volatility::Immutable,
-            ),
+            input_types: SparkInputTypes::new(
+                vec![SparkInputType::Date, SparkInputType::Integer],
+                Volatility::Stable,
+            )
+            .with_spark_casts(),
         }
     }
 }
@@ -78,7 +81,16 @@ impl ScalarUDFImpl for SparkAddMonths {
     }
 
     fn signature(&self) -> &Signature {
-        &self.signature
+        self.input_types.signature()
+    }
+
+    fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+        self.input_types.coerce(self.name(), arg_types)
+    }
+
+    fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
+        let input_types = self.input_types.with_config(config)?;
+        Some(ScalarUDF::from(Self { input_types }))
     }
 
     fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
@@ -98,6 +110,7 @@ impl ScalarUDFImpl for SparkAddMonths {
         args: Vec<Expr>,
         info: &SimplifyContext,
     ) -> Result<ExprSimplifyResult> {
+        let args = self.input_types.cast_exprs(args, info)?;
         let [date_arg, months_arg] = take_function_args("add_months", args)?;
         let interval = months_arg
             .cast_to(&DataType::Interval(IntervalUnit::YearMonth), info.schema())?;
@@ -106,7 +119,10 @@ impl ScalarUDFImpl for SparkAddMonths {
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
         // Same as the simplified form: start_date + CAST(num_months AS INTERVAL)
-        let [date_arg, months_arg] = take_function_args("add_months", args.args)?;
+        let args = self
+            .input_types
+            .cast_args(args.args, &args.config_options)?;
+        let [date_arg, months_arg] = take_function_args("add_months", args)?;
         let interval =
             months_arg.cast_to(&DataType::Interval(IntervalUnit::YearMonth), None)?;
         apply(&date_arg, &interval, add)

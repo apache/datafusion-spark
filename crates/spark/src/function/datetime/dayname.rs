@@ -4,15 +4,17 @@
 
 use arrow::compute::DatePart;
 use arrow::datatypes::{DataType, FieldRef};
+use datafusion_common::config::ConfigOptions;
 use datafusion_common::utils::take_function_args;
 use datafusion_common::{Result, internal_err};
 use datafusion_expr::{
-    ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDFImpl,
-    Signature,
+    ColumnarValue, Documentation, ReturnFieldArgs, ScalarFunctionArgs, ScalarUDF,
+    ScalarUDFImpl, Signature,
 };
 use datafusion_macros::user_doc;
 
-use super::date_part_name::{date_part_name, date_signature};
+use super::date_part_name::{coerce_date, date_input_types, date_part_name};
+use crate::function::implicit_cast::SparkInputTypes;
 use crate::function::nullability::{SparkNullability, spark_nullability};
 
 const DAY_NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -35,7 +37,7 @@ const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
         Strings are implicitly cast to DATE. A malformed string is an error, even with ANSI mode off \
         where Spark returns NULL. \
         Timestamps are cast to DATE first, so the time of day is ignored. A timestamp with a time zone \
-        is converted in its own time zone, not the session time zone that Spark uses. \
+        is converted in the session time zone (`datafusion.execution.time_zone`, UTC when unset), as Spark does. \
         Returns NULL if the input is NULL.",
     syntax_example = "dayname(date)",
     sql_example = r#"```sql
@@ -55,7 +57,7 @@ NULL
 )]
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct SparkDayName {
-    signature: Signature,
+    input_types: SparkInputTypes,
 }
 
 impl Default for SparkDayName {
@@ -67,7 +69,7 @@ impl Default for SparkDayName {
 impl SparkDayName {
     pub fn new() -> Self {
         Self {
-            signature: date_signature(),
+            input_types: date_input_types(),
         }
     }
 }
@@ -78,7 +80,16 @@ impl ScalarUDFImpl for SparkDayName {
     }
 
     fn signature(&self) -> &Signature {
-        &self.signature
+        self.input_types.signature()
+    }
+
+    fn coerce_types(&self, arg_types: &[DataType]) -> Result<Vec<DataType>> {
+        coerce_date(&self.input_types, self.name(), arg_types)
+    }
+
+    fn with_updated_config(&self, config: &ConfigOptions) -> Option<ScalarUDF> {
+        let input_types = self.input_types.with_config(config)?;
+        Some(ScalarUDF::from(Self { input_types }))
     }
 
     fn return_type(&self, _arg_types: &[DataType]) -> Result<DataType> {
@@ -96,7 +107,10 @@ impl ScalarUDFImpl for SparkDayName {
     }
 
     fn invoke_with_args(&self, args: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        let [arg] = take_function_args(self.name(), args.args)?;
+        let args = self
+            .input_types
+            .cast_args(args.args, &args.config_options)?;
+        let [arg] = take_function_args(self.name(), args)?;
         date_part_name(arg, DatePart::DayOfWeekMonday0, day_number_to_name)
     }
 }

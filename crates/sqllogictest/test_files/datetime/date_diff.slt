@@ -161,3 +161,28 @@ FROM VALUES
 NULL
 NULL
 NULL
+
+## A TIMESTAMP is cast to DATE in the session time zone
+
+statement ok
+set datafusion.execution.time_zone = 'Asia/Tokyo';
+
+# 2024-01-07 20:00 UTC is 2024-01-08 in Tokyo. DataFusion only: Spark has no
+# literal for a TIMESTAMP in a time zone that differs from the session's.
+skipif spark
+skipif evaluate
+query I
+SELECT datediff(arrow_cast('2024-01-07T20:00:00', 'Timestamp(Microsecond, Some("UTC"))'), DATE '2024-01-01');
+----
+7
+
+# A TIMESTAMP_NTZ has no time zone, so its date is the one it shows
+skipif spark
+skipif evaluate
+query I
+SELECT datediff(arrow_cast('2024-01-07T20:00:00', 'Timestamp(Microsecond, None)'), DATE '2024-01-01');
+----
+6
+
+statement ok
+reset datafusion.execution.time_zone;

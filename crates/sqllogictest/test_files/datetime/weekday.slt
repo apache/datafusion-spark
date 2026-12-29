@@ -141,15 +141,50 @@ SELECT weekday(d) FROM (VALUES
 0
 2
 
-# Error: wrong argument type (string without cast)
-# xfail spark: Spark implicitly casts a string argument to DATE/TIMESTAMP, invalid strings give NULL (https://github.com/apache/datafusion-spark/issues/41)
-statement error Function 'weekday' requires Date, but received String
+# A STRING is cast to DATE
+query II
+SELECT weekday('2024-01-07'), weekday(CAST('2024-01-08' AS STRING));
+----
+6 0
+
+# Spark returns NULL for a malformed string with ANSI mode off. The cast to DATE
+# here is DataFusion's, which fails, until Spark's string to DATE cast is ported.
+# xfail spark: a malformed string is NULL in Spark with ANSI mode off (https://github.com/apache/datafusion-spark/issues/88)
+statement error Failed to cast field 'lit' from Utf8 to Date32
 SELECT weekday('not-a-date');
 
+## A TIMESTAMP is cast to DATE in the session time zone
+
+statement ok
+set datafusion.execution.time_zone = 'Asia/Tokyo';
+
+# 2024-01-07 20:00 UTC (a Sunday) is 2024-01-08 05:00 in Tokyo (a Monday).
+# DataFusion only: Spark has no literal for a TIMESTAMP in a time zone that
+# differs from the session's.
+skipif spark
+query I
+SELECT weekday(arrow_cast('2024-01-07T20:00:00', 'Timestamp(Microsecond, Some("UTC"))'));
+----
+0
+
+# A TIMESTAMP_NTZ has no time zone, so its date is the one it shows
+skipif spark
+query I
+SELECT weekday(arrow_cast('2024-01-07T20:00:00', 'Timestamp(Microsecond, None)'));
+----
+6
+
+statement ok
+reset datafusion.execution.time_zone;
+
+# Error: Spark cannot cast a TIME to a DATE
+statement error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `weekday` requires the "DATE" type, however it has the type "TIME\(6\)"
+SELECT weekday(CAST('12:00:00' AS TIME));
+
 # Error: wrong argument type (integer)
-statement error Function 'weekday' requires Date, but received Int64
+statement error \[DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE\] The first parameter of `weekday` requires the "DATE" type, however it has the type "BIGINT"
 SELECT weekday(123);
 
 # Error: no arguments
-statement error 'weekday' does not support zero arguments
+statement error \[WRONG_NUM_ARGS\.WITHOUT_SUGGESTION\] The `weekday` requires 1 parameters but the actual number is 0
 SELECT weekday();
