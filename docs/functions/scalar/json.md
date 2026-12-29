@@ -14,9 +14,34 @@ Instead, edit the #[user_doc] attributes on the functions and run the script.
 
 Part of the [datafusion-spark function reference](../README.md).
 
+- [get_json_object](#get_json_object)
 - [json_array_length](#json_array_length)
 - [json_tuple](#json_tuple)
 - [to_json](#to_json)
+
+## `get_json_object`
+
+Returns the value at a path in a JSON string, as a string. A JSON string is returned without quotes, unless the path has a wildcard, and any other value as JSON text without whitespace, with floating point numbers printed as Spark prints a DOUBLE. The path starts with `$`, followed by any number of `.name` or `['name']` for a field of an object, `[n]` for an element of an array, counted from 0, and `[*]` for all the elements of an array. A path with one `[*]` that matches one value returns that value, and otherwise an array of the matches. `[*][*]` flattens nested arrays. `.*` is accepted but matches nothing. Returns NULL if either argument is NULL, the path is not valid or matches nothing, the value of a field is null, or the JSON is malformed. Like Spark, accepts strings in single quotes and unescaped control characters in strings, ignores anything after the outermost value, and rejects JSON nested deeper than 1000 levels and numbers of more than 1000 digits, or 1001 for some floating point numbers. An array index that does not fit in a BIGINT is an error. Known difference from Spark: in long JSON, Spark can accept other floating point numbers of 1001 digits too, depending on where they are.
+
+```sql
+get_json_object(json_txt, path)
+```
+
+### Arguments
+
+- **json_txt**: String expression containing JSON.
+- **path**: String expression containing the path.
+
+### Example
+
+```sql
+> SELECT get_json_object('{"a":"b"}', '$.a');
+b
+> SELECT get_json_object('[{"a":"b"},{"a":"c"}]', '$[0].a');
+b
+> SELECT get_json_object('[{"a":"b"},{"a":"c"}]', '$[*].a');
+["b","c"]
+```
 
 ## `json_array_length`
 

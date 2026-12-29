@@ -25,7 +25,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [Array Functions](scalar/array.md) (10)
 - [Hashing Functions](scalar/hashing.md) (4)
 - [Other Functions](scalar/other.md) (6)
-- [JSON Functions](scalar/json.md) (3)
+- [JSON Functions](scalar/json.md) (4)
 - [URL Functions](scalar/url.md) (3)
 - [Variant Functions](scalar/variant.md) (1)
 
@@ -88,6 +88,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [floor](scalar/math.md#floor)
 - [format_string](scalar/string.md#format_string)
 - [from_utc_timestamp](scalar/time_and_date.md#from_utc_timestamp)
+- [get_json_object](scalar/json.md#get_json_object)
 - [getbit](scalar/math.md#getbit)
 - [greatest](scalar/math.md#greatest)
 - [hash](scalar/hashing.md#hash)
