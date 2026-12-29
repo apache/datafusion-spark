@@ -104,6 +104,7 @@ pub fn spark_rint(args: &[ArrayRef]) -> Result<ArrayRef> {
         Int8 | Int16 | Int32 | Int64 | UInt8 | UInt16 | UInt32 | UInt64 => {
             Ok(cast(array, &Float64)?)
         }
+        dt if dt.is_decimal() => spark_rint(&[cast(array, &Float64)?]),
         Float64 => {
             let array = array
                 .as_primitive::<Float64Type>()
@@ -129,6 +130,22 @@ pub fn spark_rint(args: &[ArrayRef]) -> Result<ArrayRef> {
 mod tests {
     use super::*;
     use arrow::array::Float64Array;
+
+    #[test]
+    fn test_rint_decimal_widths() -> Result<()> {
+        let input = Float64Array::from(vec![Some(2.5), Some(-3.5), None]);
+        let expected = Float64Array::from(vec![Some(2.0), Some(-4.0), None]);
+        for dt in [
+            DataType::Decimal32(9, 1),
+            DataType::Decimal64(18, 1),
+            DataType::Decimal128(38, 1),
+            DataType::Decimal256(39, 1),
+        ] {
+            let result = spark_rint(&[cast(&input, &dt)?])?;
+            assert_eq!(result.as_ref(), &expected, "{dt}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn test_rint_positive_decimals() {
