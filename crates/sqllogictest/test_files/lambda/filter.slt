@@ -1,0 +1,126 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
+# SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
+
+query ?
+SELECT filter(array(1, 2, 3), x -> x % 2 == 1);
+----
+[1, 3]
+
+# The second parameter is the index of the element, from 0.
+query ?
+SELECT filter(array(0, 2, 3), (x, i) -> x > i);
+----
+[2, 3]
+
+query ?
+SELECT filter(array(0, NULL, 2, 3, NULL), x -> x IS NOT NULL);
+----
+[0, 2, 3]
+
+# An element for which the function returns NULL is left out.
+query ?
+SELECT filter(array(1, NULL, -1), x -> x > 0);
+----
+[1]
+
+query ?
+SELECT filter(array(1, 2), x -> NULL);
+----
+[]
+
+query ??
+SELECT filter(array(1, 2), x -> true), filter(array(1, 2), x -> false);
+----
+[1, 2] []
+
+# NULL and empty arrays
+query ?
+SELECT filter(CAST(NULL AS ARRAY<INT>), x -> true);
+----
+NULL
+
+query ?
+SELECT filter(array(), x -> true);
+----
+[]
+
+# Columns. The index starts again in each row, and the function can use other columns.
+query ????
+SELECT filter(a, x -> x > 1), filter(a, (x, i) -> i = 1), filter(a, x -> x > id), filter(a, (e, pos) -> e > pos + id)
+FROM (VALUES
+    (1, array(1, 2, 3)),
+    (2, NULL),
+    (3, array()),
+    (0, array(4, NULL, 0, 5)),
+    (4, array(CAST(NULL AS INT)))
+) AS t(id, a)
+ORDER BY id;
+----
+[4, 5] [NULL] [4, 5] [4, 5]
+[2, 3] [2] [2, 3] []
+NULL NULL NULL NULL
+[] [] [] []
+[] [] [] []
+
+query ?
+SELECT filter(a, x -> keep) FROM (VALUES (1, true, array(1, 2)), (2, false, array(3)), (3, NULL, array(4)), (4, true, array(5, NULL))) AS t(id, keep, a) ORDER BY id;
+----
+[1, 2]
+[]
+[]
+[5, NULL]
+
+# Other element types
+query ?
+SELECT filter(s, X -> x LIKE 'a%') FROM (VALUES (array('ab', 'b', NULL, 'a')), (array('c'))) AS t(s);
+----
+[ab, a]
+[]
+
+query ?
+SELECT filter(array(named_struct('a', 1, 'b', 'x'), named_struct('a', 2, 'b', 'y')), s -> s['a'] = 2);
+----
+[{a: 2, b: y}]
+
+# A lambda function in a lambda function
+query ?
+SELECT filter(array(array(1, 2), array(3), array(0, 1)), a -> size(filter(a, x -> x > 1)) > 0);
+----
+[[1, 2], [3]]
+
+query ?
+SELECT filter(a, y -> size(filter(y, x -> x > id)) > 0)
+FROM (VALUES (1, array(array(1, 2), array(1), array(5))), (2, array(array(1, 2), array(1), array(5)))) AS t(id, a)
+ORDER BY id;
+----
+[[1, 2], [5]]
+[[5]]
+
+query I
+SELECT id FROM (VALUES (1, array(1, 2)), (2, array(3)), (3, NULL)) AS t(id, a) WHERE size(filter(a, x -> x > 2)) = 1;
+----
+2
+
+# Errors
+statement error DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE.*requires the "ARRAY" type.*"INT"
+SELECT filter(CAST(1 AS INT), x -> true);
+
+statement error DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE.*requires the "ARRAY" type.*"VOID"
+SELECT filter(NULL, x -> true);
+
+statement error DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE.*requires the "ARRAY" type
+SELECT filter(map(1, 2), x -> true);
+
+statement error DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE.*requires the "BOOLEAN" type
+SELECT filter(array(1, 2), x -> 1);
+
+statement error DATATYPE_MISMATCH\.UNEXPECTED_INPUT_TYPE.*requires the "BOOLEAN" type.*"STRING"
+SELECT filter(array(1, 2), x -> 'true');
+
+# More parameters than `filter` gives the function
+statement error
+SELECT filter(array(1, 2), (x, i, j) -> true);
+
+statement error
+SELECT filter(array(1, 2), (x, x) -> true);
