@@ -16,7 +16,6 @@ use datafusion_functions::utils::make_scalar_function;
 use datafusion_macros::user_doc;
 
 use crate::function::conversion::cast::{SparkCastOptions, spark_cast};
-use crate::{EvalMode, SparkTimeZone};
 
 use std::fmt::Write;
 use std::sync::Arc;
@@ -127,17 +126,7 @@ fn cast_timestamp_to_string(
     arg: ColumnarValue,
     config: &ConfigOptions,
 ) -> Result<ColumnarValue> {
-    let timezone = config
-        .execution
-        .time_zone
-        .as_ref()
-        .map_or("UTC", |tz| tz.as_str());
-    let options = SparkCastOptions::new(EvalMode::from_config(config));
-    let options = match SparkTimeZone::parse(timezone) {
-        Ok(timezone) => options.with_timezone(timezone),
-        Err(e) => options.without_timezone_because(e.to_string()),
-    };
-    spark_cast(arg, &DataType::Utf8, &options)
+    spark_cast(arg, &DataType::Utf8, &SparkCastOptions::from_config(config))
 }
 
 fn spark_quote_inner(arg: &[ArrayRef]) -> Result<ArrayRef> {
