@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: See the NOTICE file distributed with this work for additional information regarding copyright ownership
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
+use crate::function::error_utils::INVALID_INDEX_OF_ZERO_ERROR;
 use crate::function::functions_nested_utils::list_element_field;
 use std::sync::Arc;
 
@@ -253,9 +254,7 @@ struct Placement {
 
 fn place(pos: i32, len: usize, legacy: bool) -> Result<Placement> {
     if pos == 0 {
-        return exec_err!(
-            "[INVALID_INDEX_OF_ZERO] The index 0 is invalid. An index shall be either < 0 or > 0 (the first element has index 1). SQLSTATE: 22003"
-        );
+        return exec_err!("{INVALID_INDEX_OF_ZERO_ERROR}");
     }
     let n = len as i64;
     let pos = i64::from(pos);
