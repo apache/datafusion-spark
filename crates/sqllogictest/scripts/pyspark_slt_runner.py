@@ -302,6 +302,12 @@ _TOKEN_RE = re.compile(
 _COLUMN_RE = re.compile(r"column(\d+)", re.IGNORECASE)
 
 
+_TIMESTAMP_UNITS = {
+    "YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "DAYOFYEAR",
+    "HOUR", "MINUTE", "SECOND", "MILLISECOND", "MICROSECOND",
+}
+
+
 def _tokenize(sql: str) -> list[tuple[str, str]]:
     return [(m.lastgroup, m.group()) for m in _TOKEN_RE.finditer(sql)]
 
@@ -836,6 +842,14 @@ def translate(sql: str, time_zone: str = "UTC") -> str:
         if kind in ("space", "comment"):
             out.append(text)
             continue
+        # Spark SQL parses timestamp arithmetic units as keywords.
+        if (
+            kind == "string"
+            and calls and calls[-1] in ("TIMESTAMPADD", "TIMESTAMPDIFF")
+            and last and last[1] == "("
+            and text[1:-1].upper() in _TIMESTAMP_UNITS
+        ):
+            text = text[1:-1]
         if kind == "quoted" and text.startswith('"'):
             # DataFusion reads "x" as an identifier, and Spark as a string.
             text = "`" + text[1:-1].replace("`", "``") + "`"

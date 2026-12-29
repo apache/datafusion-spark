@@ -282,6 +282,35 @@ fn days_from_civil(year: i32, month: i32, day: i32) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
+// Spark DATE allows seven year digits, TIMESTAMP allows six. A time suffix requires a full date.
+pub(crate) fn parse_days(
+    s: &str,
+    with_time: bool,
+    max_year_digits: usize,
+) -> Option<i32> {
+    let sign = if s.starts_with('-') { -1 } else { 1 };
+    let mut parts = s.strip_prefix(['+', '-']).unwrap_or(s).split('-');
+    let year = parts.next()?;
+    if !(4..=max_year_digits).contains(&year.len())
+        || !year.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let year = sign * year.parse::<i32>().ok()?;
+    let mut component = || match parts.next() {
+        None if !with_time => Some(1),
+        Some(s) if s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit()) => {
+            s.parse().ok()
+        }
+        _ => None,
+    };
+    let (month, day) = (component()?, component()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    make_date(year, month, day, false).ok().flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
