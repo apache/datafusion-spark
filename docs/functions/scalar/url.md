@@ -14,9 +14,35 @@ Instead, edit the #[user_doc] attributes on the functions and run the script.
 
 Part of the [datafusion-spark function reference](../README.md).
 
+- [parse_url](#parse_url)
 - [try_url_decode](#try_url_decode)
 - [url_decode](#url_decode)
 - [url_encode](#url_encode)
+
+## `parse_url`
+
+Extracts a part from a URL string, such as the host, path, query, or authority. Ports above 65535 are accepted to match Apache Spark (`java.net.URI`) behavior, differing from the standard 16-bit port restriction. If the port is not a non-negative signed 32-bit integer, `HOST` and `USERINFO` return NULL while other valid components are preserved. For bracketed IPv6 hosts, non-numeric and signed ports are rejected as invalid URLs.
+
+```sql
+parse_url(url, partToExtract[, key])
+```
+
+### Arguments
+
+- **url**: URL string expression to parse.
+- **partToExtract**: The component to extract: 'HOST', 'PATH', 'QUERY', 'REF', 'PROTOCOL', 'FILE', 'AUTHORITY', or 'USERINFO'.
+- **key**: Optional key name when partToExtract is 'QUERY'. Extracts the specific parameter value.
+
+### Example
+
+```sql
+> SELECT parse_url('http://spark.apache.org:99999/path?query=1', 'HOST');
+spark.apache.org
+> SELECT parse_url('http://spark.apache.org:99999/path?query=1', 'AUTHORITY');
+spark.apache.org:99999
+> SELECT parse_url('http://spark.apache.org/path?query=1', 'QUERY', 'query');
+1
+```
 
 ## `try_url_decode`
 

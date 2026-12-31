@@ -26,7 +26,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [Hashing Functions](scalar/hashing.md) (4)
 - [Other Functions](scalar/other.md) (6)
 - [JSON Functions](scalar/json.md) (3)
-- [URL Functions](scalar/url.md) (3)
+- [URL Functions](scalar/url.md) (4)
 - [Variant Functions](scalar/variant.md) (1)
 
 ## Aggregate Functions
@@ -117,6 +117,7 @@ function differs from the DataFusion built-in of the same name, if there is one.
 - [nanvl](scalar/conditional.md#nanvl)
 - [negative](scalar/math.md#negative)
 - [next_day](scalar/time_and_date.md#next_day)
+- [parse_url](scalar/url.md#parse_url)
 - [positive](scalar/math.md#positive)
 - [pow](scalar/math.md#pow)
 - [power](scalar/math.md#power)
