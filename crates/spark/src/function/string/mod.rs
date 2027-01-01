@@ -77,7 +77,7 @@ pub mod expr_fn {
     ));
     export_functions!((
         concat,
-        "Concatenates multiple input strings into a single string. Returns NULL if any input is NULL.",
+        "Concatenates multiple input strings into a single string, or multiple input arrays into a single array. Returns NULL if any input is NULL.",
         args
     ));
     export_functions!((
