@@ -195,6 +195,11 @@ SELECT to_json(named_struct('x', CAST(1e10 AS FLOAT)));
 ----
 {"x":1.0E10}
 
+query T
+SELECT to_json(named_struct('d', CAST('4.9E-324' AS DOUBLE), 'f', CAST('1.4E-45' AS FLOAT)));
+----
+{"d":4.9E-324,"f":1.4E-45}
+
 # non-finite values are the strings NaN, Infinity and -Infinity
 query T
 SELECT to_json(named_struct('x', CAST('NaN' AS DOUBLE)));

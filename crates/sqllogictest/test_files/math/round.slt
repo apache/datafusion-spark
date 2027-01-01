@@ -538,6 +538,35 @@ SELECT round(CAST(9223372036854775807 AS bigint), -CAST(1 AS int));
 ----
 -9223372036854775806
 
+# round(bigint, -19) → 0 or ±10^19, which wraps as i64 → ∓8446744073709551616
+query IIII
+SELECT round(CAST(5000000000000000000 AS bigint), -19), round(CAST(4999999999999999999 AS bigint), -19),
+  round(CAST(-5000000000000000000 AS bigint), -19), round(CAST(-4999999999999999999 AS bigint), -19);
+----
+-8446744073709551616 0 8446744073709551616 0
+
+statement ok
+CREATE TABLE round_bigint (id int, v bigint) AS VALUES
+  (1, 9223372036854775807),
+  (2, 5000000000000000000),
+  (3, 4999999999999999999),
+  (4, -9223372036854775807 - 1),
+  (5, -5000000000000000000),
+  (6, -4999999999999999999),
+  (7, NULL);
+
+# At -20 every bigint is below half of the factor, so the result is 0
+query IIII rowsort
+SELECT id, round(v, -18), round(v, -19), round(v, -20) FROM round_bigint;
+----
+1 9000000000000000000 -8446744073709551616 0
+2 5000000000000000000 -8446744073709551616 0
+3 5000000000000000000 0 0
+4 -9000000000000000000 8446744073709551616 0
+5 -5000000000000000000 8446744073709551616 0
+6 -5000000000000000000 0 0
+7 NULL NULL NULL
+
 # -------------------------------------------------------------------
 # ANSI mode tests: overflow detection for integer rounding
 # -------------------------------------------------------------------
@@ -583,6 +612,35 @@ SELECT round(CAST(2.5 AS decimal(2,1)), CAST(0 AS int));
 query error DataFusion error: Execution error: Int64 overflow on round
 SELECT round(CAST(9223372036854775807 AS bigint), -CAST(1 AS int));
 
+# ANSI mode: ±10^19 overflows, but a bigint that rounds to 0 at -19 should still work
+query error DataFusion error: Execution error: Int64 overflow on round
+SELECT round(CAST(5000000000000000000 AS bigint), -19);
+
+query error DataFusion error: Execution error: Int64 overflow on round
+SELECT round(v, -19) FROM round_bigint WHERE id = 2;
+
+query error DataFusion error: Execution error: Int64 overflow on round
+SELECT round(v, -19) FROM round_bigint WHERE id = 5;
+
+query II rowsort
+SELECT id, round(v, -19) FROM round_bigint WHERE id IN (3, 6, 7);
+----
+3 0
+6 0
+7 NULL
+
+# ANSI mode: no bigint overflows at -20
+query II rowsort
+SELECT id, round(v, -20) FROM round_bigint;
+----
+1 0
+2 0
+3 0
+4 0
+5 0
+6 0
+7 NULL
+
 # ANSI mode: Int32 overflow should error
 query error DataFusion error: Execution error: Int32 overflow on round
 SELECT round(CAST(2147483647 AS int), -CAST(1 AS int));
@@ -598,6 +656,9 @@ SELECT round(CAST(127 AS TINYINT), -CAST(1 AS int));
 # Reset ANSI mode
 statement ok
 set datafusion.execution.enable_ansi_mode = false;
+
+statement ok
+DROP TABLE round_bigint;
 
 # -------------------------------------------------------------------
 # Negative tests: unsupported data types
