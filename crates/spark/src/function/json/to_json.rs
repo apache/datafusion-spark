@@ -3,7 +3,7 @@
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
 use crate::function::decimal_utils::java_big_decimal_text;
-use crate::function::float_utils::java_float_text;
+use crate::function::float_utils::{java_float_text, write_java_float_text};
 use std::fmt::LowerExp;
 use std::sync::Arc;
 
@@ -703,7 +703,7 @@ impl<N: SparkFloat> Encoder for SparkFloatEncoder<'_, N> {
                 out.extend_from_slice(text.as_bytes());
                 out.push(b'"');
             }
-            None => out.extend_from_slice(java_float_text(value).as_bytes()),
+            None => write_java_float_text(value, out),
         }
     }
 }

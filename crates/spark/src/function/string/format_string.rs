@@ -2371,7 +2371,8 @@ impl FloatBits for f64 {
 fn scientific_digits(abs: f64, precision: usize) -> (String, i32) {
     // `java_exp_form` prints the shortest round-trip digits as `d[.ddd]e<exp>`, `0e0` for zero.
     let formatted = java_exp_form(abs);
-    let (mantissa, exponent) = formatted.split_once('e').unwrap_or((&formatted, "0"));
+    let formatted = formatted.as_str();
+    let (mantissa, exponent) = formatted.split_once('e').unwrap_or((formatted, "0"));
     let mut exponent: i32 = exponent.parse().unwrap_or(0);
     let mut digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
 
