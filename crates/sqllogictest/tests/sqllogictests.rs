@@ -26,6 +26,9 @@
 //! `evaluate` (both by default). Pass `--complete` to rewrite the expected results in the
 //! matching files with the actual results instead of checking them. It runs only in
 //! `simplify` mode, so each file is rewritten once.
+//!
+//! Pass `--spark-planner` (or set `SPARK_SQL_PLANNER=1`) to plan queries with
+//! `datafusion-spark-sql` instead of DataFusion's SQL frontend.
 
 mod engine;
 
@@ -174,9 +177,14 @@ fn new_context(mode: Mode) -> SessionContext {
     SessionContext::new_with_state(builder.build())
 }
 
-async fn run_file(path: PathBuf, mode: Mode, complete: bool) -> Result<(), String> {
-    let mut runner = sqllogictest::Runner::new(|| async {
-        Ok(SparkDataFusion::new(new_context(mode)))
+async fn run_file(
+    path: PathBuf,
+    mode: Mode,
+    complete: bool,
+    spark_planner: bool,
+) -> Result<(), String> {
+    let mut runner = sqllogictest::Runner::new(move || async move {
+        Ok(SparkDataFusion::new(new_context(mode)).with_spark_planner(spark_planner))
     });
     runner.add_label(mode.label());
     if complete {
@@ -204,6 +212,8 @@ async fn run_file(path: PathBuf, mode: Mode, complete: bool) -> Result<(), Strin
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let complete = args.iter().any(|arg| arg == "--complete");
+    let spark_planner = args.iter().any(|arg| arg == "--spark-planner")
+        || std::env::var("SPARK_SQL_PLANNER").is_ok_and(|v| !v.is_empty() && v != "0");
     let modes: Vec<Mode> = match args.iter().find_map(|arg| arg.strip_prefix("--mode=")) {
         None if complete => vec![Mode::Simplify],
         None => Mode::ALL.to_vec(),
@@ -236,7 +246,8 @@ async fn main() -> ExitCode {
             continue;
         }
         for &mode in &modes {
-            let task = tokio::spawn(run_file(path.clone(), mode, complete));
+            let task =
+                tokio::spawn(run_file(path.clone(), mode, complete, spark_planner));
             handles.push((relative.clone(), mode, task));
         }
     }
