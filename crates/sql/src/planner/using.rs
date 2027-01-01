@@ -92,23 +92,42 @@ pub(crate) fn key_qualifier(
     TableReference::full(source, relations, KEY_TABLE)
 }
 
-/// True if the visible key with this qualifier is the key of the relation
-/// that `matches` accepts, and is thus part of `t.*` for that `t`.
-pub(crate) fn is_key_of<'s>(
-    qualifier: Option<&TableReference>,
+/// The fields of `t.*`, where `matches` accepts the qualifier of `t`. As in
+/// Spark, `t` keeps its key columns. The ones that are not the visible key
+/// come first, and a visible key that is the key of `t` stands for it.
+pub(crate) fn relation_fields<'s>(
     schema: &'s DFSchema,
     matches: impl Fn(Option<&'s TableReference>) -> bool,
-) -> bool {
-    let Some(source) = qualifier
-        .filter(|q| hidden_relations(Some(q)).is_some())
-        .and_then(|q| q.catalog())
-        .filter(|source| !source.is_empty())
-    else {
-        return false;
-    };
-    schema
-        .iter()
-        .any(|(q, _)| q.is_some_and(|q| quoted(q) == source) && matches(q))
+) -> Vec<QualifiedField<'s>> {
+    let mut fields = vec![];
+    let mut sources = vec![];
+    for (key_qualifier, key) in schema.iter() {
+        let Some(hidden) = hidden_relations(key_qualifier) else {
+            continue;
+        };
+        let source = key_source(key_qualifier);
+        for (qualifier, field) in schema.iter() {
+            let Some(relation) = qualifier.filter(|q| {
+                !is_internal(q)
+                    && matches(qualifier)
+                    && field.name().eq_ignore_ascii_case(key.name())
+            }) else {
+                continue;
+            };
+            let relation = quoted(relation);
+            if relation == source {
+                sources.push((key_qualifier, key));
+            } else if hidden.contains(&format!(";{relation};")) {
+                fields.push((qualifier, field));
+            }
+        }
+    }
+    fields.extend(
+        visible_fields(schema)
+            .into_iter()
+            .filter(|field| matches(field.0) || sources.contains(field)),
+    );
+    fields
 }
 
 /// The parts of a name, each in quotes, so that no name can be mistaken for

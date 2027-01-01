@@ -20,7 +20,13 @@ edition = { workspace = true }
 all-features = true
 
 [features]
-default = []
+default = ["recursive_protection"]
+# Grows the stack for deeply nested queries, as in DataFusion.
+recursive_protection = [
+    "datafusion-common/recursive_protection",
+    "datafusion-expr/recursive_protection",
+    "dep:recursive",
+]
 # `SessionContext` integration (`SparkSqlContext`).
 core = ["datafusion"]
 
@@ -37,6 +43,7 @@ datafusion-common = { workspace = true }
 # `sql` gives `ExprPlanner::plan_binary_op` its operator type
 datafusion-expr = { workspace = true, features = ["sql"] }
 log = { workspace = true }
+recursive = { version = "0.1.1", optional = true }
 
 [dev-dependencies]
 datafusion = { workspace = true, default-features = true }

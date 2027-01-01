@@ -63,7 +63,7 @@ impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
             ast::DataType::Binary => DataType::Binary,
             ast::DataType::Date => DataType::Date32,
             ast::DataType::Timestamp | ast::DataType::TimestampLtz => {
-                DataType::Timestamp(TimeUnit::Microsecond, self.session_time_zone())
+                DataType::Timestamp(TimeUnit::Microsecond, Some(self.session_time_zone()))
             }
             ast::DataType::TimestampNtz => {
                 DataType::Timestamp(TimeUnit::Microsecond, None)
@@ -116,13 +116,15 @@ impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
         })
     }
 
-    /// The session time zone for `TIMESTAMP`, or `None` when it is not set.
-    pub(crate) fn session_time_zone(&self) -> Option<Arc<str>> {
+    /// The session time zone for `TIMESTAMP`. The functions in
+    /// `datafusion-spark` also use UTC when it is not set.
+    pub(crate) fn session_time_zone(&self) -> Arc<str> {
         self.context
             .options()
             .execution
             .time_zone
             .as_ref()
-            .map(|tz| Arc::from(tz.as_str()))
+            .map_or("UTC", |tz| tz.as_str())
+            .into()
     }
 }

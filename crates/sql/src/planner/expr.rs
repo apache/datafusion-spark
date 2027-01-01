@@ -4,9 +4,10 @@
 
 //! Expressions.
 
+use std::cell::OnceCell;
 use std::sync::Arc;
 
-use arrow::datatypes::{DataType, FieldRef};
+use arrow::datatypes::{DataType, FieldRef, IntervalMonthDayNano, TimeUnit};
 use datafusion_common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion_common::{
     Column, DFSchema, Result, ScalarValue, Spans, internal_datafusion_err, internal_err,
@@ -23,6 +24,7 @@ use datafusion_expr::planner::{
     RawWindowExpr,
 };
 use datafusion_expr::sqlparser::ast::BinaryOperator;
+use datafusion_expr::type_coercion::binary::BinaryTypeCoercer;
 use datafusion_expr::type_coercion::functions::value_fields_with_higher_order_udf;
 use datafusion_expr::utils::COUNT_STAR_EXPANSION;
 use datafusion_expr::{
@@ -33,9 +35,9 @@ use datafusion_expr::{
 
 use super::coercion::{
     unify_rows, value_type, widen_decimal_float, widen_function_arguments,
-    widen_in_subquery,
+    widen_in_subquery, widen_pair,
 };
-use super::using::{QualifiedField, is_internal, is_key_of, visible_fields};
+use super::using::{QualifiedField, is_internal, relation_fields, visible_fields};
 use super::utils::{
     Lookup, column_expr, lookup_column, qualifier_matches, select_output,
 };
@@ -111,6 +113,7 @@ impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
         Ok(expr)
     }
 
+    #[cfg_attr(feature = "recursive_protection", recursive::recursive)]
     fn plan_expr_inner(
         &self,
         expr: &ast::Expr,
@@ -136,21 +139,14 @@ impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
                 Ok(Expr::Placeholder(Placeholder::new_with_field(id, None)))
             }
             ast::Expr::Unary { op, expr } => self.plan_unary(*op, expr, schema, ctx),
-            ast::Expr::Binary { left, op, right } => {
-                let left = self.plan_expr_inner(left, schema, ctx)?;
-                let right = self.plan_expr_inner(right, schema, ctx)?;
-                self.plan_binary(left, *op, right, schema)
-            }
+            ast::Expr::Binary { .. } => self.plan_binary_chain(expr, schema, ctx),
             ast::Expr::Nested(expr) => self.plan_expr_inner(expr, schema, ctx),
             ast::Expr::Row(items) => {
                 let fields = items
                     .iter()
                     .enumerate()
                     .map(|(i, (expr, alias))| {
-                        let name = match alias {
-                            Some(alias) => alias.value.clone(),
-                            None => format!("col{}", i + 1),
-                        };
+                        let name = struct_field_name(expr, alias.as_ref(), i);
                         Ok((name, self.plan_expr_inner(expr, schema, ctx)?))
                     })
                     .collect::<Result<Vec<_>>>()?;
@@ -184,12 +180,9 @@ impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
                 } else {
                     Operator::IsDistinctFrom
                 };
-                Ok(widened_binary(
-                    self.plan_expr_inner(left, schema, ctx)?,
-                    op,
-                    self.plan_expr_inner(right, schema, ctx)?,
-                    schema,
-                ))
+                let [left, right] =
+                    self.plan_compared([&**left, &**right], schema, ctx)?;
+                Ok(widened_binary(left, op, right, schema))
             }
             ast::Expr::Between {
                 expr,
@@ -197,14 +190,12 @@ impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
                 low,
                 high,
             } => {
-                let operands = vec![
-                    self.plan_expr_inner(expr, schema, ctx)?,
-                    self.plan_expr_inner(low, schema, ctx)?,
-                    self.plan_expr_inner(high, schema, ctx)?,
-                ];
-                let [expr, low, high]: [Expr; 3] = widen_decimal_float(operands, schema)
-                    .try_into()
-                    .expect("three operands");
+                let operands =
+                    self.plan_compared([&**expr, &**low, &**high], schema, ctx)?;
+                let [expr, low, high]: [Expr; 3] =
+                    widen_decimal_float(operands.to_vec(), schema)
+                        .try_into()
+                        .expect("three operands");
                 Ok(Expr::Between(Between::new(
                     Box::new(expr),
                     *negated,
@@ -283,13 +274,13 @@ impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
             } => {
                 let operand = operand
                     .as_ref()
-                    .map(|e| self.plan_expr_inner(e, schema, ctx).map(Box::new))
+                    .map(|e| self.plan_comparand(e, schema, ctx).map(Box::new))
                     .transpose()?;
                 let when_then = conditions
                     .iter()
                     .map(|(when, then)| {
                         Ok((
-                            Box::new(self.plan_expr_inner(when, schema, ctx)?),
+                            Box::new(self.plan_comparand(when, schema, ctx)?),
                             Box::new(self.plan_expr_inner(then, schema, ctx)?),
                         ))
                     })
@@ -492,16 +483,81 @@ impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
         }
     }
 
+    /// Plans a chain of operators such as `a + b + c` from its first operand
+    /// up, carrying the type of each result to the next operator. Computing a
+    /// type walks the whole operand, which would be quadratic.
+    fn plan_binary_chain(
+        &self,
+        expr: &ast::Expr,
+        schema: &DFSchema,
+        ctx: &mut PlannerContext,
+    ) -> Result<Expr> {
+        let mut operations = vec![];
+        let mut first = expr;
+        while let ast::Expr::Binary { left, op, right } = first {
+            operations.push((*op, right.as_ref()));
+            first = left;
+        }
+        let mut operations = operations.into_iter().rev();
+        let Some((op, second)) = operations.next() else {
+            return internal_err!("{expr} is not a binary expression");
+        };
+        let [left, right] = self.plan_compared([first, second], schema, ctx)?;
+        let mut left = Operand::new(left, first);
+        left = self.plan_binary(left, op, Operand::new(right, second), schema)?;
+        for (op, right) in operations {
+            let right = Operand::new(self.plan_expr_inner(right, schema, ctx)?, right);
+            left = self.plan_binary(left, op, right, schema)?;
+        }
+        Ok(left.expr)
+    }
+
+    /// Plans an operand of a comparison. Spark compares structs by position,
+    /// but DataFusion matches their fields by name if both have the same names,
+    /// so a row such as `(b, a)` does not use the names of its columns here.
+    fn plan_comparand(
+        &self,
+        operand: &ast::Expr,
+        schema: &DFSchema,
+        ctx: &mut PlannerContext,
+    ) -> Result<Expr> {
+        match as_row(operand) {
+            Some(row) => {
+                let values = self.plan_row_fields(row, schema, ctx)?;
+                self.positional_struct(values)
+            }
+            None => self.plan_expr_inner(operand, schema, ctx),
+        }
+    }
+
+    /// Applies [`Self::plan_comparand`] to each operand.
+    fn plan_compared<const N: usize>(
+        &self,
+        operands: [&ast::Expr; N],
+        schema: &DFSchema,
+        ctx: &mut PlannerContext,
+    ) -> Result<[Expr; N]> {
+        let planned = operands
+            .into_iter()
+            .map(|operand| self.plan_comparand(operand, schema, ctx))
+            .collect::<Result<Vec<_>>>()?;
+        <[Expr; N]>::try_from(planned)
+            .map_err(|_| internal_datafusion_err!("wrong number of operands"))
+    }
+
     fn plan_binary(
         &self,
-        left: Expr,
+        left: Operand,
         op: BinaryOp,
-        right: Expr,
+        right: Operand,
         schema: &DFSchema,
-    ) -> Result<Expr> {
+    ) -> Result<Operand> {
         let (left, right) = match self.plan_arithmetic(left, op, right, schema)? {
-            PlannerResult::Planned(expr) => return Ok(expr),
+            PlannerResult::Planned(expr) => return Ok(Operand::from(expr)),
             PlannerResult::Original(operands) => operands,
+        };
+        let integral = |operand: &Operand| {
+            operand.data_type(schema).is_some_and(DataType::is_integer)
         };
         let operator = match op {
             BinaryOp::Plus => Operator::Plus,
@@ -509,34 +565,35 @@ impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
             BinaryOp::Multiply => Operator::Multiply,
             BinaryOp::Divide => {
                 // Spark's `/` on integers is fractional division.
-                let integral =
-                    |e: &Expr| e.get_type(schema).is_ok_and(|t| t.is_integer());
                 if integral(&left) && integral(&right) {
-                    return Ok(binary(
-                        cast(left, DataType::Float64),
+                    return Ok(Operand::from(binary(
+                        cast(left.expr, DataType::Float64),
                         Operator::Divide,
-                        cast(right, DataType::Float64),
-                    ));
+                        cast(right.expr, DataType::Float64),
+                    )));
                 }
                 Operator::Divide
             }
             BinaryOp::IntegerDivide => {
-                let integral =
-                    |e: &Expr| e.get_type(schema).is_ok_and(|t| t.is_integer());
                 if integral(&left) && integral(&right) {
-                    return Ok(binary(
-                        cast(left, DataType::Int64),
+                    return Ok(Operand::from(binary(
+                        cast(left.expr, DataType::Int64),
                         Operator::Divide,
-                        cast(right, DataType::Int64),
-                    ));
+                        cast(right.expr, DataType::Int64),
+                    )));
                 }
-                return Ok(cast(binary(left, Operator::Divide, right), DataType::Int64));
+                return Ok(Operand::from(cast(
+                    binary(left.expr, Operator::Divide, right.expr),
+                    DataType::Int64,
+                )));
             }
             BinaryOp::Modulo => Operator::Modulo,
             BinaryOp::StringConcat => {
-                return Ok(self
-                    .call_function("concat", vec![left.clone(), right.clone()])
-                    .unwrap_or_else(|| binary(left, Operator::StringConcat, right)));
+                let (left, right) = (left.expr, right.expr);
+                return Ok(Operand::from(
+                    self.call_function("concat", vec![left.clone(), right.clone()])
+                        .unwrap_or_else(|| binary(left, Operator::StringConcat, right)),
+                ));
             }
             BinaryOp::Eq => Operator::Eq,
             BinaryOp::NotEq => Operator::NotEq,
@@ -560,43 +617,41 @@ impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
                     }
                     _ => ("shiftrightunsigned", None),
                 };
+                let (left, right) = (left.expr, right.expr);
                 if let Some(expr) =
                     self.call_function(name, vec![left.clone(), right.clone()])
                 {
-                    return Ok(expr);
+                    return Ok(Operand::from(expr));
                 }
                 return match fallback {
-                    Some(operator) => Ok(binary(left, operator, right)),
+                    Some(operator) => Ok(Operand::from(binary(left, operator, right))),
                     None => plan_err!("`>>>` requires the shiftrightunsigned function"),
                 };
             }
         };
-        if operator.is_numerical_operators()
-            || matches!(
-                operator,
-                Operator::Eq
-                    | Operator::NotEq
-                    | Operator::Lt
-                    | Operator::LtEq
-                    | Operator::Gt
-                    | Operator::GtEq
-                    | Operator::IsNotDistinctFrom
-            )
-        {
-            return Ok(widened_binary(left, operator, right, schema));
-        }
-        Ok(binary(left, operator, right))
+        // The operands of arithmetic are widened already.
+        let (left, right) = match op {
+            BinaryOp::Eq
+            | BinaryOp::NotEq
+            | BinaryOp::Lt
+            | BinaryOp::LtEq
+            | BinaryOp::Gt
+            | BinaryOp::GtEq
+            | BinaryOp::NullSafeEq => widen_operands(left, right, schema),
+            _ => (left, right),
+        };
+        Ok(Operand::binary(left, operator, right, schema))
     }
 
     /// Offers arithmetic to the session's `ExprPlanner`s, as DataFusion's SQL
     /// planner does, so that they can plan it with Spark's functions.
     fn plan_arithmetic(
         &self,
-        left: Expr,
+        left: Operand,
         op: BinaryOp,
-        right: Expr,
+        right: Operand,
         schema: &DFSchema,
-    ) -> Result<PlannerResult<(Expr, Expr)>> {
+    ) -> Result<PlannerResult<(Operand, Operand)>> {
         let op = match op {
             BinaryOp::Plus => BinaryOperator::Plus,
             BinaryOp::Minus => BinaryOperator::Minus,
@@ -606,20 +661,127 @@ impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
             _ => return Ok(PlannerResult::Original((left, right))),
         };
         // The planners need the types, which a parameter may not have yet.
-        if left.get_type(schema).is_err() || right.get_type(schema).is_err() {
+        if left.data_type(schema).is_none() || right.data_type(schema).is_none() {
             return Ok(PlannerResult::Original((left, right)));
         }
-        let [left, right]: [Expr; 2] = widen_decimal_float(vec![left, right], schema)
-            .try_into()
-            .expect("two operands");
-        let mut raw = RawBinaryExpr { op, left, right };
+        let (left, right) = widen_operands(left, right, schema);
+        let (left, right) = match self.plan_datetime(left, &op, right, schema)? {
+            PlannerResult::Planned(operand) => {
+                return Ok(PlannerResult::Planned(operand));
+            }
+            PlannerResult::Original(operands) => operands,
+        };
+        let types = (left.data_type, right.data_type);
+        let mut raw = RawBinaryExpr {
+            op,
+            left: left.expr,
+            right: right.expr,
+        };
         for planner in self.context.get_expr_planners() {
             match planner.plan_binary_op(raw, schema)? {
-                PlannerResult::Planned(expr) => return Ok(PlannerResult::Planned(expr)),
+                PlannerResult::Planned(expr) => {
+                    return Ok(PlannerResult::Planned(expr));
+                }
                 PlannerResult::Original(original) => raw = original,
             }
         }
-        Ok(PlannerResult::Original((raw.left, raw.right)))
+        let operand = |expr, data_type| Operand {
+            expr,
+            data_type,
+            is_day_interval: None,
+        };
+        Ok(PlannerResult::Original((
+            operand(raw.left, types.0),
+            operand(raw.right, types.1),
+        )))
+    }
+
+    /// Plans the additions and subtractions of dates, timestamps and day-time
+    /// intervals where DataFusion's result differs from Spark's.
+    fn plan_datetime(
+        &self,
+        left: Operand,
+        op: &BinaryOperator,
+        right: Operand,
+        schema: &DFSchema,
+    ) -> Result<PlannerResult<(Operand, Operand)>> {
+        use DataType::{Date32, Duration, Timestamp};
+        let operator = match op {
+            BinaryOperator::Plus => Operator::Plus,
+            BinaryOperator::Minus => Operator::Minus,
+            _ => return Ok(PlannerResult::Original((left, right))),
+        };
+        let types = (left.data_type(schema), right.data_type(schema));
+        let (datetime, interval) = match types {
+            (Some(Date32), Some(Date32)) if operator == Operator::Minus => {
+                // An interval in Spark, and a number of days in DataFusion.
+                let timestamp = |e| cast(e, Timestamp(TimeUnit::Microsecond, None));
+                return Ok(PlannerResult::Planned(binary(
+                    timestamp(left.expr),
+                    operator,
+                    timestamp(right.expr),
+                )));
+            }
+            (Some(Date32 | Timestamp(_, Some(_))), Some(Duration(_))) => (left, right),
+            (Some(Duration(_)), Some(Date32 | Timestamp(_, Some(_))))
+                if operator == Operator::Plus =>
+            {
+                (right, left)
+            }
+            _ => return Ok(PlannerResult::Original((left, right))),
+        };
+        let literal = match &interval.expr {
+            Expr::Literal(ScalarValue::DurationMicrosecond(Some(micros)), _) => {
+                Some(*micros)
+            }
+            _ => None,
+        };
+        let mut start = datetime.expr.clone();
+        let mut time_zone = self.session_time_zone();
+        match (
+            datetime.data_type(schema),
+            interval.is_day_interval,
+            literal,
+        ) {
+            (Some(Timestamp(_, Some(tz))), ..) => time_zone = Arc::clone(tz),
+            (_, Some(true), Some(micros)) => {
+                let days = i32::try_from(micros / literal::MICROS_PER_DAY as i64)
+                    .map_err(|_| plan_datafusion_err!("Interval is out of range"))?;
+                return Ok(PlannerResult::Planned(binary(
+                    datetime.expr,
+                    operator,
+                    lit(days),
+                )));
+            }
+            (_, Some(false), Some(_)) => {
+                let timestamp =
+                    Timestamp(TimeUnit::Microsecond, Some(Arc::clone(&time_zone)));
+                start = cast(start, timestamp);
+            }
+            _ => {
+                return not_impl_err!(
+                    "Adding a day-time interval that is not a literal to a DATE is not supported"
+                );
+            }
+        }
+        // Spark adds whole days in local time, which are not all 24 hours long.
+        let interval = match literal {
+            Some(micros) => {
+                let day = literal::MICROS_PER_DAY as i64;
+                let days = i32::try_from(micros / day)
+                    .map_err(|_| plan_datafusion_err!("Interval is out of range"))?;
+                lit(ScalarValue::IntervalMonthDayNano(Some(
+                    IntervalMonthDayNano::new(0, days, micros % day * 1_000),
+                )))
+            }
+            None if has_fixed_offset(&time_zone) => interval.expr,
+            None => {
+                return not_impl_err!(
+                    "Adding a day-time interval that is not a literal to a TIMESTAMP is not supported in the time zone {time_zone}"
+                );
+            }
+        };
+        Ok(PlannerResult::Planned(binary(start, operator, interval)))
     }
 
     fn plan_in_list(
@@ -649,12 +811,7 @@ impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
             // The names of the fields do not matter.
             let mut structs = unify_rows(rows, schema)
                 .into_iter()
-                .map(|row| {
-                    let fields = row.into_iter().enumerate();
-                    self.named_struct(
-                        fields.map(|(i, e)| (format!("col{}", i + 1), e)).collect(),
-                    )
-                })
+                .map(|row| self.positional_struct(row))
                 .collect::<Result<Vec<_>>>()?;
             let list = structs.split_off(1);
             let expr = structs.pop().expect("the tested row");
@@ -765,11 +922,7 @@ impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
             match item {
                 ast::SelectItem::Expr { expr, alias } => {
                     let planned = self.plan_expr_inner(expr, schema, ctx)?;
-                    let name = match (alias, &planned) {
-                        (Some(alias), _) => alias.value.clone(),
-                        (None, Expr::Column(c)) => c.name.clone(),
-                        _ => format!("col{}", fields.len() + 1),
-                    };
+                    let name = struct_field_name(expr, alias.as_ref(), fields.len());
                     fields.push((name, planned));
                 }
                 ast::SelectItem::Wildcard(wildcard) => {
@@ -800,20 +953,19 @@ impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
             return Ok(visible_fields(schema));
         };
         let parts: Vec<String> = qualifier.0.iter().map(|p| p.value.clone()).collect();
-        // The visible key of a `USING` join is among the columns of its
-        // relation, in front of the others, as in Spark. The key columns of
-        // the other side are not part of the star.
-        let matches = |q| qualifier_matches(q, &parts);
-        let fields: Vec<_> = visible_fields(schema)
-            .into_iter()
-            .filter(|(q, _)| matches(*q) || is_key_of(*q, schema, matches))
-            .collect();
+        let fields = relation_fields(schema, |q| qualifier_matches(q, &parts));
         if fields.is_empty() {
             return plan_err!(
                 "Cannot expand {qualifier}.*: no relation named {qualifier}"
             );
         }
         Ok(fields)
+    }
+
+    /// A struct whose fields are named `col1`, `col2`, ...
+    fn positional_struct(&self, values: Vec<Expr>) -> Result<Expr> {
+        let fields = values.into_iter().enumerate();
+        self.named_struct(fields.map(|(i, e)| (format!("col{}", i + 1), e)).collect())
     }
 
     fn named_struct(&self, fields: Vec<(String, Expr)>) -> Result<Expr> {
@@ -1756,6 +1908,119 @@ fn as_row(expr: &ast::Expr) -> Option<&[(ast::Expr, Option<Ident>)]> {
         ast::Expr::Nested(inner) => as_row(inner),
         _ => None,
     }
+}
+
+/// The name of a field of `(a, b)` or `struct(a, b)`, as Spark's
+/// `CreateStruct` picks it: the alias, the last part of a name as written, or
+/// `colN`.
+fn struct_field_name(expr: &ast::Expr, alias: Option<&Ident>, position: usize) -> String {
+    fn own_name(expr: &ast::Expr) -> Option<&str> {
+        match expr {
+            ast::Expr::Identifier(name) | ast::Expr::Field { field: name, .. } => {
+                Some(&name.value)
+            }
+            ast::Expr::CompoundIdentifier(parts) => parts.last().map(|p| &*p.value),
+            ast::Expr::Subscript { index, .. } => match index.as_ref() {
+                ast::Expr::Literal(Literal::String(key)) => Some(key),
+                _ => None,
+            },
+            ast::Expr::Nested(expr) => own_name(expr),
+            _ => None,
+        }
+    }
+    alias
+        .map(|alias| &*alias.value)
+        .or_else(|| own_name(expr))
+        .map_or_else(|| format!("col{}", position + 1), str::to_string)
+}
+
+/// An operand of a binary operator.
+struct Operand {
+    expr: Expr,
+    /// The type, once something has asked for it.
+    data_type: OnceCell<Option<DataType>>,
+    /// See [`literal::is_day_interval`].
+    is_day_interval: Option<bool>,
+}
+
+impl From<Expr> for Operand {
+    fn from(expr: Expr) -> Self {
+        Self {
+            expr,
+            data_type: OnceCell::new(),
+            is_day_interval: None,
+        }
+    }
+}
+
+impl Operand {
+    fn new(expr: Expr, source: &ast::Expr) -> Self {
+        Self {
+            is_day_interval: literal::is_day_interval(source),
+            ..Self::from(expr)
+        }
+    }
+
+    /// `left op right`, with the type that [`ExprSchemable::get_type`] gives it.
+    fn binary(left: Self, op: Operator, right: Self, schema: &DFSchema) -> Self {
+        let data_type = left
+            .data_type(schema)
+            .zip(right.data_type(schema))
+            .and_then(|(left, right)| {
+                BinaryTypeCoercer::new(left, &op, right)
+                    .get_result_type()
+                    .ok()
+            });
+        Self {
+            data_type: OnceCell::from(data_type),
+            ..Self::from(binary(left.expr, op, right.expr))
+        }
+    }
+
+    /// The type, or `None` if it cannot be computed yet.
+    fn data_type(&self, schema: &DFSchema) -> Option<&DataType> {
+        self.data_type
+            .get_or_init(|| self.expr.get_type(schema).ok())
+            .as_ref()
+    }
+
+    fn cast_to(self, to: DataType, schema: &DFSchema) -> Self {
+        if self.data_type(schema) == Some(&to) {
+            return self;
+        }
+        Self {
+            expr: cast(self.expr, to.clone()),
+            data_type: OnceCell::from(Some(to)),
+            is_day_interval: None,
+        }
+    }
+}
+
+/// Casts two operands as [`widen_decimal_float`] does.
+fn widen_operands(
+    left: Operand,
+    right: Operand,
+    schema: &DFSchema,
+) -> (Operand, Operand) {
+    let Some((left_type, right_type)) = left
+        .data_type(schema)
+        .zip(right.data_type(schema))
+        .map(|(l, r)| widen_pair(l, r))
+    else {
+        return (left, right);
+    };
+    (
+        left.cast_to(left_type, schema),
+        right.cast_to(right_type, schema),
+    )
+}
+
+/// Whether every day in `time_zone` is 24 hours long.
+fn has_fixed_offset(time_zone: &str) -> bool {
+    time_zone.starts_with(['+', '-'])
+        || ["UTC", "GMT", "Z", "Etc/UTC"]
+            .iter()
+            .any(|utc| time_zone.eq_ignore_ascii_case(utc))
 }
 
 fn binary(left: Expr, op: Operator, right: Expr) -> Expr {

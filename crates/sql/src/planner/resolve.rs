@@ -166,6 +166,7 @@ impl Visitor<'_> {
         }
     }
 
+    #[cfg_attr(feature = "recursive_protection", recursive::recursive)]
     fn set_expr(&mut self, body: &SetExpr) {
         match body {
             SetExpr::Select(select) => self.select(select),
@@ -280,6 +281,7 @@ impl Visitor<'_> {
     }
 
     /// Visits the subqueries in an expression.
+    #[cfg_attr(feature = "recursive_protection", recursive::recursive)]
     fn expr(&mut self, expr: &Expr) {
         match expr {
             Expr::Exists(query) | Expr::Subquery(query) => self.query(query),

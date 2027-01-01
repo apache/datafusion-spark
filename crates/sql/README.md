@@ -9,8 +9,9 @@ SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one
 A [Spark SQL] parser and logical planner for [Apache DataFusion].
 
 `datafusion-spark-sql` parses Spark SQL into its own AST and plans that AST into a DataFusion
-`LogicalPlan` with Spark's semantics. It depends on neither `sqlparser-rs` nor DataFusion's SQL
-planner, so Spark syntax and semantics can be added here without changes to either.
+`LogicalPlan` with Spark's semantics. It uses neither the `sqlparser-rs` parser nor DataFusion's SQL
+planner, so Spark syntax and semantics can be added here without changes to either. `sqlparser` is
+still compiled as a dependency of `datafusion-expr`, whose `ExprPlanner` takes its operator type.
 
 ```rust
 use datafusion_spark_sql::parser::parse_sql;

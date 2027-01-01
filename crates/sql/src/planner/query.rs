@@ -13,6 +13,7 @@
 
 use std::sync::Arc;
 
+use arrow::datatypes::DataType;
 use datafusion_common::tree_node::{Transformed, TransformedResult, TreeNode};
 use datafusion_common::{
     Column, DFSchema, Result, ScalarValue, TableReference, not_impl_err, plan_err,
@@ -127,6 +128,7 @@ impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
         end_key_scope(project_visible(plan)?)
     }
 
+    #[cfg_attr(feature = "recursive_protection", recursive::recursive)]
     pub(crate) fn plan_set_expr(
         &self,
         body: &SetExpr,
@@ -929,6 +931,35 @@ fn check_grouping_sets(count: usize) -> Result<()> {
     Ok(())
 }
 
+/// Whether structs in two types, at any depth, name their fields differently.
+/// Spark combines such structs by position. DataFusion matches the fields by
+/// name where it can, which swaps the values of `(a, b)` and `(b, a)`.
+fn struct_names_differ(left: &DataType, right: &DataType) -> bool {
+    match (left, right) {
+        (DataType::Struct(left), DataType::Struct(right)) => {
+            left.len() == right.len()
+                && left.iter().zip(right).any(|(l, r)| {
+                    l.name() != r.name()
+                        || struct_names_differ(l.data_type(), r.data_type())
+                })
+        }
+        (DataType::List(left), DataType::List(right)) => {
+            struct_names_differ(left.data_type(), right.data_type())
+        }
+        (DataType::Map(left, _), DataType::Map(right, _)) => {
+            match (left.data_type(), right.data_type()) {
+                // The names of the entries themselves do not matter.
+                (DataType::Struct(left), DataType::Struct(right)) => left
+                    .iter()
+                    .zip(right)
+                    .any(|(l, r)| struct_names_differ(l.data_type(), r.data_type())),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 fn set_operation(
     left: LogicalPlan,
     op: SetOperator,
@@ -944,6 +975,16 @@ fn set_operation(
             _ => "EXCEPT",
         };
         return not_impl_err!("{name} ALL is not supported");
+    }
+    let columns = left.schema().fields().iter().zip(right.schema().fields());
+    for (l, r) in columns {
+        if struct_names_differ(l.data_type(), r.data_type()) {
+            return not_impl_err!(
+                "{op:?} of structs with different field names is not supported: {} and {}",
+                l.data_type(),
+                r.data_type()
+            );
+        }
     }
     let (left, right) = super::coercion::widen_set_operation_inputs(left, right)?;
     match op {
@@ -981,6 +1022,7 @@ fn negate(negated: bool, name: String) -> String {
 }
 
 /// The name Spark gives an unaliased select-list expression, approximately.
+#[cfg_attr(feature = "recursive_protection", recursive::recursive)]
 fn column_name(expr: &ast::Expr) -> String {
     use ast::{BinaryOp, CastKind, Expr, IsTest, UnaryOp};
     match expr {

@@ -25,7 +25,7 @@ use crate::ast::{self, IntervalUnit, Literal, NumberSuffix, UnaryOp};
 
 const MAX_DECIMAL_PRECISION: i64 = 38;
 const MICROS_PER_SECOND: i128 = 1_000_000;
-const MICROS_PER_DAY: i128 = 86_400 * MICROS_PER_SECOND;
+pub(crate) const MICROS_PER_DAY: i128 = 86_400 * MICROS_PER_SECOND;
 
 /// The value of a numeric literal. `negative` applies a leading minus sign,
 /// so that `-2147483648` is an `INT` as in Spark.
@@ -320,6 +320,30 @@ fn interval_value_text(expr: &ast::Expr) -> Result<String> {
             })
         }
         _ => plan_err!("Invalid interval value {expr}"),
+    }
+}
+
+/// Whether an interval literal is an `INTERVAL DAY`, with no smaller fields.
+/// The Arrow type does not say, and Spark adds only these to a `DATE` without
+/// making it a `TIMESTAMP`. `None` if `expr` is not an interval literal.
+pub(crate) fn is_day_interval(expr: &ast::Expr) -> Option<bool> {
+    let is_day = |unit| matches!(unit, IntervalUnit::Day | IntervalUnit::Week);
+    match expr {
+        ast::Expr::Nested(expr)
+        | ast::Expr::Unary {
+            op: UnaryOp::Minus | UnaryOp::Plus,
+            expr,
+        } => is_day_interval(expr),
+        ast::Expr::Interval(ast::Interval::Units(units)) => {
+            Some(units.iter().all(|(_, unit)| is_day(*unit)))
+        }
+        ast::Expr::Interval(ast::Interval::String(text)) => Some(
+            text.split_whitespace()
+                .filter_map(IntervalUnit::from_word)
+                .all(is_day),
+        ),
+        ast::Expr::Interval(ast::Interval::Range { .. }) => Some(false),
+        _ => None,
     }
 }
 

@@ -1365,26 +1365,308 @@ async fn qualified_star_puts_the_using_key_first() {
     .await;
     let result = run(&ctx, "SELECT k, a FROM outrows").await;
     assert_eq!(lines(&result)[3], "| 1 | 0 |");
-    // The other side keeps its own columns, but not the key.
-    let result = run(
-        &ctx,
-        "SELECT r.* FROM (SELECT 0 AS a, 1 AS k) l JOIN (SELECT 1 AS k, 5 AS b) r USING (k)",
+    // Both sides keep their key, whatever the join.
+    let join = |star: &str, kind: &str| {
+        format!(
+            "SELECT {star} FROM (SELECT 0 AS a, 1 AS k) l \
+             {kind} JOIN (SELECT 5 AS b, 2 AS k) r USING (k) ORDER BY k NULLS LAST"
+        )
+    };
+    for (star, kind, expected) in [
+        ("r.*", "LEFT", vec!["| k | b |", "|   |   |"]),
+        ("l.*", "LEFT", vec!["| k | a |", "| 1 | 0 |"]),
+        ("r.*", "RIGHT", vec!["| k | b |", "| 2 | 5 |"]),
+        ("l.*", "RIGHT", vec!["| k | a |", "|   |   |"]),
+        ("l.*", "FULL", vec!["| k | a |", "| 1 | 0 |", "|   |   |"]),
+        ("r.*", "FULL", vec!["| k | b |", "| 2 | 5 |", "|   |   |"]),
+    ] {
+        let result = query(&join(star, kind)).await;
+        let rows: Vec<_> = lines(&result)
+            .into_iter()
+            .filter(|l| l.starts_with('|'))
+            .collect();
+        assert_eq!(rows, expected, "{star} of a {kind} join");
+    }
+    let chain = "(SELECT 0 AS a, 1 AS k) l JOIN (SELECT 5 AS b, 1 AS k, 7 AS j) m USING (k) \
+                 JOIN (SELECT 6 AS c, 7 AS j) n USING (j)";
+    for (star, header) in [
+        ("l.*", "| k | a |"),
+        ("m.*", "| k | j | b |"),
+        ("n.*", "| j | c |"),
+        ("*", "| j | k | a | b | c |"),
+        ("l.*, m.*", "| k | a | k | j | b |"),
+    ] {
+        let result = query(&format!("SELECT {star} FROM {chain}")).await;
+        assert_eq!(lines(&result)[1], header, "{star}");
+    }
+}
+
+/// Expected results are from Spark 4.2.0.
+#[tokio::test]
+async fn comma_has_the_precedence_of_join() {
+    let result = query(
+        "SELECT c.k, a.x FROM (VALUES (1), (2)) a(x), (SELECT 1 AS k WHERE false) b \
+         RIGHT JOIN (VALUES (7)) c(k) ON b.k = c.k",
     )
     .await;
-    assert_eq!(lines(&result)[1], "| b |");
-    // A right join takes the key from the right side.
-    let result = run(
-        &ctx,
-        "SELECT r.* FROM (SELECT 0 AS a, 1 AS k) l RIGHT JOIN (SELECT 1 AS k, 5 AS b) r USING (k)",
+    assert_eq!(lines(&result)[3..], ["| 7 |   |", "+---+---+"]);
+    // The condition and the `USING` key can refer to any earlier relation.
+    let result = query(
+        "SELECT count(*) AS n FROM (VALUES (1), (2)) a(k), (VALUES (5)) b(z) \
+         JOIN (VALUES (1), (9)) c(k) ON a.k = c.k",
     )
     .await;
-    assert_eq!(lines(&result)[1], "| k | b |");
-    let result = run(
-        &ctx,
-        "SELECT l.* FROM (SELECT 0 AS a, 1 AS k) l RIGHT JOIN (SELECT 1 AS k, 5 AS b) r USING (k)",
+    assert_eq!(lines(&result)[3], "| 1 |");
+    let result = query(
+        "SELECT * FROM (VALUES (1, 2)) a(k, x), (VALUES (3, 4)) b(k2, y) \
+         JOIN (VALUES (1, 5)) c(k, z) USING (k)",
     )
     .await;
-    assert_eq!(lines(&result)[1], "| a |");
+    assert_eq!(lines(&result)[1], "| k | x | k2 | y | z |");
+    assert_eq!(lines(&result)[3], "| 1 | 2 | 3  | 4 | 5 |");
+}
+
+/// Expected results are from Spark 4.2.0.
+#[tokio::test]
+async fn row_fields_are_named_after_columns() {
+    let names = |t: &DataType| match t {
+        DataType::Struct(fields) => {
+            fields.iter().map(|f| f.name().clone()).collect::<Vec<_>>()
+        }
+        t => panic!("{t} is not a struct"),
+    };
+    let result = types(
+        "SELECT (A, t.b, a + 1, (a), 1 AS x), struct(A, t.b, a + 1, (a), 1 AS x) FROM t",
+    )
+    .await;
+    assert_eq!(names(&result[0]), ["A", "b", "col3", "a", "x"]);
+    assert_eq!(names(&result[1]), ["A", "b", "col3", "a", "x"]);
+    let result = types(
+        "SELECT (m['x'], s['f'], s.f, arr[0]) FROM \
+         (SELECT map('x', 1) AS m, named_struct('f', 1) AS s, array(1) AS arr)",
+    )
+    .await;
+    assert_eq!(names(&result[0]), ["x", "f", "f", "col4"]);
+    let result =
+        query("SELECT r.a FROM (SELECT (a, b) AS r FROM VALUES (1, 2) t(a, b))").await;
+    assert_eq!(lines(&result)[3], "| 1 |");
+}
+
+/// Spark compares structs by position, so the names do not matter.
+#[tokio::test]
+async fn rows_are_compared_by_position() {
+    let result = query(
+        "SELECT (b, a) = (a, b) AS c1, (b, a) <=> (a, b) AS c2, \
+         (b, a) IS DISTINCT FROM (a, b) AS c3, (b, a) IN ((a, b)) AS c4, \
+         (a, b) BETWEEN (b, a) AND (b, a) AS c5, (a, b) = (1, 2) AS c6, \
+         CASE (b, a) WHEN (a, b) THEN 'same' ELSE 'different' END AS c7 \
+         FROM VALUES (1, 2) t(a, b)",
+    )
+    .await;
+    let row: Vec<_> = lines(&result)[3].split('|').map(str::trim).collect();
+    assert_eq!(
+        row[1..8],
+        [
+            "false",
+            "false",
+            "true",
+            "false",
+            "false",
+            "true",
+            "different"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn set_operations_do_not_match_struct_fields_by_name() {
+    for right in ["(b, a)", "struct(b, a)", "(5, 6)"] {
+        let err = error(&format!(
+            "SELECT (a, b) AS r FROM VALUES (1, 2) t(a, b) \
+             UNION ALL SELECT {right} FROM VALUES (1, 2) t(a, b)"
+        ))
+        .await;
+        assert!(err.contains("different field names"), "{err}");
+    }
+    let result = query(
+        "SELECT (a, c) AS r FROM t WHERE a = 1 UNION SELECT (a, c) FROM t WHERE a = 1",
+    )
+    .await;
+    assert_eq!(lines(&result)[3], "| {a: 1, c: 1.5} |");
+}
+
+/// Expected results are from Spark 4.2.0.
+#[tokio::test]
+async fn date_and_interval_arithmetic() {
+    let utc = || DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()));
+    let ntz = || DataType::Timestamp(TimeUnit::Microsecond, None);
+    for (sql, data_type, value) in [
+        (
+            "DATE '2020-01-01' + INTERVAL 1 DAY",
+            DataType::Date32,
+            "2020-01-02",
+        ),
+        (
+            "DATE '2020-01-01' - INTERVAL '1' DAY",
+            DataType::Date32,
+            "2019-12-31",
+        ),
+        (
+            "DATE '2020-01-01' - INTERVAL '1 day'",
+            DataType::Date32,
+            "2019-12-31",
+        ),
+        (
+            "DATE '2020-01-01' + -INTERVAL 1 DAY",
+            DataType::Date32,
+            "2019-12-31",
+        ),
+        (
+            "INTERVAL 2 WEEK + DATE '2020-01-01'",
+            DataType::Date32,
+            "2020-01-15",
+        ),
+        (
+            "DATE '2020-01-31' + INTERVAL 1 MONTH",
+            DataType::Date32,
+            "2020-02-29",
+        ),
+        // Fields smaller than a day make a TIMESTAMP, even for whole days.
+        (
+            "DATE '2020-01-01' + INTERVAL 24 HOUR",
+            utc(),
+            "2020-01-02T00:00:00Z",
+        ),
+        (
+            "DATE '2020-01-01' - INTERVAL 1 HOUR",
+            utc(),
+            "2019-12-31T23:00:00Z",
+        ),
+        (
+            "DATE '2020-01-01' + INTERVAL 1 DAY 2 HOUR",
+            utc(),
+            "2020-01-02T02:00:00Z",
+        ),
+        (
+            "DATE '2020-01-01' + INTERVAL '1 02' DAY TO HOUR",
+            utc(),
+            "2020-01-02T02:00:00Z",
+        ),
+        (
+            "TIMESTAMP '2020-01-01 00:00:00' + INTERVAL 1 DAY",
+            utc(),
+            "2020-01-02T00:00:00Z",
+        ),
+        (
+            "TIMESTAMP_NTZ '2020-01-01 00:00:00' - INTERVAL 1 HOUR",
+            ntz(),
+            "2019-12-31T23:00:00",
+        ),
+        (
+            "TIMESTAMP_NTZ '2020-01-31 00:00:00' + INTERVAL 1 MONTH",
+            ntz(),
+            "2020-02-29T00:00:00",
+        ),
+        (
+            "DATE '2020-01-03' - DATE '2020-01-01'",
+            DataType::Duration(TimeUnit::Microsecond),
+            "PT172800S",
+        ),
+    ] {
+        let sql = format!("SELECT {sql} AS x");
+        assert_eq!(types(&sql).await, [data_type], "{sql}");
+        let result = query(&sql).await;
+        assert_eq!(lines(&result)[3].trim_matches(['|', ' ']), value, "{sql}");
+    }
+    // The type of the interval does not say whether the result is a DATE.
+    let err =
+        error("SELECT d + i FROM (SELECT DATE '2020-01-01' AS d, INTERVAL 1 DAY AS i)");
+    assert!(err.await.contains("not a literal to a DATE"));
+    let result =
+        query("SELECT ts + i AS x FROM (SELECT TIMESTAMP '2020-01-01 00:00:00' AS ts, INTERVAL 1 DAY AS i)")
+            .await;
+    assert!(result.contains("2020-01-02T00:00:00Z"), "{result}");
+}
+
+/// Spark adds the days of an interval in local time. Expected results are
+/// from Spark 4.2.0, where the clocks go forward on 2020-03-08.
+#[tokio::test]
+async fn interval_days_follow_the_session_time_zone() {
+    let ctx = context().await;
+    run(&ctx, "SET TIME ZONE 'America/Los_Angeles'").await;
+    for (sql, value) in [
+        (
+            "TIMESTAMP '2020-03-07 12:00:00' + INTERVAL 1 DAY",
+            "2020-03-08T12:00:00-07:00",
+        ),
+        (
+            "TIMESTAMP '2020-03-07 12:00:00' + INTERVAL 24 HOUR",
+            "2020-03-08T12:00:00-07:00",
+        ),
+        (
+            "TIMESTAMP '2020-03-09 01:00:00' - INTERVAL 25 HOUR",
+            "2020-03-08T00:00:00-08:00",
+        ),
+    ] {
+        let result = run(&ctx, &format!("SELECT {sql} AS x")).await;
+        assert!(result.contains(value), "{sql}\n{result}");
+    }
+    let err = ctx
+        .spark_sql("SELECT ts + i FROM (SELECT TIMESTAMP '2020-03-07 12:00:00' AS ts, INTERVAL 1 DAY AS i)")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("time zone America/Los_Angeles"), "{err}");
+}
+
+#[tokio::test]
+async fn timestamps_default_to_utc() {
+    let spark = types(
+        "SELECT CAST('2020-01-01' AS TIMESTAMP), spark_cast('2020-01-01', 'timestamp')",
+    )
+    .await;
+    assert_eq!(
+        spark[0],
+        DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into()))
+    );
+    assert_eq!(spark[0], spark[1]);
+}
+
+/// Trees just under the parser's height limit plan on the 2 MiB stack of a
+/// Tokio worker. DataFusion's own recursion needs more without optimizations,
+/// so the trees are smaller then.
+#[test]
+fn tall_trees_do_not_overflow_the_stack() {
+    let height = if cfg!(debug_assertions) { 200 } else { 950 };
+    let plan = |sql: String| {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let state = context().await.state();
+                        SparkSql::new().create_logical_plan(&state, &sql).await
+                    })
+                    .map(|_| ())
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap()
+    };
+    plan(format!("SELECT a{} FROM t", " + a".repeat(height)));
+    plan(format!(
+        "SELECT * FROM t WHERE a = 0{}",
+        " OR a = 1".repeat(height)
+    ));
+    plan(format!("SELECT a{} FROM t", "::int".repeat(height)));
+    plan(format!(
+        "SELECT a FROM t{}",
+        " UNION ALL SELECT a FROM t".repeat(height)
+    ));
 }
 
 #[tokio::test]

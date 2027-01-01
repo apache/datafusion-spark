@@ -288,7 +288,7 @@ pub(crate) fn widen_set_operation_inputs(
 }
 
 /// The [`widened_types`] of two types.
-fn widen_pair(left: &DataType, right: &DataType) -> (DataType, DataType) {
+pub(crate) fn widen_pair(left: &DataType, right: &DataType) -> (DataType, DataType) {
     widened_types(&[left, right])
         .and_then(|types| <[DataType; 2]>::try_from(types).ok())
         .map_or_else(|| (left.clone(), right.clone()), |[l, r]| (l, r))

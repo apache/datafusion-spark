@@ -31,21 +31,26 @@ use crate::ast::{
 };
 
 impl<S: ContextProvider> SparkSqlPlanner<'_, S> {
-    /// Plans a `FROM` clause. Relations separated by commas are cross
-    /// joined; no `FROM` clause is a single row with no columns.
+    /// Plans a `FROM` clause. No `FROM` clause is a single row with no columns.
+    ///
+    /// A comma is a cross join with the precedence of `JOIN`, as Spark has it
+    /// unless `spark.sql.ansi.relationPrecedence` is set: `a, b JOIN c` is
+    /// `(a, b) JOIN c`.
     pub(crate) fn plan_from(
         &self,
         from: &[TableWithJoins],
         ctx: &mut PlannerContext,
     ) -> Result<LogicalPlan> {
-        let mut relations = from.iter();
-        let Some(first) = relations.next() else {
+        let Some((first, rest)) = from.split_first() else {
             return LogicalPlanBuilder::empty(true).build();
         };
         let mut plan = self.plan_table_with_joins(first, ctx)?;
-        for relation in relations {
-            let right = self.plan_table_with_joins(relation, ctx)?;
+        for relation in rest {
+            let right = self.plan_table_factor(&relation.relation, ctx)?;
             plan = LogicalPlanBuilder::from(plan).cross_join(right)?.build()?;
+            for join in &relation.joins {
+                plan = self.plan_join(plan, join, ctx)?;
+            }
         }
         Ok(plan)
     }

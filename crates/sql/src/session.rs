@@ -165,7 +165,11 @@ impl SparkSqlContext for SessionContext {
 /// statement refers to fetched in advance.
 ///
 /// Adapted from the private `SessionContextProvider` in DataFusion's
-/// `session_state.rs`.
+/// `session_state.rs`. It leaves out the hooks that [`SparkSqlPlanner`] never
+/// calls: `get_relation_planners` and `get_type_planner`, which take
+/// `sqlparser` nodes, and `create_cte_work_table`, since recursive CTEs are
+/// not supported. A `RelationPlanner` or `TypePlanner` registered on the
+/// session thus has no effect here; use a [`PlannerExtension`] instead.
 pub struct SessionContextProvider<'a> {
     state: &'a SessionState,
     tables: HashMap<ResolvedTableReference, Arc<dyn TableSource>>,
