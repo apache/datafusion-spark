@@ -95,7 +95,7 @@ _Alias of [length](#length)._
 
 ## `concat`
 
-Concatenates the arguments into a single string, or binary if all arguments are binary. Returns NULL if any argument is NULL, whereas DataFusion's `concat` skips NULL arguments. Unlike DataFusion's `concat`, it also accepts zero arguments and then returns an empty string.
+Concatenates the arguments into a single string, binary if all arguments are binary, or array if all arguments are arrays. The elements of arrays are coerced to a common type, as in `array`, and NULL elements are kept. Mixing an array with any other type, including an untyped NULL, is an error. Returns NULL if any argument is NULL, whereas DataFusion's `concat` skips NULL arguments. Unlike DataFusion's `concat`, it also accepts zero arguments and then returns an empty string.
 
 ```sql
 concat([expr1[, ..., exprN]])
@@ -103,7 +103,7 @@ concat([expr1[, ..., exprN]])
 
 ### Arguments
 
-- **expr**: String or binary expressions to concatenate. Any NULL makes the result NULL.
+- **expr**: String, binary or array expressions to concatenate. Any NULL makes the result NULL.
 
 ### Example
 
@@ -114,6 +114,8 @@ SparkSQL
 NULL
 > SELECT concat();
 -- empty string
+> SELECT concat(array(1, 2, 3), array(4, 5), array(6));
+[1, 2, 3, 4, 5, 6]
 ```
 
 ## `concat_ws`
