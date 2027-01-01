@@ -110,3 +110,39 @@ Float64 NULL
 
 query error Cannot get result type for temporal operation
 SELECT INTERVAL '2' DAY / 2;
+
+## The join column of USING and NATURAL JOIN is a single output column
+
+query TR
+SELECT arrow_typeof(k / 2), k / 2 FROM (VALUES (5)) AS t1(k) JOIN (VALUES (5)) AS t2(k) USING (k);
+----
+Float64 2.5
+
+query R
+SELECT k / 2 FROM (VALUES (5)) AS t1(k) NATURAL JOIN (VALUES (5)) AS t2(k);
+----
+2.5
+
+query RR rowsort
+SELECT k / 2, sum(2 / k) FROM (VALUES (4), (5)) AS t1(k) LEFT JOIN (VALUES (5)) AS t2(k) USING (k)
+GROUP BY k;
+----
+2 0.5
+2.5 0.4
+
+query TR
+SELECT arrow_typeof(k / 2), k / 2
+FROM (VALUES (CAST(5 AS DECIMAL(10,2)))) AS t1(k) JOIN (VALUES (5)) AS t2(k) USING (k);
+----
+Decimal128(14, 6) 2.500000
+
+query TR
+SELECT arrow_typeof(k / 2), k / 2
+FROM (VALUES (5)) AS t1(k) JOIN (VALUES (CAST(5 AS DECIMAL(10,2)))) AS t2(k) USING (k);
+----
+Float64 2.5
+
+## Any other column found on both sides is still ambiguous
+
+query error Ambiguous reference to unqualified field k
+SELECT k / 2 FROM (VALUES (4)) AS t1(k) JOIN (VALUES (4)) AS t2(k) ON t1.k = t2.k;

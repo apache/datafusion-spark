@@ -3,6 +3,10 @@
 // SPDX-FileContributor: Licensed to the Apache Software Foundation (ASF) under one or more contributor license agreements
 
 use crate::function::datetime::date_part::SparkDatePart;
+#[cfg(feature = "sql")]
+use arrow::datatypes::FieldRef;
+#[cfg(feature = "sql")]
+use datafusion_common::{Column, ExprSchema};
 use datafusion_common::{DFSchema, Result};
 use datafusion_expr::Expr;
 use datafusion_expr::expr::ScalarFunction;
@@ -11,6 +15,31 @@ use datafusion_expr::planner::{ExprPlanner, PlannerResult, RawScalarExpr};
 use datafusion_expr::{
     ExprSchemable, planner::RawBinaryExpr, sqlparser::ast::BinaryOperator,
 };
+
+/// A schema that resolves a column found on both sides of a join to the first one.
+///
+/// Operators are planned before DataFusion qualifies the column of a `USING` or
+/// `NATURAL` join, which also takes the first one. Any other ambiguous column is
+/// still rejected when DataFusion qualifies it.
+#[cfg(feature = "sql")]
+#[derive(Debug)]
+struct JoinColumnSchema<'a>(&'a DFSchema);
+
+#[cfg(feature = "sql")]
+impl ExprSchema for JoinColumnSchema<'_> {
+    fn field_from_column(&self, col: &Column) -> Result<&FieldRef> {
+        self.0.field_from_column(col).or_else(|error| {
+            if col.relation.is_some() {
+                return Err(error);
+            }
+            self.0
+                .qualified_fields_with_unqualified_name(&col.name)
+                .first()
+                .map(|(_, field)| *field)
+                .ok_or(error)
+        })
+    }
+}
 
 /// An [`ExprPlanner`] that plans SQL syntax using Apache Spark semantics.
 ///
@@ -50,8 +79,9 @@ impl ExprPlanner for SparkFunctionPlanner {
             return Ok(PlannerResult::Original(expr));
         }
 
-        let left_type = expr.left.get_type(schema)?;
-        let right_type = expr.right.get_type(schema)?;
+        let schema = JoinColumnSchema(schema);
+        let left_type = expr.left.get_type(&schema)?;
+        let right_type = expr.right.get_type(&schema)?;
 
         // Spark keeps DECIMAL arithmetic for DECIMAL / DECIMAL and for DECIMAL
         // divided by an integral type, and coerces both operands to DOUBLE as
