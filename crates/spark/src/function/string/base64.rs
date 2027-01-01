@@ -14,18 +14,19 @@ use datafusion_common::cast::{
 use datafusion_common::types::{NativeType, logical_string};
 use datafusion_common::utils::take_function_args;
 use datafusion_common::{Result, ScalarValue, exec_err, internal_err};
-use datafusion_expr::simplify::{ExprSimplifyResult, SimplifyContext};
-use datafusion_expr::{Coercion, Expr, ReturnFieldArgs, TypeSignatureClass, lit};
+use datafusion_expr::{Coercion, ReturnFieldArgs, TypeSignatureClass};
 use datafusion_expr::{
     ColumnarValue, Documentation, ScalarFunctionArgs, ScalarUDFImpl, Signature,
     Volatility,
 };
-use datafusion_functions::expr_fn::encode;
 use datafusion_functions::utils::make_scalar_function;
 use datafusion_macros::user_doc;
 
 /// The `encode` format that matches Spark's `base64`: standard alphabet, padded.
 const BASE64_ENCODING: &str = "base64pad";
+
+/// Spark's `Base64` and `UnBase64` are null-intolerant `UnaryExpression`s.
+const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
 
 /// Spark-compatible `base64` expression.
 ///
@@ -96,37 +97,19 @@ impl ScalarUDFImpl for SparkBase64 {
             DataType::LargeBinary => DataType::LargeUtf8,
             _ => DataType::Utf8,
         };
-        Ok(Arc::new(Field::new(
-            self.name(),
-            return_type,
-            bin.is_nullable(),
-        )))
+        Ok(NULLABILITY.return_field(self.name(), return_type, args.arg_fields))
     }
 
+    spark_nullability!(NULLABILITY);
+
     fn invoke_with_args(&self, mut args: ScalarFunctionArgs) -> Result<ColumnarValue> {
-        // Same as the simplified form: encode(bin, 'base64pad')
         args.args
             .push(ColumnarValue::Scalar(ScalarValue::from(BASE64_ENCODING)));
         args.arg_fields
             .push(Arc::new(Field::new("encoding", DataType::Utf8, false)));
         datafusion_functions::encoding::encode().invoke_with_args(args)
     }
-
-    fn simplify(
-        &self,
-        args: Vec<Expr>,
-        _info: &SimplifyContext,
-    ) -> Result<ExprSimplifyResult> {
-        let [bin] = take_function_args(self.name(), args)?;
-        Ok(ExprSimplifyResult::Simplified(encode(
-            bin,
-            lit(BASE64_ENCODING),
-        )))
-    }
 }
-
-/// Spark's `UnBase64` is a null-intolerant `UnaryExpression`.
-const NULLABILITY: SparkNullability = SparkNullability::null_intolerant();
 
 /// Spark-compatible `unbase64` expression.
 ///
@@ -378,5 +361,102 @@ mod tests {
             decode("YQ==YQ==").unwrap_err(),
             "Input byte array has incorrect ending byte"
         );
+    }
+
+    #[tokio::test]
+    async fn test_base64_plan_resolves_through_spark_registry() -> Result<()> {
+        use arrow::array::StringArray;
+        use datafusion::common::tree_node::{Transformed, TreeNode};
+        use datafusion::execution::FunctionRegistry;
+        use datafusion::physical_plan::collect;
+        use datafusion::prelude::SessionContext;
+        use datafusion_expr::Expr;
+        use datafusion_expr::expr::ScalarFunction;
+
+        let mut ctx = SessionContext::new();
+        crate::register_all(&mut ctx)?;
+
+        let df = ctx
+            .sql("SELECT base64(s) AS b FROM (VALUES ('nick')) t(s)")
+            .await?;
+        let plan = df.into_optimized_plan()?;
+
+        // Simulate plan deserialization (e.g. datafusion-proto / Ballista), which
+        // resolves every ScalarUDF by name from the session's FunctionRegistry.
+        let mut resolved_names = Vec::new();
+        let roundtripped = plan.transform_up(|node| {
+            node.map_expressions(|expr| {
+                expr.transform_up(|e| match e {
+                    Expr::ScalarFunction(ScalarFunction { func, args }) => {
+                        let name = func.name().to_owned();
+                        let resolved = ctx.state().udf(&name)?;
+                        resolved_names.push(name);
+                        Ok(Transformed::yes(Expr::ScalarFunction(
+                            ScalarFunction::new_udf(resolved, args),
+                        )))
+                    }
+                    other => Ok(Transformed::no(other)),
+                })
+            })
+        })?;
+
+        let physical_plan = ctx.state().create_physical_plan(&roundtripped.data).await?;
+        let batches = collect(physical_plan, ctx.task_ctx()).await?;
+        assert_eq!(batches.len(), 1);
+        let col = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        assert_eq!(col.value(0), "bmljaw==");
+
+        assert!(
+            resolved_names.iter().any(|name| name == "base64"),
+            "expected base64 in optimized plan, got {resolved_names:?}"
+        );
+        assert!(
+            !resolved_names.iter().any(|name| name == "encode"),
+            "optimized plan should not reference shadowed encode, got {resolved_names:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_base64_simplify_folds_null_and_preserves_column() -> Result<()> {
+        use datafusion_common::DFSchema;
+        use datafusion_expr::simplify::{ExprSimplifyResult, SimplifyContext};
+        use datafusion_expr::{col, lit};
+
+        let schema =
+            DFSchema::try_from(arrow::datatypes::Schema::new(vec![Field::new(
+                "b",
+                DataType::Binary,
+                true,
+            )]))?;
+        let ctx = SimplifyContext::builder()
+            .with_schema(Arc::new(schema))
+            .build();
+        let udf = SparkBase64::new();
+
+        let ExprSimplifyResult::Simplified(null_utf8) =
+            udf.simplify(vec![lit(ScalarValue::Binary(None))], &ctx)?
+        else {
+            panic!("expected Binary NULL literal to simplify");
+        };
+        assert_eq!(null_utf8, lit(ScalarValue::Utf8(None)));
+
+        let ExprSimplifyResult::Simplified(null_large_utf8) =
+            udf.simplify(vec![lit(ScalarValue::LargeBinary(None))], &ctx)?
+        else {
+            panic!("expected LargeBinary NULL literal to simplify");
+        };
+        assert_eq!(null_large_utf8, lit(ScalarValue::LargeUtf8(None)));
+
+        let ExprSimplifyResult::Original(orig) = udf.simplify(vec![col("b")], &ctx)?
+        else {
+            panic!("expected column argument to remain base64");
+        };
+        assert_eq!(orig, vec![col("b")]);
+        Ok(())
     }
 }

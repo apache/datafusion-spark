@@ -76,6 +76,29 @@ SELECT base64(CAST('' AS string));
 query error Error during planning: Function 'base64' requires Binary, but received Int32 \(DataType: Int32\)
 SELECT base64(CAST(12 AS integer));
 
+# Keep base64 in the plan rather than simplifying to DataFusion's encode, which
+# collides with Spark's encode when a plan is serialized and resolved by name.
+skipif evaluate
+query TT
+EXPLAIN SELECT base64(column1) FROM VALUES (CAST('nick' AS string));
+----
+logical_plan
+01)Projection: base64(CAST(column1 AS BinaryView))
+02)--Values: (Utf8View("nick") AS Utf8("nick"))
+physical_plan
+01)ProjectionExec: expr=[base64(CAST(column1@0 AS BinaryView)) as base64(column1)]
+02)--DataSourceExec: partitions=1, partition_sizes=[1]
+
+skipif evaluate
+query TT
+EXPLAIN SELECT base64(CAST(NULL AS string));
+----
+logical_plan
+01)Projection: Utf8(NULL) AS base64(NULL)
+02)--EmptyRelation: rows=1
+physical_plan
+01)ProjectionExec: expr=[NULL as base64(NULL)]
+02)--PlaceholderRowExec
 
 query T
 SELECT arrow_cast(unbase64(CAST('U3BhcmsgU1FM' AS string)), 'Utf8');
