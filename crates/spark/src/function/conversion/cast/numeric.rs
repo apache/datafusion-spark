@@ -641,7 +641,10 @@ impl FromDouble for i8 {
 /// overflows `INT`. Spark reads a column of precision 18 or less as compact and
 /// a wider one as expanded, so this keys on the precision. A literal, which
 /// Spark always holds expanded, can still differ at precision 18 or less (see
-/// apache/datafusion-comet#7866).
+/// apache/datafusion-comet#7866). So can a wide decimal computed from a compact
+/// one, which Spark keeps compact: for a `DECIMAL(18, 17)` column `d` holding
+/// `1.99999999999999999`, `CAST(CAST(d AS DECIMAL(22, 17)) AS INT)` is 1 in
+/// Spark and 2 here.
 pub(super) fn cast_decimal_to_int(
     array: &ArrayRef,
     to_type: &DataType,
@@ -690,6 +693,16 @@ impl DecimalToInt {
         let (scale, integral) = (self.scale, self.integral);
         if self.precision > 18 {
             self.apply::<T>(array, to_type, false, |value| {
+                if value.unsigned_abs() > 1 << 53
+                    && let DecimalIntegral::Divide(divisor) = integral
+                {
+                    let whole = value / divisor;
+                    let rest = (value - whole * divisor).abs();
+                    // Below 2^31 a double is within 2^-23 of the exact value
+                    if whole.unsigned_abs() < 1 << 31 && divisor - rest > divisor >> 20 {
+                        return T::Native::try_from(whole).ok();
+                    }
+                }
                 T::Native::exact(decimal128_to_f64(value, scale))
             })
         } else {

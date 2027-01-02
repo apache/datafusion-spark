@@ -215,6 +215,25 @@ fn criterion_benchmark(c: &mut Criterion) {
         &DataType::Int32,
         EvalMode::Ansi,
     );
+    // Above precision 18 the result goes through the nearest double. Unscaled
+    // values within 2^53 convert with one division, larger ones would be
+    // parsed as text. These all fit an INT.
+    let exact_decimals = decimal128_array(-(1 << 53)..1 << 53, 38, 18);
+    let large_decimals = decimal128_array(-(1 << 90)..1 << 90, 38, 18);
+    bench_cast(
+        c,
+        "cast_decimal_to_int: decimal(38, 18) below 2^53 -> i32, TRY",
+        &exact_decimals,
+        &DataType::Int32,
+        EvalMode::Try,
+    );
+    bench_cast(
+        c,
+        "cast_decimal_to_int: decimal(38, 18) above 2^53 -> i32, TRY",
+        &large_decimals,
+        &DataType::Int32,
+        EvalMode::Try,
+    );
 }
 
 criterion_group!(benches, criterion_benchmark);
